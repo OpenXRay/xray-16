@@ -661,6 +661,8 @@ void CGameTask::load(IReader& stream)
     {
         m_Objectives[i].m_parent = this;
         load_data(m_Objectives[i], stream);
+        // Functions added from scripts are saved by name only
+        m_Objectives[i].CommitScriptHelperContents();
     }
 
     CommitScriptHelperContents();
@@ -679,34 +681,36 @@ void CGameTask::load(IReader& stream)
     }
 }
 
-// Complete/fail conditions aren't saved, take them from game_tasks.xml like ShoC did
+// Conditions from game_tasks.xml aren't saved, take them from there like ShoC did.
+// Script tasks (e.g. trader's ones) add objectives on top of the xml ones, so
+// restore only objectives xml knows about and keep the script conditions.
 void CGameTask::LoadConditions()
 {
     auto& gameTaskXml = CGameTaskManager::m_gameTaskXml;
     if (gameTaskXml.IsErrored() || !gameTaskXml.NavigateToNodeWithAttribute("game_task", "id", m_ID.c_str()))
         return;
 
-    CGameTask xml_task(m_ID);
-    if (xml_task.GetObjectivesCount() != GetObjectivesCount())
+    const auto append = [](auto& dst, auto& src)
     {
-        Msg("! Task [%s] objectives count differs from game_tasks.xml, conditions not restored", m_ID.c_str());
-        return;
-    }
+        dst.insert(dst.end(), std::make_move_iterator(src.begin()), std::make_move_iterator(src.end()));
+    };
 
-    for (TASK_OBJECTIVE_ID idx = 0; idx < GetObjectivesCount(); ++idx)
+    CGameTask xml_task(m_ID);
+    const TASK_OBJECTIVE_ID count = std::min(xml_task.GetObjectivesCount(), GetObjectivesCount());
+    for (TASK_OBJECTIVE_ID idx = 0; idx < count; ++idx)
     {
         SGameTaskObjective& dst = Objective(idx);
         SGameTaskObjective& src = xml_task.Objective(idx);
 
-        dst.m_completeInfos = std::move(src.m_completeInfos);
-        dst.m_failInfos = std::move(src.m_failInfos);
-        dst.m_infos_on_complete = std::move(src.m_infos_on_complete);
-        dst.m_infos_on_fail = std::move(src.m_infos_on_fail);
+        append(dst.m_completeInfos, src.m_completeInfos);
+        append(dst.m_failInfos, src.m_failInfos);
+        append(dst.m_infos_on_complete, src.m_infos_on_complete);
+        append(dst.m_infos_on_fail, src.m_infos_on_fail);
 
-        dst.m_complete_lua_functions = std::move(src.m_complete_lua_functions);
-        dst.m_fail_lua_functions = std::move(src.m_fail_lua_functions);
-        dst.m_lua_functions_on_complete = std::move(src.m_lua_functions_on_complete);
-        dst.m_lua_functions_on_fail = std::move(src.m_lua_functions_on_fail);
+        append(dst.m_complete_lua_functions, src.m_complete_lua_functions);
+        append(dst.m_fail_lua_functions, src.m_fail_lua_functions);
+        append(dst.m_lua_functions_on_complete, src.m_lua_functions_on_complete);
+        append(dst.m_lua_functions_on_fail, src.m_lua_functions_on_fail);
     }
 }
 
