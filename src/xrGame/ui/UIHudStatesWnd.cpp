@@ -320,14 +320,16 @@ void CUIHudStatesWnd::UpdateActiveItemInfo(CActor* actor)
     PIItem item = actor->inventory().ActiveItem();
     if (item)
     {
-        if (m_b_force_update)
+        if (m_b_force_update || item != m_last_item)
         {
             if (item->cast_weapon())
                 item->cast_weapon()->ForceUpdateAmmo();
             m_b_force_update = false;
+            m_last_item = item;
+            m_item_info = II_BriefInfo();
         }
 
-        II_BriefInfo item_info;
+        II_BriefInfo& item_info = m_item_info;
         item->GetBriefInfo(item_info);
 
         if (m_fire_mode)
@@ -425,6 +427,7 @@ void CUIHudStatesWnd::UpdateActiveItemInfo(CActor* actor)
     }
     else
     {
+        m_last_item = nullptr;
         m_ui_weapon_icon->Show(false);
 
         if (m_ui_weapon_cur_ammo)
