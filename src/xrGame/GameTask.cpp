@@ -669,12 +669,44 @@ void CGameTask::load(IReader& stream)
     // ShoC: active objective isn't saved, restore objectives map locations too
     if (ShadowOfChernobylMode)
     {
+        LoadConditions();
         for (SGameTaskObjective& objective : m_Objectives)
         {
             if (objective.GetTaskState() == eTaskStateInProgress)
                 objective.CreateMapLocation(true);
         }
         SelectFirstObjectiveInProgress();
+    }
+}
+
+// Complete/fail conditions aren't saved, take them from game_tasks.xml like ShoC did
+void CGameTask::LoadConditions()
+{
+    auto& gameTaskXml = CGameTaskManager::m_gameTaskXml;
+    if (gameTaskXml.IsErrored() || !gameTaskXml.NavigateToNodeWithAttribute("game_task", "id", m_ID.c_str()))
+        return;
+
+    CGameTask xml_task(m_ID);
+    if (xml_task.GetObjectivesCount() != GetObjectivesCount())
+    {
+        Msg("! Task [%s] objectives count differs from game_tasks.xml, conditions not restored", m_ID.c_str());
+        return;
+    }
+
+    for (TASK_OBJECTIVE_ID idx = 0; idx < GetObjectivesCount(); ++idx)
+    {
+        SGameTaskObjective& dst = Objective(idx);
+        SGameTaskObjective& src = xml_task.Objective(idx);
+
+        dst.m_completeInfos = std::move(src.m_completeInfos);
+        dst.m_failInfos = std::move(src.m_failInfos);
+        dst.m_infos_on_complete = std::move(src.m_infos_on_complete);
+        dst.m_infos_on_fail = std::move(src.m_infos_on_fail);
+
+        dst.m_complete_lua_functions = std::move(src.m_complete_lua_functions);
+        dst.m_fail_lua_functions = std::move(src.m_fail_lua_functions);
+        dst.m_lua_functions_on_complete = std::move(src.m_lua_functions_on_complete);
+        dst.m_lua_functions_on_fail = std::move(src.m_lua_functions_on_fail);
     }
 }
 

@@ -177,6 +177,7 @@ public:
 
 public:
     void Load(const TASK_ID& id);
+    void LoadConditions();
 
     void save(IWriter& stream) override;
     void load(IReader& stream) override;
