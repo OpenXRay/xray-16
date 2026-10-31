@@ -14,6 +14,7 @@ class UIHint;
 class CUIMapWnd;
 class CUITaskWnd;
 class CUIEventsWnd;
+class CUIArticlesWnd;
 class CUIFactionWarWnd;
 class CUIActorInfoWnd;
 class CUIRankingWnd;
@@ -47,6 +48,8 @@ public:
     CUIMapWnd* pUIMapWnd;
     CUITaskWnd* pUITaskWnd;
     CUIEventsWnd* pUIEventsWnd{}; // SOC
+    CUIArticlesWnd* pUIDiaryWnd{}; // SOC
+    CUIArticlesWnd* pUIEncyclopediaWnd{}; // SOC
     CUIFactionWarWnd* pUIFactionWarWnd;
     CUIActorInfoWnd* pUIActorInfo;
     CUIRankingWnd* pUIRankingWnd;

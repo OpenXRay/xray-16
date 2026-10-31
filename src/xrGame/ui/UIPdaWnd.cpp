@@ -25,6 +25,7 @@
 #include "xrUICore/Buttons/UIBtnHint.h"
 #include "UITaskWnd.h"
 #include "UIEventsWnd.h"
+#include "UIArticlesWnd.h"
 #include "UIFactionWarWnd.h"
 #include "UIActorInfo.h"
 #include "UIRankingWnd.h"
@@ -58,6 +59,10 @@ CUIPdaWnd::~CUIPdaWnd()
         delete_data(pUITaskWnd);
     if (pUIEventsWnd)
         delete_data(pUIEventsWnd);
+    if (pUIDiaryWnd)
+        delete_data(pUIDiaryWnd);
+    if (pUIEncyclopediaWnd)
+        delete_data(pUIEncyclopediaWnd);
     if (pUIFactionWarWnd)
         delete_data(pUIFactionWarWnd);
     if (pUIActorInfo)
@@ -134,6 +139,14 @@ void CUIPdaWnd::Init()
             pUIEventsWnd = xr_new<CUIEventsWnd>(m_hint_wnd);
             if (!pUIEventsWnd->Init())
                 xr_delete(pUIEventsWnd);
+
+            pUIDiaryWnd = xr_new<CUIArticlesWnd>(CUIArticlesWnd::eDiary);
+            if (!pUIDiaryWnd->Init())
+                xr_delete(pUIDiaryWnd);
+
+            pUIEncyclopediaWnd = xr_new<CUIArticlesWnd>(CUIArticlesWnd::eEncyclopedia);
+            if (!pUIEncyclopediaWnd->Init())
+                xr_delete(pUIEncyclopediaWnd);
         }
 
         pUIFactionWarWnd = xr_new<CUIFactionWarWnd>(m_hint_wnd);
@@ -298,6 +311,8 @@ void CUIPdaWnd::SetActiveSubdialog(const shared_str& section)
         { "eptStatistics",  "ui_pda_actor_info", pUIActorInfo },
         { "eptRanking",     nullptr, pUIRankingWnd },
         { "eptLogs",        nullptr, pUILogsWnd },
+        { "eptDiary",       nullptr, pUIDiaryWnd }, // SOC
+        { "eptEncyclopedia", nullptr, pUIEncyclopediaWnd }, // SOC
     };
 
     pcstr soc_infoportion{};
@@ -450,6 +465,10 @@ void CUIPdaWnd::Reset()
         pUITaskWnd->ResetAll();
     if (pUIEventsWnd)
         pUIEventsWnd->ResetAll();
+    if (pUIDiaryWnd)
+        pUIDiaryWnd->ResetAll();
+    if (pUIEncyclopediaWnd)
+        pUIEncyclopediaWnd->ResetAll();
     if (pUIFactionWarWnd)
         pUIFactionWarWnd->ResetAll();
     if (pUIActorInfo)
