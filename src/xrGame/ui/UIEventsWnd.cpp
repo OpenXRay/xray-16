@@ -244,7 +244,8 @@ void CUIEventsWnd::ShowDescription(CGameTask* task, TASK_OBJECTIVE_ID idx)
     // Root: task title and description, then each objective description
     const SGameTaskObjective& root = task->Objective(ROOT_TASK_OBJECTIVE);
     addText(root.m_Title.c_str());
-    addText(root.m_Description.c_str());
+    if (root.m_Description != root.m_Title)
+        addText(root.m_Description.c_str());
 
     for (TASK_OBJECTIVE_ID i = 1; i < task->GetObjectivesCount(); ++i)
     {
@@ -301,7 +302,14 @@ void CUITaskRootItem::Init()
     m_caption->AdjustHeightToText();
 
     if (m_caption_time)
-        m_caption_time->SetText(InventoryUtilities::GetTimeAndDateAsString(root.m_ReceiveTime).c_str());
+    {
+        // Numeric date like PDA clock: ShoC has no month names in string table
+        const auto time = InventoryUtilities::GetTimeAsString(root.m_ReceiveTime, InventoryUtilities::etpTimeToMinutes);
+        const auto date = InventoryUtilities::GetDateAsString(root.m_ReceiveTime, InventoryUtilities::edpDateToDay, '/', true);
+        string128 buf;
+        xr_sprintf(buf, "%s %s", time.c_str(), date.c_str());
+        m_caption_time->SetText(buf);
+    }
 
     if (m_location_btn)
         m_location_btn->Show(m_task->LinkedMapLocation() != nullptr);
@@ -317,7 +325,7 @@ void CUITaskRootItem::Update()
         return;
 
     const SGameTaskObjective& root = m_task->Objective(ROOT_TASK_OBJECTIVE);
-    const bool timed = root.m_TimeToComplete != 0 && m_task->GetTaskState() == eTaskStateInProgress;
+    const bool timed = root.m_ReceiveTime != root.m_TimeToComplete && m_task->GetTaskState() == eTaskStateInProgress;
     m_rem_time->Show(timed);
     if (timed)
     {
