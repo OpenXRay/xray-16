@@ -452,8 +452,14 @@ void CALifeSimulator::script_register(lua_State* luaState)
             .def("valid_object_id", &valid_object_id)
             .def("level_id", &get_level_id)
             .def("level_name", &get_level_name)
-            .def("object",
-                (CSE_ALifeDynamicObject * (*)(const CALifeSimulator*, ALife::_OBJECT_ID))(alife_object))
+            .def("object", +[](const CALifeSimulator* self, s64 id)
+            {
+                // ShoC task_manager.script loads u32(-1) from saves and passes it here,
+                // 32-bit engine turned it into id 0 so the game kept working
+                if (id > ALife::_OBJECT_ID(-1))
+                    id = 0;
+                return alife_object(self, ALife::_OBJECT_ID(id));
+            })
             .def("object", (CSE_ALifeDynamicObject * (*)(const CALifeSimulator*, ALife::_OBJECT_ID, bool))(
                                alife_object))
             .def("object", (CSE_ALifeDynamicObject *(*) (const CALifeSimulator*, pcstr))(alife_object))
