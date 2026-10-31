@@ -189,6 +189,7 @@ public:
     const SGameTaskObjective& Objective(TASK_OBJECTIVE_ID idx) const;
     ETaskState ObjectiveState(TASK_OBJECTIVE_ID idx) const;
     void SetActiveObjective(TASK_OBJECTIVE_ID idx);
+    void SelectFirstObjectiveInProgress();
     TASK_OBJECTIVE_ID GetObjectivesCount(bool without_root = false) const;
 
     using SGameTaskObjective::SetTaskState;

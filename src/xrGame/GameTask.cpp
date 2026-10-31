@@ -315,6 +315,18 @@ void CGameTask::SetActiveObjective(TASK_OBJECTIVE_ID idx)
     m_active_objective = idx;
 }
 
+void CGameTask::SelectFirstObjectiveInProgress()
+{
+    for (TASK_OBJECTIVE_ID idx = 1; idx < GetObjectivesCount(); ++idx)
+    {
+        if (ObjectiveState(idx) == eTaskStateInProgress)
+        {
+            m_active_objective = idx;
+            return;
+        }
+    }
+}
+
 TASK_OBJECTIVE_ID CGameTask::GetObjectivesCount(bool without_root /*= false*/) const
 {
     const auto size = m_Objectives.size();
@@ -325,6 +337,10 @@ TASK_OBJECTIVE_ID CGameTask::GetObjectivesCount(bool without_root /*= false*/) c
 void CGameTask::SetTaskState(ETaskState state, TASK_OBJECTIVE_ID objective_id)
 {
     Objective(objective_id).SetTaskState(state);
+
+    // ShoC: point to the next unfinished objective
+    if (ShadowOfChernobylMode && objective_id == m_active_objective && state != eTaskStateInProgress)
+        SelectFirstObjectiveInProgress();
 
     // Set state for task and all sub-tasks
     if (objective_id == ROOT_TASK_OBJECTIVE)
@@ -365,6 +381,13 @@ void CGameTask::OnArrived()
 
     FillEncyclopedia();
     CreateMapLocation(false);
+
+    // ShoC: map locations belong to objectives, not to the task itself
+    if (ShadowOfChernobylMode)
+    {
+        for (SGameTaskObjective& objective : m_Objectives)
+            objective.CreateMapLocation(false);
+    }
 }
 
 void CGameTask::FillEncyclopedia() const
@@ -416,7 +439,10 @@ void SGameTaskObjective::CreateMapLocation(bool on_load)
         }
         //.		m_linked_map_location =	Level().MapManager().GetMapLocation(m_map_location, m_map_object_id);
     }
-    else
+
+    // Not found on load (e.g. save made before objectives had locations): create a new one
+    const bool created = !m_linked_map_location;
+    if (created)
     {
         m_linked_map_location = Level().MapManager().AddMapLocation(m_map_location, m_map_object_id);
         m_linked_map_location->m_owner_task_id = m_parent->m_ID;
@@ -424,7 +450,7 @@ void SGameTaskObjective::CreateMapLocation(bool on_load)
 
     VERIFY(m_linked_map_location);
 
-    if (!on_load)
+    if (created)
     {
         if (m_map_hint.size())
         {
@@ -432,6 +458,9 @@ void SGameTaskObjective::CreateMapLocation(bool on_load)
         }
         m_linked_map_location->DisablePointer();
         m_linked_map_location->SetSerializable(true);
+
+        if (ShadowOfChernobylMode && !m_def_location_enabled)
+            m_linked_map_location->DisableSpot();
     }
 
     if (m_linked_map_location->complex_spot())
@@ -636,6 +665,17 @@ void CGameTask::load(IReader& stream)
 
     CommitScriptHelperContents();
     CreateMapLocation(true);
+
+    // ShoC: active objective isn't saved, restore objectives map locations too
+    if (ShadowOfChernobylMode)
+    {
+        for (SGameTaskObjective& objective : m_Objectives)
+        {
+            if (objective.GetTaskState() == eTaskStateInProgress)
+                objective.CreateMapLocation(true);
+        }
+        SelectFirstObjectiveInProgress();
+    }
 }
 
 void SGameTaskObjective::SetIconName_script(pcstr tex)

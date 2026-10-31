@@ -288,6 +288,13 @@ void CGameTaskManager::SetActiveTask(CGameTask* task, TASK_OBJECTIVE_ID objectiv
         if (m_flags.test(eMultipleTasks))
             type = task->GetTaskType();
 
+        // Hide pointer of the previous target, the new one is enabled in UpdateTasks
+        if (CGameTask* prev = ActiveTask(type))
+        {
+            if (CMapLocation* ml = prev->LinkedMapLocation())
+                ml->DisablePointer();
+        }
+
         g_active_task_id[type] = task->m_ID;
         task->SetActiveObjective(objective_id);
 
