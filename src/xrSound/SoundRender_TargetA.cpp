@@ -10,8 +10,11 @@ CSoundRender_TargetA::CSoundRender_TargetA()
 
 bool CSoundRender_TargetA::_initialize()
 {
-    A_CHK(alGenBuffers(buffers_count, pBuffers));
-    freeBuffers.assign(std::begin(pBuffers), std::end(pBuffers));
+    allBuffers.resize(buffers_initial);
+    A_CHK(alGenBuffers(buffers_initial, allBuffers.data()));
+    freeBuffers.clear();
+    for (const ALuint buffer : allBuffers)
+        freeBuffers.push_back({ buffer, 0 });
     queuedBuffers.clear();
     alGenSources(1, &pSource);
     const ALenum error = alGetError();
@@ -33,7 +36,9 @@ void CSoundRender_TargetA::_destroy()
     // clean up target
     if (alIsSource(pSource))
         alDeleteSources(1, &pSource);
-    A_CHK(alDeleteBuffers(buffers_count, pBuffers));
+    if (!allBuffers.empty())
+        A_CHK(alDeleteBuffers(static_cast<ALsizei>(allBuffers.size()), allBuffers.data()));
+    allBuffers.clear();
     freeBuffers.clear();
     queuedBuffers.clear();
 }
@@ -99,11 +104,12 @@ void CSoundRender_TargetA::update()
     ALenum error;
 
     /* Get relevant source info */
+    alGetError(); // drop errors left by unchecked calls
     alGetSourcei(pSource, AL_SOURCE_STATE, &state);
     alGetSourcei(pSource, AL_BUFFERS_PROCESSED, &processed);
     if ((error = alGetError()) != AL_NO_ERROR)
     {
-        Msg("! %s:: source state check failed (0x%d)", __FUNCTION__, error);
+        Msg("! %s:: source state check failed (0x%x)", __FUNCTION__, error);
         return;
     }
 
@@ -113,16 +119,17 @@ void CSoundRender_TargetA::update()
         A_CHK(alSourceUnqueueBuffers(pSource, 1, &BufferID));
         if (!queuedBuffers.empty())
             queuedBuffers.pop_front();
-        freeBuffers.push_back(BufferID);
-
-        queue_free_buffer();
+        release_buffer(BufferID);
         processed--;
         if ((error = alGetError()) != AL_NO_ERROR)
         {
-            Msg("! %s:: buffering data failed (0x%d)", __FUNCTION__, error);
+            Msg("! %s:: buffering data failed (0x%x)", __FUNCTION__, error);
             return;
         }
     }
+
+    // Refill the queue, also catching up on buffers that failed to fill earlier
+    while (queuedBuffers.size() < sdef_target_count_submit && queue_free_buffer()) {}
 
     /* Make sure the source hasn't underrun */
     if (state != AL_PLAYING && state != AL_PAUSED)
@@ -137,7 +144,7 @@ void CSoundRender_TargetA::update()
         alSourcePlay(pSource);
         if ((error = alGetError()) != AL_NO_ERROR)
         {
-            Msg("! %s:: restarting playback failed (0x%d)", __FUNCTION__, error);
+            Msg("! %s:: restarting playback failed (0x%x)", __FUNCTION__, error);
             return;
         }
     }
@@ -178,35 +185,62 @@ void CSoundRender_TargetA::fill_parameters()
     }
 }
 
-void CSoundRender_TargetA::submit_buffer(ALuint BufferID) const
+u32 CSoundRender_TargetA::now_ms() { return SoundRender->TimerPersistent.GetElapsed_ms(); }
+
+void CSoundRender_TargetA::release_buffer(ALuint buffer) { freeBuffers.push_back({ buffer, now_ms() }); }
+
+ALuint CSoundRender_TargetA::acquire_buffer()
 {
-    R_ASSERT1_CURE(m_pEmitter, { return; });
-    const auto [data, dataSize] = m_pEmitter->obtain_block();
-    A_CHK(alBufferData(BufferID, dataFormat, data, static_cast<ALsizei>(dataSize), sampleRate));
+    const bool can_grow = allBuffers.size() < buffers_max;
+    if (!freeBuffers.empty() && (!can_grow || now_ms() - freeBuffers.front().released_ms >= buffer_reuse_delay_ms))
+    {
+        const ALuint buffer = freeBuffers.front().id;
+        freeBuffers.pop_front();
+        return buffer;
+    }
+    if (!can_grow)
+        return 0;
+
+    ALuint buffer = 0;
+    alGetError();
+    alGenBuffers(1, &buffer);
+    if (alGetError() != AL_NO_ERROR)
+        return 0;
+    allBuffers.push_back(buffer);
+    return buffer;
 }
 
-void CSoundRender_TargetA::queue_free_buffer()
+bool CSoundRender_TargetA::queue_free_buffer()
 {
-    if (freeBuffers.empty())
-        return;
-    const ALuint buffer = freeBuffers.front();
-    freeBuffers.pop_front();
+    R_ASSERT1_CURE(m_pEmitter, { return false; });
+    const ALuint buffer = acquire_buffer();
+    if (!buffer)
+        return false;
 
-    submit_buffer(buffer);
+    const auto [data, dataSize] = m_pEmitter->obtain_block();
+    alGetError();
+    alBufferData(buffer, dataFormat, data, static_cast<ALsizei>(dataSize), sampleRate);
+    if (alGetError() != AL_NO_ERROR)
+    {
+        // Still held by the mixer: queueing it would replay its old data
+        release_buffer(buffer);
+        return false;
+    }
+
     A_CHK(alSourceQueueBuffers(pSource, 1, &buffer));
     queuedBuffers.push_back(buffer);
+    return true;
 }
 
 void CSoundRender_TargetA::queue_all_buffers()
 {
-    for (u32 i = 0; i < sdef_target_count_submit; ++i)
-        queue_free_buffer();
+    while (queuedBuffers.size() < sdef_target_count_submit && queue_free_buffer()) {}
 }
 
 void CSoundRender_TargetA::release_queued_buffers()
 {
     // Source has been detached from its buffers, they go to the back of the free FIFO
     for (const auto buffer : queuedBuffers)
-        freeBuffers.push_back(buffer);
+        release_buffer(buffer);
     queuedBuffers.clear();
 }

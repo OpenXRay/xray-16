@@ -4,6 +4,7 @@
 #include "SoundRender_CoreA.h"
 
 #include "xrCommon/xr_deque.h"
+#include "xrCommon/xr_vector.h"
 
 class CSoundRender_TargetA : public CSoundRender_Target
 {
@@ -12,11 +13,20 @@ class CSoundRender_TargetA : public CSoundRender_Target
     // OpenAL
     ALuint pSource{};
     // Apple's OpenAL blocks in alBufferData (usleep, then AL_INVALID_OPERATION) while its
-    // mixer still holds a buffer that was just unqueued or detached, so buffers are
-    // recycled through a FIFO: the one refilled is always the one released longest ago
-    static constexpr u32 buffers_count = sdef_target_count_submit * 3;
-    ALuint pBuffers[buffers_count]{};
-    xr_deque<ALuint> freeBuffers;
+    // mixer still holds a buffer that was just unqueued or detached. Released buffers wait
+    // in a FIFO for a while before refill, the pool grows when all of them are too fresh
+    // (e.g. rapid gunfire restarting the sound)
+    static constexpr u32 buffers_initial = sdef_target_count_submit * 3;
+    static constexpr u32 buffers_max = sdef_target_count_submit * 16;
+    static constexpr u32 buffer_reuse_delay_ms = 500;
+
+    struct FreeBuffer
+    {
+        ALuint id;
+        u32 released_ms;
+    };
+    xr_vector<ALuint> allBuffers;
+    xr_deque<FreeBuffer> freeBuffers;
     xr_deque<ALuint> queuedBuffers;
     ALuint dataFormat;
     ALsizei sampleRate;
@@ -24,8 +34,10 @@ class CSoundRender_TargetA : public CSoundRender_Target
     float cache_gain{};
     float cache_pitch{ 1.0f };
 
-    void submit_buffer(ALuint BufferID) const;
-    void queue_free_buffer();
+    static u32 now_ms();
+    void release_buffer(ALuint buffer);
+    ALuint acquire_buffer();
+    bool queue_free_buffer();
     void queue_all_buffers();
     void release_queued_buffers();
 
