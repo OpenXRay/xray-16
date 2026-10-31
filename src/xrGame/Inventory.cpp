@@ -730,6 +730,9 @@ bool CInventory::Action(u16 cmd, u32 flags)
     break;
     case kARTEFACT:
     {
+        // ShoC has no artefact slot (only 10 slots)
+        if (ARTEFACT_SLOT > LastSlot())
+            break;
         b_send_event = true;
         if (flags & CMD_START)
         {
