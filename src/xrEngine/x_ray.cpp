@@ -250,7 +250,13 @@ CApplication::CApplication(pcstr commandLine, GameModule* game, const std::array
     if (strstr(commandLine, fsltx))
     {
         const size_t sz = xr_strlen(fsltx);
-        sscanf(strstr(commandLine, fsltx) + sz, "%[^ ] ", fsgame);
+        pcstr start = strstr(commandLine, fsltx) + sz;
+        // Path may contain spaces (e.g. "~/Library/Application Support/..."),
+        // so take everything up to the ".ltx" extension when it's present
+        if (pcstr ext = strstr(start, ".ltx"))
+            strncpy_s(fsgame, start, ext - start + xr_strlen(".ltx"));
+        else
+            sscanf(start, "%[^ ] ", fsgame);
     }
 
     Core.Initialize("OpenXRay", commandLine, true, *fsgame ? fsgame : nullptr);
