@@ -13,6 +13,7 @@ class UIHint;
 
 class CUIMapWnd;
 class CUITaskWnd;
+class CUIEventsWnd;
 class CUIFactionWarWnd;
 class CUIActorInfoWnd;
 class CUIRankingWnd;
@@ -45,6 +46,7 @@ public:
     // Поддиалоги PDA
     CUIMapWnd* pUIMapWnd;
     CUITaskWnd* pUITaskWnd;
+    CUIEventsWnd* pUIEventsWnd{}; // SOC
     CUIFactionWarWnd* pUIFactionWarWnd;
     CUIActorInfoWnd* pUIActorInfo;
     CUIRankingWnd* pUIRankingWnd;

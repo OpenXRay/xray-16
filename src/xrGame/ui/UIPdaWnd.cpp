@@ -24,6 +24,7 @@
 #include "xrUICore/Hint/UIHint.h"
 #include "xrUICore/Buttons/UIBtnHint.h"
 #include "UITaskWnd.h"
+#include "UIEventsWnd.h"
 #include "UIFactionWarWnd.h"
 #include "UIActorInfo.h"
 #include "UIRankingWnd.h"
@@ -55,6 +56,8 @@ CUIPdaWnd::~CUIPdaWnd()
         delete_data(pUIMapWnd);
     if (pUITaskWnd)
         delete_data(pUITaskWnd);
+    if (pUIEventsWnd)
+        delete_data(pUIEventsWnd);
     if (pUIFactionWarWnd)
         delete_data(pUIFactionWarWnd);
     if (pUIActorInfo)
@@ -125,6 +128,13 @@ void CUIPdaWnd::Init()
         pUITaskWnd = xr_new<CUITaskWnd>(m_hint_wnd);
         if (!pUITaskWnd->Init())
             xr_delete(pUITaskWnd);
+
+        if (!pUITaskWnd)
+        {
+            pUIEventsWnd = xr_new<CUIEventsWnd>(m_hint_wnd);
+            if (!pUIEventsWnd->Init())
+                xr_delete(pUIEventsWnd);
+        }
 
         pUIFactionWarWnd = xr_new<CUIFactionWarWnd>(m_hint_wnd);
         if (!pUIFactionWarWnd->Init())
@@ -227,7 +237,7 @@ void CUIPdaWnd::Show(bool status)
             SetActiveSubdialog(m_sActiveSection);
         else
         {
-            cpcstr subdialog = pUIMapWnd && !pUITaskWnd ? "eptMap" : "eptTasks";
+            cpcstr subdialog = pUIMapWnd && !pUITaskWnd && !pUIEventsWnd ? "eptMap" : "eptTasks";
             SetActiveSubdialog(subdialog);
             UITabControl->SetActiveTab(subdialog);
         }
@@ -283,7 +293,7 @@ void CUIPdaWnd::SetActiveSubdialog(const shared_str& section)
     const std::tuple<shared_str, pcstr, CUIWindow*> availableWindowsList[] =
     {
         { "eptMap",         nullptr, pUIMapWnd },
-        { "eptTasks",       nullptr, pUITaskWnd },
+        { "eptTasks",       nullptr, pUITaskWnd ? static_cast<CUIWindow*>(pUITaskWnd) : pUIEventsWnd },
         { "eptFractionWar", nullptr, pUIFactionWarWnd },
         { "eptStatistics",  "ui_pda_actor_info", pUIActorInfo },
         { "eptRanking",     nullptr, pUIRankingWnd },
@@ -420,6 +430,8 @@ void CUIPdaWnd::UpdatePda()
     {
         pUITaskWnd->ReloadTaskInfo();
     }
+    else if (m_pActiveDialog == pUIEventsWnd && pUIEventsWnd)
+        pUIEventsWnd->Reload();
 }
 
 void CUIPdaWnd::UpdateRankingWnd()
@@ -436,6 +448,8 @@ void CUIPdaWnd::Reset()
         pUIMapWnd->Reset();
     if (pUITaskWnd)
         pUITaskWnd->ResetAll();
+    if (pUIEventsWnd)
+        pUIEventsWnd->ResetAll();
     if (pUIFactionWarWnd)
         pUIFactionWarWnd->ResetAll();
     if (pUIActorInfo)

@@ -2329,6 +2329,8 @@ target_sources(xrGame PRIVATE
     ui/UITalkDialogWnd.h
     ui/UITalkWnd.cpp
     ui/UITalkWnd.h
+    ui/UIEventsWnd.cpp
+    ui/UIEventsWnd.h
     ui/UITaskWnd.cpp
     ui/UITaskWnd.h
     #ui/UITextBanner.cpp
