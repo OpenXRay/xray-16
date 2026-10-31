@@ -113,6 +113,8 @@ void CUIMessagesWindow::AddIconedPdaMessage(const GAME_NEWS_DATA* news)
     pItem->UICaptionText.SetWndPos(p);
     pItem->UICaptionText.SetTextST(news->news_caption.c_str());
     pItem->UIMsgText.SetTextST(news->news_text.c_str());
+    // Texture first: creating a shader for a raw texture resets the texture rect
+    pItem->UIIcon.InitTexture(news->texture_name.c_str());
     if (!fis_zero(news->tex_rect.width()) || !fis_zero(news->tex_rect.height()))
     {
         pItem->UIIcon.SetTextureRect(news->tex_rect);
@@ -122,7 +124,6 @@ void CUIMessagesWindow::AddIconedPdaMessage(const GAME_NEWS_DATA* news)
 
     pItem->SetColorAnimation(
         "ui_main_msgs_short", LA_ONLYALPHA | LA_TEXTCOLOR | LA_TEXTURECOLOR, float(news->show_time));
-    pItem->UIIcon.InitTexture(news->texture_name.c_str());
 
     const float h1 = _max(pItem->UIIcon.GetHeight(), pItem->UIMsgText.GetWndPos().y + pItem->UIMsgText.GetHeight());
     pItem->SetHeight(h1 + 3.0f);
