@@ -364,6 +364,10 @@ void CUIPdaWnd::SetActiveSubdialog(const shared_str& section)
         m_pActiveDialog->Show(true);
         m_sActiveSection = section;
         SetActiveCaption();
+
+        // Keep tab button in sync when switched from code (tutorial, hotkeys)
+        if (UITabControl->GetActiveId() != section)
+            UITabControl->SetActiveTab(section);
     }
     else
     {
