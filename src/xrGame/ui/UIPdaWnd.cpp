@@ -354,7 +354,9 @@ void CUIPdaWnd::SetActiveSubdialog(const shared_str& section)
 
     if (m_pActiveDialog)
     {
-        InventoryUtilities::SendInfoToActor(section.c_str()); // X-Ray extensions
+        // ShoC requires info portions to be declared, it has none for tab ids
+        if (!ShadowOfChernobylMode)
+            InventoryUtilities::SendInfoToActor(section.c_str()); // X-Ray extensions
         if (soc_infoportion)
             InventoryUtilities::SendInfoToActor(soc_infoportion); // SOC
 
