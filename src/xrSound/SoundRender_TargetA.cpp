@@ -10,7 +10,9 @@ CSoundRender_TargetA::CSoundRender_TargetA()
 
 bool CSoundRender_TargetA::_initialize()
 {
-    A_CHK(alGenBuffers(sdef_target_count_submit, pBuffers));
+    A_CHK(alGenBuffers(buffers_count, pBuffers));
+    freeBuffers.assign(std::begin(pBuffers), std::end(pBuffers));
+    queuedBuffers.clear();
     alGenSources(1, &pSource);
     const ALenum error = alGetError();
     if (AL_NO_ERROR == error)
@@ -31,7 +33,9 @@ void CSoundRender_TargetA::_destroy()
     // clean up target
     if (alIsSource(pSource))
         alDeleteSources(1, &pSource);
-    A_CHK(alDeleteBuffers(sdef_target_count_submit, pBuffers));
+    A_CHK(alDeleteBuffers(buffers_count, pBuffers));
+    freeBuffers.clear();
+    queuedBuffers.clear();
 }
 
 void CSoundRender_TargetA::_restart()
@@ -59,9 +63,7 @@ void CSoundRender_TargetA::render()
 {
     inherited::render();
 
-    submit_all_buffers();
-
-    A_CHK(alSourceQueueBuffers(pSource, sdef_target_count_submit, pBuffers));
+    queue_all_buffers();
     A_CHK(alSourcePlay(pSource));
 }
 
@@ -71,6 +73,7 @@ void CSoundRender_TargetA::stop()
     {
         A_CHK(alSourceStop(pSource));
         A_CHK(alSourcei(pSource, AL_BUFFER, 0));
+        release_queued_buffers();
         A_CHK(alSourcei(pSource, AL_SOURCE_RELATIVE, TRUE));
     }
     inherited::stop();
@@ -82,10 +85,9 @@ void CSoundRender_TargetA::rewind()
 
     A_CHK(alSourceStop(pSource));
     A_CHK(alSourcei(pSource, AL_BUFFER, 0));
+    release_queued_buffers();
 
-    submit_all_buffers();
-
-    A_CHK(alSourceQueueBuffers(pSource, sdef_target_count_submit, pBuffers));
+    queue_all_buffers();
     A_CHK(alSourcePlay(pSource));
 }
 
@@ -109,10 +111,11 @@ void CSoundRender_TargetA::update()
     {
         ALuint BufferID;
         A_CHK(alSourceUnqueueBuffers(pSource, 1, &BufferID));
+        if (!queuedBuffers.empty())
+            queuedBuffers.pop_front();
+        freeBuffers.push_back(BufferID);
 
-        submit_buffer(BufferID);
-
-        A_CHK(alSourceQueueBuffers(pSource, 1, &BufferID));
+        queue_free_buffer();
         processed--;
         if ((error = alGetError()) != AL_NO_ERROR)
         {
@@ -182,8 +185,28 @@ void CSoundRender_TargetA::submit_buffer(ALuint BufferID) const
     A_CHK(alBufferData(BufferID, dataFormat, data, static_cast<ALsizei>(dataSize), sampleRate));
 }
 
-void CSoundRender_TargetA::submit_all_buffers() const
+void CSoundRender_TargetA::queue_free_buffer()
 {
-    for (const auto buffer : pBuffers)
-        submit_buffer(buffer);
+    if (freeBuffers.empty())
+        return;
+    const ALuint buffer = freeBuffers.front();
+    freeBuffers.pop_front();
+
+    submit_buffer(buffer);
+    A_CHK(alSourceQueueBuffers(pSource, 1, &buffer));
+    queuedBuffers.push_back(buffer);
+}
+
+void CSoundRender_TargetA::queue_all_buffers()
+{
+    for (u32 i = 0; i < sdef_target_count_submit; ++i)
+        queue_free_buffer();
+}
+
+void CSoundRender_TargetA::release_queued_buffers()
+{
+    // Source has been detached from its buffers, they go to the back of the free FIFO
+    for (const auto buffer : queuedBuffers)
+        freeBuffers.push_back(buffer);
+    queuedBuffers.clear();
 }
