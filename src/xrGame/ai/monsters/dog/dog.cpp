@@ -275,9 +275,20 @@ void CAI_Dog::start_animation()
         return;
     }
 
+    IKinematicsAnimated* kinematics = smart_cast<IKinematicsAnimated*>(Visual());
+    const MotionID motion = kinematics->ID_Cycle_Safe(get_current_animation());
+    if (!motion.valid())
+    {
+        // ShoC dog model lacks some of these animations: act as if it already ended
+        b_state_anim = false;
+        b_anim_end = true;
+        b_state_end = false;
+        return;
+    }
+
     b_state_anim = true;
     com_man().script_capture(ControlCom::eControlAnimation);
-    smart_cast<IKinematicsAnimated*>(Visual())->PlayCycle(get_current_animation(), TRUE, animation_end, this);
+    kinematics->PlayCycle(motion, TRUE, animation_end, this);
     b_state_end = true;
 }
 
