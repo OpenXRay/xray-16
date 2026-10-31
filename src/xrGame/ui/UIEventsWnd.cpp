@@ -6,7 +6,6 @@
 #include "UIInventoryUtilities.h"
 #include "xrUICore/Static/UIStatic.h"
 #include "xrUICore/Buttons/UI3tButton.h"
-#include "xrUICore/Buttons/UICheckButton.h"
 #include "xrUICore/TabControl/UITabControl.h"
 #include "xrUICore/ScrollView/UIScrollView.h"
 #include "xrUICore/Windows/UIFrameWindow.h"
@@ -90,12 +89,14 @@ bool CUIEventsWnd::Init()
 
     m_list = UIHelper::CreateScrollView(xml, "main_wnd:left_frame:list", left);
 
-    m_primary_or_all = UIHelper::CreateCheck(xml, "main_wnd:left_frame:primary_or_all", left, false);
+    // primary_or_all is skipped: ShoC never used it and showed raw string ids over the list
 
     m_filter = xr_new<CUITabControl>();
     m_filter->SetAutoDelete(true);
     left->AttachChild(m_filter);
     CUIXmlInit::InitTabControl(xml, "main_wnd:left_frame:filter_tab", 0, m_filter, true, true);
+    // Left frame doesn't forward TAB_CHANGED, so take it directly
+    m_filter->SetMessageTarget(this);
     m_filter->SetActiveTabByIndex(eFilterActive);
 
     // Right side: description or map
@@ -156,8 +157,7 @@ void CUIEventsWnd::Reset()
 
 void CUIEventsWnd::Update()
 {
-    const bool primaryOnly = m_primary_or_all && m_primary_or_all->GetCheck();
-    if (Level().GameTaskManager().ActualFrame() != m_actual_frame || primaryOnly != m_primary_only)
+    if (Level().GameTaskManager().ActualFrame() != m_actual_frame)
         Reload();
     inherited::Update();
 }
@@ -181,9 +181,6 @@ void CUIEventsWnd::SendMessage(CUIWindow* pWnd, s16 msg, void* pData)
 
 bool CUIEventsWnd::TaskPassesFilter(CGameTask* task) const
 {
-    if (m_primary_only && task->GetTaskType() != eTaskTypeStoryline)
-        return false;
-
     switch (m_filter->GetActiveIndex())
     {
     case eFilterActive: return task->GetTaskState() == eTaskStateInProgress;
@@ -196,7 +193,6 @@ bool CUIEventsWnd::TaskPassesFilter(CGameTask* task) const
 void CUIEventsWnd::Reload()
 {
     m_actual_frame = Level().GameTaskManager().ActualFrame();
-    m_primary_only = m_primary_or_all && m_primary_or_all->GetCheck();
 
     m_list->Clear();
 

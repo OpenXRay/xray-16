@@ -10,7 +10,6 @@
 class CUIMapWnd;
 class CUIStatic;
 class CUI3tButton;
-class CUICheckButton;
 class CUITabControl;
 class CUIScrollView;
 class CGameTask;
@@ -28,7 +27,6 @@ class CUIEventsWnd final : public CUIWindow
     };
 
     CUITabControl* m_filter{};
-    CUICheckButton* m_primary_or_all{};
     CUIScrollView* m_list{};
 
     CUIWindow* m_descr_wnd{};
@@ -39,7 +37,6 @@ class CUIEventsWnd final : public CUIWindow
     CUIXml m_item_xml;
     UIHint* m_hint_wnd;
     u32 m_actual_frame{};
-    bool m_primary_only{};
 
 public:
     CUIEventsWnd(UIHint* hint);
