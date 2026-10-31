@@ -26,6 +26,8 @@
 #include "UITaskWnd.h"
 #include "UIEventsWnd.h"
 #include "UIArticlesWnd.h"
+#include "UIPdaContactsWnd.h"
+#include "UIStalkersRankingWnd.h"
 #include "UIFactionWarWnd.h"
 #include "UIActorInfo.h"
 #include "UIRankingWnd.h"
@@ -63,6 +65,10 @@ CUIPdaWnd::~CUIPdaWnd()
         delete_data(pUIDiaryWnd);
     if (pUIEncyclopediaWnd)
         delete_data(pUIEncyclopediaWnd);
+    if (pUIContactsWnd)
+        delete_data(pUIContactsWnd);
+    if (pUIStalkersRankingWnd)
+        delete_data(pUIStalkersRankingWnd);
     if (pUIFactionWarWnd)
         delete_data(pUIFactionWarWnd);
     if (pUIActorInfo)
@@ -147,6 +153,14 @@ void CUIPdaWnd::Init()
             pUIEncyclopediaWnd = xr_new<CUIArticlesWnd>(CUIArticlesWnd::eEncyclopedia);
             if (!pUIEncyclopediaWnd->Init())
                 xr_delete(pUIEncyclopediaWnd);
+
+            pUIContactsWnd = xr_new<CUIPdaContactsWnd>();
+            if (!pUIContactsWnd->Init())
+                xr_delete(pUIContactsWnd);
+
+            pUIStalkersRankingWnd = xr_new<CUIStalkersRankingWnd>();
+            if (!pUIStalkersRankingWnd->Init())
+                xr_delete(pUIStalkersRankingWnd);
         }
 
         pUIFactionWarWnd = xr_new<CUIFactionWarWnd>(m_hint_wnd);
@@ -313,6 +327,8 @@ void CUIPdaWnd::SetActiveSubdialog(const shared_str& section)
         { "eptLogs",        nullptr, pUILogsWnd },
         { "eptDiary",       nullptr, pUIDiaryWnd }, // SOC
         { "eptEncyclopedia", nullptr, pUIEncyclopediaWnd }, // SOC
+        { "eptContacts",    nullptr, pUIContactsWnd }, // SOC
+        { "eptStalkersRanking", nullptr, pUIStalkersRankingWnd }, // SOC
     };
 
     pcstr soc_infoportion{};
@@ -469,6 +485,10 @@ void CUIPdaWnd::Reset()
         pUIDiaryWnd->ResetAll();
     if (pUIEncyclopediaWnd)
         pUIEncyclopediaWnd->ResetAll();
+    if (pUIContactsWnd)
+        pUIContactsWnd->ResetAll();
+    if (pUIStalkersRankingWnd)
+        pUIStalkersRankingWnd->ResetAll();
     if (pUIFactionWarWnd)
         pUIFactionWarWnd->ResetAll();
     if (pUIActorInfo)
