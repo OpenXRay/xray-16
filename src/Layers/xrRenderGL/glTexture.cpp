@@ -123,6 +123,11 @@ GLuint CRender::texture_load(pcstr fRName, u32& ret_msize, GLenum& ret_desc, u32
     GLenum target = GL.translate(texture.target());
 
 
+    // Drop errors left by unrelated GL calls, otherwise glGetError below blames this texture for them
+    while (glGetError() != GL_NO_ERROR)
+    {
+    }
+
     const texture_upload_unit uploadUnit(target);
     glGenTextures(1, &pTexture);
     glBindTexture(target, pTexture);
