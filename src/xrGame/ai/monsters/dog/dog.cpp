@@ -94,7 +94,8 @@ void CAI_Dog::Load(LPCSTR section)
     anim().AddAnim(eAnimRunTurnRight, "stand_run_turn_right_", -1, &velocity_run, PS_STAND);
 
     anim().AddAnim(eAnimCheckCorpse, "stand_check_corpse_", -1, &velocity_none, PS_STAND);
-    anim().AddAnim(eAnimDragCorpse, "stand_drage_", -1, &velocity_drag, PS_STAND);
+    // SoC models name the drag animation "stand_drag_", CoP renamed it to "stand_drage_"
+    anim().AddAnim(eAnimDragCorpse, ShadowOfChernobylMode ? "stand_drag_" : "stand_drage_", -1, &velocity_drag, PS_STAND);
     // anim().AddAnim(eAnimSniff,		"stand_sniff_",			-1, &velocity_none,		PS_STAND);
     // anim().AddAnim(eAnimHowling,		"stand_howling_",		-1,	&velocity_none,		PS_STAND);
 
@@ -115,8 +116,11 @@ void CAI_Dog::Load(LPCSTR section)
 
     /////////////mob home
 
-    anim().AddAnim(eAnimHomeWalkSmelling, "stand_walk_smelling_", -1, &velocity_walk_smell, PS_STAND);
-    anim().AddAnim(eAnimHomeWalkGrowl, "stand_growl_walk_", -1, &velocity_walk_growl, PS_STAND);
+    // SoC models have no dedicated mob home animations, fall back to the plain walk
+    anim().AddAnim(eAnimHomeWalkSmelling, ShadowOfChernobylMode ? "stand_walk_fwd_" : "stand_walk_smelling_", -1,
+        &velocity_walk_smell, PS_STAND);
+    anim().AddAnim(eAnimHomeWalkGrowl, ShadowOfChernobylMode ? "stand_walk_fwd_" : "stand_growl_walk_", -1,
+        &velocity_walk_growl, PS_STAND);
 
     /////////////end mob home
 
