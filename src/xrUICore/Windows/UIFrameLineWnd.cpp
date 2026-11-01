@@ -23,6 +23,14 @@ bool CUIFrameLineWnd::InitTextureEx(pcstr texture, pcstr shader, bool fatal /*= 
     strconcat(first, texture, "_b");
     strconcat(second, texture, "_e");
 
+    // Optional probe (e.g. CoP-style scrollbar on SoC resources): don't let the
+    // renderer try to load non-existent files and spam "Can't find texture"
+    if (!fatal && !(CUITextureMaster::ItemExist(back) && CUITextureMaster::ItemExist(first) &&
+            CUITextureMaster::ItemExist(second)))
+    {
+        return false;
+    }
+
     const bool back_exist = CUITextureMaster::InitTexture(back, shader, m_shader[flBack], m_tex_rect[flBack]);
     const bool b_exist = CUITextureMaster::InitTexture(first, shader, m_shader[flFirst], m_tex_rect[flFirst]);
     const bool e_exist = CUITextureMaster::InitTexture(second, shader, m_shader[flSecond], m_tex_rect[flSecond]);
