@@ -187,7 +187,9 @@ void Manager::load_all_properties()
 
     if (!pSettings->section_exist(properties_section))
     {
-        Msg("! Can't load upgrades properties: section [%s] does not exist!", properties_section);
+        // ShoC has no upgrades at all
+        if (!ShadowOfChernobylMode)
+            Msg("! Can't load upgrades properties: section [%s] does not exist!", properties_section);
         return;
     }
 

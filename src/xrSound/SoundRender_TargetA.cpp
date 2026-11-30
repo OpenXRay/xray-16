@@ -10,7 +10,12 @@ CSoundRender_TargetA::CSoundRender_TargetA()
 
 bool CSoundRender_TargetA::_initialize()
 {
-    A_CHK(alGenBuffers(sdef_target_count_submit, pBuffers));
+    allBuffers.resize(buffers_initial);
+    A_CHK(alGenBuffers(buffers_initial, allBuffers.data()));
+    freeBuffers.clear();
+    for (const ALuint buffer : allBuffers)
+        freeBuffers.push_back({ buffer, 0 });
+    queuedBuffers.clear();
     alGenSources(1, &pSource);
     const ALenum error = alGetError();
     if (AL_NO_ERROR == error)
@@ -31,7 +36,11 @@ void CSoundRender_TargetA::_destroy()
     // clean up target
     if (alIsSource(pSource))
         alDeleteSources(1, &pSource);
-    A_CHK(alDeleteBuffers(sdef_target_count_submit, pBuffers));
+    if (!allBuffers.empty())
+        A_CHK(alDeleteBuffers(static_cast<ALsizei>(allBuffers.size()), allBuffers.data()));
+    allBuffers.clear();
+    freeBuffers.clear();
+    queuedBuffers.clear();
 }
 
 void CSoundRender_TargetA::_restart()
@@ -59,9 +68,7 @@ void CSoundRender_TargetA::render()
 {
     inherited::render();
 
-    submit_all_buffers();
-
-    A_CHK(alSourceQueueBuffers(pSource, sdef_target_count_submit, pBuffers));
+    queue_all_buffers();
     A_CHK(alSourcePlay(pSource));
 }
 
@@ -71,6 +78,7 @@ void CSoundRender_TargetA::stop()
     {
         A_CHK(alSourceStop(pSource));
         A_CHK(alSourcei(pSource, AL_BUFFER, 0));
+        release_queued_buffers();
         A_CHK(alSourcei(pSource, AL_SOURCE_RELATIVE, TRUE));
     }
     inherited::stop();
@@ -82,10 +90,9 @@ void CSoundRender_TargetA::rewind()
 
     A_CHK(alSourceStop(pSource));
     A_CHK(alSourcei(pSource, AL_BUFFER, 0));
+    release_queued_buffers();
 
-    submit_all_buffers();
-
-    A_CHK(alSourceQueueBuffers(pSource, sdef_target_count_submit, pBuffers));
+    queue_all_buffers();
     A_CHK(alSourcePlay(pSource));
 }
 
@@ -97,29 +104,32 @@ void CSoundRender_TargetA::update()
     ALenum error;
 
     /* Get relevant source info */
+    alGetError(); // drop errors left by unchecked calls
     alGetSourcei(pSource, AL_SOURCE_STATE, &state);
     alGetSourcei(pSource, AL_BUFFERS_PROCESSED, &processed);
     if ((error = alGetError()) != AL_NO_ERROR)
     {
-        Msg("! %s:: source state check failed (0x%d)", __FUNCTION__, error);
+        Msg("! %s:: source state check failed (0x%x)", __FUNCTION__, error);
         return;
     }
 
     while (processed > 0)
     {
-        ALuint BufferID;
-        A_CHK(alSourceUnqueueBuffers(pSource, 1, &BufferID));
-
-        submit_buffer(BufferID);
-
-        A_CHK(alSourceQueueBuffers(pSource, 1, &BufferID));
+        ALuint BufferID = 0;
+        alSourceUnqueueBuffers(pSource, 1, &BufferID);
+        // Apple's OpenAL may report a buffer as processed before it lets it go (AL_INVALID_OPERATION):
+        // keep it queued and retry on the next update, BufferID is garbage here
+        if (alGetError() != AL_NO_ERROR || !BufferID)
+            break;
+        const auto it = std::find(queuedBuffers.begin(), queuedBuffers.end(), BufferID);
+        if (it != queuedBuffers.end())
+            queuedBuffers.erase(it);
+        release_buffer(BufferID);
         processed--;
-        if ((error = alGetError()) != AL_NO_ERROR)
-        {
-            Msg("! %s:: buffering data failed (0x%d)", __FUNCTION__, error);
-            return;
-        }
     }
+
+    // Refill the queue, also catching up on buffers that failed to fill earlier
+    while (queuedBuffers.size() < sdef_target_count_submit && queue_free_buffer()) {}
 
     /* Make sure the source hasn't underrun */
     if (state != AL_PLAYING && state != AL_PAUSED)
@@ -134,7 +144,7 @@ void CSoundRender_TargetA::update()
         alSourcePlay(pSource);
         if ((error = alGetError()) != AL_NO_ERROR)
         {
-            Msg("! %s:: restarting playback failed (0x%d)", __FUNCTION__, error);
+            Msg("! %s:: restarting playback failed (0x%x)", __FUNCTION__, error);
             return;
         }
     }
@@ -175,15 +185,62 @@ void CSoundRender_TargetA::fill_parameters()
     }
 }
 
-void CSoundRender_TargetA::submit_buffer(ALuint BufferID) const
+u32 CSoundRender_TargetA::now_ms() { return SoundRender->TimerPersistent.GetElapsed_ms(); }
+
+void CSoundRender_TargetA::release_buffer(ALuint buffer) { freeBuffers.push_back({ buffer, now_ms() }); }
+
+ALuint CSoundRender_TargetA::acquire_buffer()
 {
-    R_ASSERT1_CURE(m_pEmitter, { return; });
-    const auto [data, dataSize] = m_pEmitter->obtain_block();
-    A_CHK(alBufferData(BufferID, dataFormat, data, static_cast<ALsizei>(dataSize), sampleRate));
+    const bool can_grow = allBuffers.size() < buffers_max;
+    if (!freeBuffers.empty() && (!can_grow || now_ms() - freeBuffers.front().released_ms >= buffer_reuse_delay_ms))
+    {
+        const ALuint buffer = freeBuffers.front().id;
+        freeBuffers.pop_front();
+        return buffer;
+    }
+    if (!can_grow)
+        return 0;
+
+    ALuint buffer = 0;
+    alGetError();
+    alGenBuffers(1, &buffer);
+    if (alGetError() != AL_NO_ERROR)
+        return 0;
+    allBuffers.push_back(buffer);
+    return buffer;
 }
 
-void CSoundRender_TargetA::submit_all_buffers() const
+bool CSoundRender_TargetA::queue_free_buffer()
 {
-    for (const auto buffer : pBuffers)
-        submit_buffer(buffer);
+    R_ASSERT1_CURE(m_pEmitter, { return false; });
+    const ALuint buffer = acquire_buffer();
+    if (!buffer)
+        return false;
+
+    const auto [data, dataSize] = m_pEmitter->obtain_block();
+    alGetError();
+    alBufferData(buffer, dataFormat, data, static_cast<ALsizei>(dataSize), sampleRate);
+    if (alGetError() != AL_NO_ERROR)
+    {
+        // Still held by the mixer: queueing it would replay its old data
+        release_buffer(buffer);
+        return false;
+    }
+
+    A_CHK(alSourceQueueBuffers(pSource, 1, &buffer));
+    queuedBuffers.push_back(buffer);
+    return true;
+}
+
+void CSoundRender_TargetA::queue_all_buffers()
+{
+    while (queuedBuffers.size() < sdef_target_count_submit && queue_free_buffer()) {}
+}
+
+void CSoundRender_TargetA::release_queued_buffers()
+{
+    // Source has been detached from its buffers, they go to the back of the free FIFO
+    for (const auto buffer : queuedBuffers)
+        release_buffer(buffer);
+    queuedBuffers.clear();
 }

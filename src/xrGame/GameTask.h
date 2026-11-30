@@ -177,6 +177,7 @@ public:
 
 public:
     void Load(const TASK_ID& id);
+    void LoadConditions();
 
     void save(IWriter& stream) override;
     void load(IReader& stream) override;
@@ -189,6 +190,7 @@ public:
     const SGameTaskObjective& Objective(TASK_OBJECTIVE_ID idx) const;
     ETaskState ObjectiveState(TASK_OBJECTIVE_ID idx) const;
     void SetActiveObjective(TASK_OBJECTIVE_ID idx);
+    void SelectFirstObjectiveInProgress();
     TASK_OBJECTIVE_ID GetObjectivesCount(bool without_root = false) const;
 
     using SGameTaskObjective::SetTaskState;

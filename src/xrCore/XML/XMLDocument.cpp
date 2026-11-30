@@ -9,7 +9,12 @@ XMLDocument::XMLDocument() : m_xml_file_name(), m_root(nullptr), m_pLocalRoot(nu
 
 XMLDocument::~XMLDocument() { ClearInternal(); }
 
-void XMLDocument::ClearInternal() { m_Doc.Clear(); }
+void XMLDocument::ClearInternal()
+{
+    m_Doc.Clear();
+    m_root = nullptr;
+    m_pLocalRoot = nullptr;
+}
 
 enum class ParseIncludeResult
 {
@@ -194,6 +199,8 @@ bool XMLDocument::Set(pcstr text, bool fatal)
     }
 
     m_root = m_Doc.FirstChildElement();
+    // Old local root points into the previous document
+    m_pLocalRoot = nullptr;
 
     return true;
 }

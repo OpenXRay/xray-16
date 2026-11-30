@@ -2,6 +2,8 @@
 
 #include "_vector3d.h"
 
+#include <cmath>
+
 struct Fbox3
 {
 public:
@@ -381,8 +383,6 @@ public:
         return false;
     };
 
-    u32& IntRref(float& x) { return (u32&)x; }
-
     enum ERP_Result : u32
     {
         rpNone = 0,
@@ -402,14 +402,14 @@ public:
             {
                 coord[0] = vMin[0];
                 Inside = false;
-                if (IntRref(dir[0]))
+                if (dir[0] != 0.f)
                     MaxT[0] = (vMin[0] - origin[0]) / dir[0]; // Calculate T distances to candidate planes
             }
             else if (origin[0] > vMax[0])
             {
                 coord[0] = vMax[0];
                 Inside = false;
-                if (IntRref(dir[0]))
+                if (dir[0] != 0.f)
                     MaxT[0] = (vMax[0] - origin[0]) / dir[0]; // Calculate T distances to candidate planes
             }
         }
@@ -418,14 +418,14 @@ public:
             {
                 coord[1] = vMin[1];
                 Inside = false;
-                if (IntRref(dir[1]))
+                if (dir[1] != 0.f)
                     MaxT[1] = (vMin[1] - origin[1]) / dir[1]; // Calculate T distances to candidate planes
             }
             else if (origin[1] > vMax[1])
             {
                 coord[1] = vMax[1];
                 Inside = false;
-                if (IntRref(dir[1]))
+                if (dir[1] != 0.f)
                     MaxT[1] = (vMax[1] - origin[1]) / dir[1]; // Calculate T distances to candidate planes
             }
         }
@@ -434,14 +434,14 @@ public:
             {
                 coord[2] = vMin[2];
                 Inside = false;
-                if (IntRref(dir[2]))
+                if (dir[2] != 0.f)
                     MaxT[2] = (vMin[2] - origin[2]) / dir[2]; // Calculate T distances to candidate planes
             }
             else if (origin[2] > vMax[2])
             {
                 coord[2] = vMax[2];
                 Inside = false;
-                if (IntRref(dir[2]))
+                if (dir[2] != 0.f)
                     MaxT[2] = (vMax[2] - origin[2]) / dir[2]; // Calculate T distances to candidate planes
             }
         }
@@ -461,7 +461,7 @@ public:
             WhichPlane = 2;
 
         // Check final candidate actually inside box
-        if (IntRref(MaxT[WhichPlane]) & 0x80000000) return rpNone;
+        if (std::signbit(MaxT[WhichPlane])) return rpNone;
 
         if (0 == WhichPlane)
         {

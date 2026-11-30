@@ -100,6 +100,8 @@ private:
     dynamic_obstacles_avoider m_dynamic_obstacles;
     u32 m_last_dest_vertex_id;
     u32 m_last_fail_time;
+    // when the last obstacle-free search found no path, 0 if it found one
+    u32 m_pure_fail_time;
     xr_vector<u32> m_temp_path;
     bool m_failed_to_build_path;
 }; // class stalker_movement_manager_obstacles

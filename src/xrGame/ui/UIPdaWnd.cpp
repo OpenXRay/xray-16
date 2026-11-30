@@ -24,6 +24,10 @@
 #include "xrUICore/Hint/UIHint.h"
 #include "xrUICore/Buttons/UIBtnHint.h"
 #include "UITaskWnd.h"
+#include "UIEventsWnd.h"
+#include "UIArticlesWnd.h"
+#include "UIPdaContactsWnd.h"
+#include "UIStalkersRankingWnd.h"
 #include "UIFactionWarWnd.h"
 #include "UIActorInfo.h"
 #include "UIRankingWnd.h"
@@ -55,6 +59,16 @@ CUIPdaWnd::~CUIPdaWnd()
         delete_data(pUIMapWnd);
     if (pUITaskWnd)
         delete_data(pUITaskWnd);
+    if (pUIEventsWnd)
+        delete_data(pUIEventsWnd);
+    if (pUIDiaryWnd)
+        delete_data(pUIDiaryWnd);
+    if (pUIEncyclopediaWnd)
+        delete_data(pUIEncyclopediaWnd);
+    if (pUIContactsWnd)
+        delete_data(pUIContactsWnd);
+    if (pUIStalkersRankingWnd)
+        delete_data(pUIStalkersRankingWnd);
     if (pUIFactionWarWnd)
         delete_data(pUIFactionWarWnd);
     if (pUIActorInfo)
@@ -125,6 +139,29 @@ void CUIPdaWnd::Init()
         pUITaskWnd = xr_new<CUITaskWnd>(m_hint_wnd);
         if (!pUITaskWnd->Init())
             xr_delete(pUITaskWnd);
+
+        if (!pUITaskWnd)
+        {
+            pUIEventsWnd = xr_new<CUIEventsWnd>(m_hint_wnd);
+            if (!pUIEventsWnd->Init())
+                xr_delete(pUIEventsWnd);
+
+            pUIDiaryWnd = xr_new<CUIArticlesWnd>(CUIArticlesWnd::eDiary);
+            if (!pUIDiaryWnd->Init())
+                xr_delete(pUIDiaryWnd);
+
+            pUIEncyclopediaWnd = xr_new<CUIArticlesWnd>(CUIArticlesWnd::eEncyclopedia);
+            if (!pUIEncyclopediaWnd->Init())
+                xr_delete(pUIEncyclopediaWnd);
+
+            pUIContactsWnd = xr_new<CUIPdaContactsWnd>();
+            if (!pUIContactsWnd->Init())
+                xr_delete(pUIContactsWnd);
+
+            pUIStalkersRankingWnd = xr_new<CUIStalkersRankingWnd>();
+            if (!pUIStalkersRankingWnd->Init())
+                xr_delete(pUIStalkersRankingWnd);
+        }
 
         pUIFactionWarWnd = xr_new<CUIFactionWarWnd>(m_hint_wnd);
         if (!pUIFactionWarWnd->Init())
@@ -227,7 +264,7 @@ void CUIPdaWnd::Show(bool status)
             SetActiveSubdialog(m_sActiveSection);
         else
         {
-            cpcstr subdialog = pUIMapWnd && !pUITaskWnd ? "eptMap" : "eptTasks";
+            cpcstr subdialog = pUIMapWnd && !pUITaskWnd && !pUIEventsWnd ? "eptMap" : "eptTasks";
             SetActiveSubdialog(subdialog);
             UITabControl->SetActiveTab(subdialog);
         }
@@ -283,11 +320,15 @@ void CUIPdaWnd::SetActiveSubdialog(const shared_str& section)
     const std::tuple<shared_str, pcstr, CUIWindow*> availableWindowsList[] =
     {
         { "eptMap",         nullptr, pUIMapWnd },
-        { "eptTasks",       nullptr, pUITaskWnd },
+        { "eptTasks",       nullptr, pUITaskWnd ? static_cast<CUIWindow*>(pUITaskWnd) : pUIEventsWnd },
         { "eptFractionWar", nullptr, pUIFactionWarWnd },
         { "eptStatistics",  "ui_pda_actor_info", pUIActorInfo },
         { "eptRanking",     nullptr, pUIRankingWnd },
         { "eptLogs",        nullptr, pUILogsWnd },
+        { "eptDiary",       nullptr, pUIDiaryWnd }, // SOC
+        { "eptEncyclopedia", nullptr, pUIEncyclopediaWnd }, // SOC
+        { "eptContacts",    nullptr, pUIContactsWnd }, // SOC
+        { "eptStalkersRanking", nullptr, pUIStalkersRankingWnd }, // SOC
     };
 
     pcstr soc_infoportion{};
@@ -313,7 +354,9 @@ void CUIPdaWnd::SetActiveSubdialog(const shared_str& section)
 
     if (m_pActiveDialog)
     {
-        InventoryUtilities::SendInfoToActor(section.c_str()); // X-Ray extensions
+        // ShoC requires info portions to be declared, it has none for tab ids
+        if (!ShadowOfChernobylMode)
+            InventoryUtilities::SendInfoToActor(section.c_str()); // X-Ray extensions
         if (soc_infoportion)
             InventoryUtilities::SendInfoToActor(soc_infoportion); // SOC
 
@@ -323,6 +366,10 @@ void CUIPdaWnd::SetActiveSubdialog(const shared_str& section)
         m_pActiveDialog->Show(true);
         m_sActiveSection = section;
         SetActiveCaption();
+
+        // Keep tab button in sync when switched from code (tutorial, hotkeys)
+        if (UITabControl->GetActiveId() != section)
+            UITabControl->SetActiveTab(section);
     }
     else
     {
@@ -420,6 +467,8 @@ void CUIPdaWnd::UpdatePda()
     {
         pUITaskWnd->ReloadTaskInfo();
     }
+    else if (m_pActiveDialog == pUIEventsWnd && pUIEventsWnd)
+        pUIEventsWnd->Reload();
 }
 
 void CUIPdaWnd::UpdateRankingWnd()
@@ -436,6 +485,16 @@ void CUIPdaWnd::Reset()
         pUIMapWnd->Reset();
     if (pUITaskWnd)
         pUITaskWnd->ResetAll();
+    if (pUIEventsWnd)
+        pUIEventsWnd->ResetAll();
+    if (pUIDiaryWnd)
+        pUIDiaryWnd->ResetAll();
+    if (pUIEncyclopediaWnd)
+        pUIEncyclopediaWnd->ResetAll();
+    if (pUIContactsWnd)
+        pUIContactsWnd->ResetAll();
+    if (pUIStalkersRankingWnd)
+        pUIStalkersRankingWnd->ResetAll();
     if (pUIFactionWarWnd)
         pUIFactionWarWnd->ResetAll();
     if (pUIActorInfo)

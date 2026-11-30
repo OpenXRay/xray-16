@@ -15,6 +15,7 @@
 #include "xrNetServer/NET_AuthCheck.h"
 
 #include "IGame_Persistent.h"
+#include "IGame_Level.h"
 #include "LightAnimLibrary.h"
 #include "XR_IOConsole.h"
 
@@ -250,7 +251,13 @@ CApplication::CApplication(pcstr commandLine, GameModule* game, const std::array
     if (strstr(commandLine, fsltx))
     {
         const size_t sz = xr_strlen(fsltx);
-        sscanf(strstr(commandLine, fsltx) + sz, "%[^ ] ", fsgame);
+        pcstr start = strstr(commandLine, fsltx) + sz;
+        // Path may contain spaces (e.g. "~/Library/Application Support/..."),
+        // so take everything up to the ".ltx" extension when it's present
+        if (pcstr ext = strstr(start, ".ltx"))
+            strncpy_s(fsgame, start, ext - start + xr_strlen(".ltx"));
+        else
+            sscanf(start, "%[^ ] ", fsgame);
     }
 
     Core.Initialize("OpenXRay", commandLine, true, *fsgame ? fsgame : nullptr);
@@ -369,8 +376,22 @@ int CApplication::Run()
     HideSplash();
     Device.Run();
 
-    while (!SDL_QuitRequested()) // SDL_PumpEvents is here
+    bool quitDeferred = false;
+    while (true)
     {
+        if (SDL_QuitRequested()) // SDL_PumpEvents is here
+        {
+            // Cmd+Q on macOS sends SDL_QUIT directly, bypassing KERNEL:disconnect,
+            // so the level would outlive g_pGamePersistent and its spatial DB.
+            // Unload it first, the same way the quit command does.
+            if (!g_pGameLevel || quitDeferred)
+                break;
+            SDL_FlushEvent(SDL_QUIT);
+            Engine.Event.Defer("KERNEL:disconnect");
+            Engine.Event.Defer("KERNEL:quit");
+            quitDeferred = true;
+        }
+
         FrameMarkStart(FRAME_MARK_APPLICATION_RUN);
         bool canCallActivate = false;
         bool shouldActivate = false;
@@ -434,7 +455,7 @@ int CApplication::Run()
 
         UpdateDiscordStatus();
         FrameMarkEnd(FRAME_MARK_APPLICATION_RUN);
-    } // while (!SDL_QuitRequested())
+    } // while (true)
 
     Device.Shutdown();
 

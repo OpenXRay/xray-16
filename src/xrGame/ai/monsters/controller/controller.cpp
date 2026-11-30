@@ -44,6 +44,9 @@ const u32 default_tube_condition_see_duration = 50;
 const u32 default_tube_condition_min_delay = 10000;
 const float default_tube_condition_min_distance = 10;
 const float default_stamina_hit = 0.2f;
+// SoC configs have no tube attack lines
+const float default_tube_damage = 0.5f;
+const bool default_tube_at_once = false;
 } // namespace detail::controller
 
 CController::CController()
@@ -222,14 +225,14 @@ void CController::Load(LPCSTR section)
 
     particles_fire = pSettings->r_string(section, "Control_Hit");
 
-    m_tube_damage = pSettings->r_float(section, "tube_damage");
-    m_tube_at_once = !!pSettings->r_bool(section, "tube_at_once");
+    using namespace ::detail::controller;
+    m_tube_damage = READ_IF_EXISTS(pSettings, r_float, section, "tube_damage", default_tube_damage);
+    m_tube_at_once = READ_IF_EXISTS(pSettings, r_bool, section, "tube_at_once", default_tube_at_once);
 
     LPCSTR tube_see_duration_line = "tube_condition_see_duration";
     LPCSTR tube_condition_min_delay_line = "tube_condition_min_delay";
     LPCSTR tube_condition_min_distance_line = "tube_condition_min_distance";
 
-    using namespace ::detail::controller;
     m_tube_condition_see_duration = pSettings->line_exist(section, tube_see_duration_line) ?
         pSettings->r_u32(section, tube_see_duration_line) :
         default_tube_condition_see_duration;

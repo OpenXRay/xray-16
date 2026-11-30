@@ -415,9 +415,16 @@ void CRenderDevice::Run()
         Timer_MM_Delta = time_system - time_local;
     }
 
+#ifdef XR_PLATFORM_APPLE
+    // macOS can move only a visible window to a fullscreen Space,
+    // otherwise it's left desktop sized under menu bar and dock
+    SDL_ShowWindow(m_sdlWnd);
+    UpdateWindowProps();
+#else
     SDL_HideWindow(m_sdlWnd); // workaround for SDL bug
     UpdateWindowProps();
     SDL_ShowWindow(m_sdlWnd);
+#endif
     SDL_RaiseWindow(m_sdlWnd);
 }
 

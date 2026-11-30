@@ -607,7 +607,7 @@ void Encode(void) /* compression */
     fs.PutFlush();
 }
 
-bool Decode(int total_size) /* recover */
+bool Decode(size_t total_size) /* recover */
 {
     int i, j, k, r, c;
     unsigned int count;
@@ -618,7 +618,8 @@ bool Decode(int total_size) /* recover */
     textsize |= (fs._getb() << 24);
     if (textsize == 0)
         return false;
-    if (total_size != -1 && static_cast<int>(textsize) > total_size)
+    // Garbage size (e.g. data decrypted with a wrong key) must not pass as a negative int
+    if (total_size != size_t(-1) && textsize > total_size)
         return false;
 
     fs.Init_Output(textsize);
@@ -701,7 +702,7 @@ size_t _readLZ(int hf, void*& d, size_t size)
     fs.Init_Input(data, data + size);
 
     // Actual compression
-    Decode(-1);
+    Decode(size_t(-1));
 
     // Flush cache
     xr_free(data);

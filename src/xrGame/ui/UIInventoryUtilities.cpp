@@ -530,6 +530,10 @@ void InventoryUtilities::SendInfoToActor(LPCSTR info_id)
     if (GameID() != eGameIDSingle)
         return;
 
+    // SOC/CS require info portions to be declared, skip UI ids they don't have
+    if ((ShadowOfChernobylMode || ClearSkyMode) && CInfoPortion::IdToIndex(info_id, -1, true) == -1)
+        return;
+
     CActor* actor = smart_cast<CActor*>(Level().CurrentEntity());
     if (actor)
     {

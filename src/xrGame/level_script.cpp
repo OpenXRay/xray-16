@@ -179,6 +179,8 @@ void change_game_time(u32 days, u32 hours, u32 mins)
 float high_cover_in_direction(u32 level_vertex_id, const Fvector& direction)
 {
     float y, p;
+    if (!ai().level_graph().valid_vertex_id(level_vertex_id))
+        return 0.f;
     direction.getHP(y, p);
     return (ai().level_graph().high_cover_in_direction(y, level_vertex_id));
 }
@@ -186,6 +188,8 @@ float high_cover_in_direction(u32 level_vertex_id, const Fvector& direction)
 float low_cover_in_direction(u32 level_vertex_id, const Fvector& direction)
 {
     float y, p;
+    if (!ai().level_graph().valid_vertex_id(level_vertex_id))
+        return 0.f;
     direction.getHP(y, p);
     return (ai().level_graph().low_cover_in_direction(y, level_vertex_id));
 }
@@ -193,6 +197,14 @@ float low_cover_in_direction(u32 level_vertex_id, const Fvector& direction)
 float rain_factor() { return (g_pGamePersistent->Environment().CurrentEnv.rain_density); }
 u32 vertex_in_direction(u32 level_vertex_id, Fvector direction, float max_distance)
 {
+    // Scripts sometimes pass an invalid vertex id (e.g. u32(-1) for an object off the AI map).
+    // The original engine only VERIFY'd it, so Release read past the vertex array and crashed.
+    if (!ai().level_graph().valid_vertex_id(level_vertex_id))
+    {
+        GEnv.ScriptEngine->script_log(LuaMessageType::Error,
+            "level.vertex_in_direction: invalid level vertex id %u", level_vertex_id);
+        return level_vertex_id;
+    }
     direction.normalize_safe();
     direction.mul(max_distance);
     Fvector start_position = ai().level_graph().vertex_position(level_vertex_id);
@@ -202,7 +214,16 @@ u32 vertex_in_direction(u32 level_vertex_id, Fvector direction, float max_distan
     return (ai().level_graph().valid_vertex_id(result) ? result : level_vertex_id);
 }
 
-Fvector vertex_position(u32 level_vertex_id) { return (ai().level_graph().vertex_position(level_vertex_id)); }
+Fvector vertex_position(u32 level_vertex_id)
+{
+    if (!ai().level_graph().valid_vertex_id(level_vertex_id))
+    {
+        GEnv.ScriptEngine->script_log(LuaMessageType::Error,
+            "level.vertex_position: invalid level vertex id %u", level_vertex_id);
+        return Fvector().set(0.f, 0.f, 0.f);
+    }
+    return (ai().level_graph().vertex_position(level_vertex_id));
+}
 void map_add_object_spot(u16 id, LPCSTR spot_type, LPCSTR text)
 {
     CMapLocation* ml = Level().MapManager().AddMapLocation(spot_type, id);

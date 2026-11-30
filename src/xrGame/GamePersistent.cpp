@@ -433,6 +433,12 @@ void CGamePersistent::game_loaded()
             load_screen_renderer.NeedsUserInput() && m_game_params.m_e_game_type == eGameIDSingle)
         {
             VERIFY(NULL == m_intro);
+            // ShoC has no "press any key" game_loaded tutorial, go straight to what its failed Start() would do
+            if (ShadowOfChernobylMode)
+            {
+                update_game_loaded();
+                return;
+            }
             m_intro = xr_new<CUISequencer>();
             m_intro->m_on_destroy_event.bind(this, &CGamePersistent::update_game_loaded);
             if (!m_intro->Start("game_loaded"))

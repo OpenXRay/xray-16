@@ -78,6 +78,16 @@ void SStaticSound::Update(u32 game_time, u32 global_time)
             m_Source.stop_deferred();
     }
 }
+bool SoundFileExists(pcstr name)
+{
+    string_path fn;
+    xr_strcpy(fn, name);
+    if (strext(fn))
+        *strext(fn) = 0;
+    xr_strcat(fn, ".ogg");
+    return FS.exist("$level$", fn) || FS.exist("$game_sounds$", fn);
+}
+
 //-----------------------------------------------------------------------------
 // music tracks
 //-----------------------------------------------------------------------------
@@ -87,7 +97,7 @@ void SMusicTrack::Load(LPCSTR fn, LPCSTR params)
     m_DbgName = fn;
 #endif
     // create source
-    if (!m_SourceStereo.create(fn, st_Music, sg_Undefined))
+    if (!SoundFileExists(fn) || !m_SourceStereo.create(fn, st_Music, sg_Undefined))
     {
         string_path left, right;
         strconcat(left, fn, "_l");

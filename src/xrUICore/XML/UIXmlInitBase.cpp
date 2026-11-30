@@ -811,8 +811,8 @@ bool CUIXmlInitBase::InitTabControl(CUIXml& xml_doc, pcstr path,
         newButton->m_btn_id = xml_doc.ReadAttrib("button", i, "id");
         if (!newButton->m_btn_id.size())
         {
+            // ShoC xmls have no tab ids, callers allowing defaults expect them
             R_ASSERT4(defaultIdsAllowed, "Tab control tab doesn't have 'id' assigned.", xml_doc.m_xml_file_name, path);
-            Msg("~ [%s] doesn't have `id` tag in file [%s]", xml_doc.m_xml_file_name, path);
             string32 temp;
             xr_sprintf(temp, "%d", i);
             newButton->m_btn_id = temp;
