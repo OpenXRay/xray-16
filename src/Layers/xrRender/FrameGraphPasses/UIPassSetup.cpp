@@ -140,9 +140,11 @@ framegraph::VirtualResourceHandle setupUIPass(
 
             uiRender->Clear();
 
+            const bool loading = g_pGamePersistent->IsLoadingScreenShown();
             g_pGamePersistent->OnRenderPPUI_main();
-            g_pGamePersistent->OnRenderInGameUI();
-            if (g_pGamePersistent->IsLoadingScreenShown()) {
+            if (!loading && !g_pGamePersistent->IsMainMenuActive())
+                g_pGamePersistent->OnRenderInGameUI();
+            if (loading) {
                 g_pGamePersistent->load_draw_internal();
             }
             g_pGamePersistent->OnRenderSequencers();
