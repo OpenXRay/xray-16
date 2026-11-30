@@ -401,7 +401,9 @@ void CActor::Load(LPCSTR section)
         {
 
             cpcstr hit_name = ALife::g_cafHitType2String((ALife::EHitType)hit_type);
-            cpcstr hit_snds = READ_IF_EXISTS(pSettings, r_string, hit_snd_sect, hit_name, "");
+            cpcstr hit_snds = READ_IF_EXISTS(pSettings, r_string, hit_snd_sect, hit_name,
+                // ShoC configs have no light_burn sounds, it used burn ones
+                hit_type == ALife::eHitTypeLightBurn ? READ_IF_EXISTS(pSettings, r_string, hit_snd_sect, "burn", "") : "");
             const int cnt = _GetItemCount(hit_snds);
 #ifndef MASTER_GOLD
             if (cnt == 0)
