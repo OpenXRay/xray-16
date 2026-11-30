@@ -115,17 +115,17 @@ void CSoundRender_TargetA::update()
 
     while (processed > 0)
     {
-        ALuint BufferID;
-        A_CHK(alSourceUnqueueBuffers(pSource, 1, &BufferID));
-        if (!queuedBuffers.empty())
-            queuedBuffers.pop_front();
+        ALuint BufferID = 0;
+        alSourceUnqueueBuffers(pSource, 1, &BufferID);
+        // Apple's OpenAL may report a buffer as processed before it lets it go (AL_INVALID_OPERATION):
+        // keep it queued and retry on the next update, BufferID is garbage here
+        if (alGetError() != AL_NO_ERROR || !BufferID)
+            break;
+        const auto it = std::find(queuedBuffers.begin(), queuedBuffers.end(), BufferID);
+        if (it != queuedBuffers.end())
+            queuedBuffers.erase(it);
         release_buffer(BufferID);
         processed--;
-        if ((error = alGetError()) != AL_NO_ERROR)
-        {
-            Msg("! %s:: buffering data failed (0x%x)", __FUNCTION__, error);
-            return;
-        }
     }
 
     // Refill the queue, also catching up on buffers that failed to fill earlier
