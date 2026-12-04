@@ -16,12 +16,12 @@ class CDialogScriptHelper
 public:
     void Load(CUIXml* ui_xml, XML_NODE phrase_node);
 
-    bool Precondition(const CGameObject* pSpeaker, LPCSTR dialog_id, LPCSTR phrase_id) const;
-    void Action(const CGameObject* pSpeaker, LPCSTR dialog_id, LPCSTR phrase_id) const;
+    bool Precondition(const CGameObject* pSpeaker, cpcstr dialog_id, cpcstr phrase_id) const;
+    void Action(const CGameObject* pSpeaker, cpcstr dialog_id, cpcstr phrase_id) const;
 
-    bool Precondition(const CGameObject* pSpeaker1, const CGameObject* pSpeaker2, LPCSTR dialog_id, LPCSTR phrase_id,
-        LPCSTR next_phrase_id) const;
-    void Action(const CGameObject* pSpeaker1, const CGameObject* pSpeaker2, LPCSTR dialog_id, LPCSTR phrase_id) const;
+    bool Precondition(const CGameObject* pSpeaker1, const CGameObject* pSpeaker2, cpcstr dialog_id, cpcstr phrase_id,
+        cpcstr next_phrase_id) const;
+    void Action(const CGameObject* pSpeaker1, const CGameObject* pSpeaker2, cpcstr dialog_id, cpcstr phrase_id) const;
 
     using PRECONDITION_VECTOR = xr_vector<shared_str>;
     const PRECONDITION_VECTOR& Preconditions() const { return m_Preconditions; }
@@ -34,7 +34,14 @@ public:
     void AddGiveInfo(LPCSTR str);
     void AddDisableInfo(LPCSTR str);
     void SetScriptText(LPCSTR str) { m_sScriptTextFunc = str; }
-    pcstr GetScriptText(cpcstr str_to_translate, const CGameObject* pSpeakerGO1, const CGameObject* pSpeakerGO2,
+    bool HasScriptText() const { return !m_sScriptTextFunc.empty(); }
+    pcstr GetScriptText(const CGameObject* pSpeakerGO1, const CGameObject* pSpeakerGO2,
+        cpcstr dialog_id, cpcstr phrase_id) const;
+
+    // Legacy XML <script_text> contract.
+    // Vanilla/Update: (speaker, dialog_id, phrase_id).
+    // Monolith: (speaker1, speaker2, dialog_id, phrase_id, "") + parameters_table.
+    pcstr GetLegacyScriptText(cpcstr func, const CGameObject* pSpeakerGO1, const CGameObject* pSpeakerGO2,
         cpcstr dialog_id, cpcstr phrase_id) const;
 
 protected:
