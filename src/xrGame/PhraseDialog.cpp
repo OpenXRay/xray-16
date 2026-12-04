@@ -153,37 +153,30 @@ CPhrase* CPhraseDialog::GetPhrase(const shared_str& phrase_id)
 
 LPCSTR CPhraseDialog::GetPhraseText(const shared_str& phrase_id, bool current_speaking)
 {
-    // CPhraseGraph::CVertex* phrase_vertex = data()->m_PhraseGraph.vertex(phrase_id);
-    // THROW(phrase_vertex);
-    // CPhrase*	ph = phrase_vertex->data();
     CPhrase* ph = GetPhrase(phrase_id);
 
-    CGameObject* pSpeakerGO1 = (current_speaking) ? smart_cast<CGameObject*>(FirstSpeaker()) : NULL;
-    CGameObject* pSpeakerGO2 = (current_speaking) ? smart_cast<CGameObject*>(SecondSpeaker()) : NULL;
-    CGameObject* pSpeakerGO = NULL;
+    CGameObject* pSpeakerGO1 = (current_speaking) ? smart_cast<CGameObject*>(FirstSpeaker()) : nullptr;
+    CGameObject* pSpeakerGO2 = (current_speaking) ? smart_cast<CGameObject*>(SecondSpeaker()) : nullptr;
 
-    if (smart_cast<CActor*>(pSpeakerGO1))
-    {
-        pSpeakerGO = pSpeakerGO2;
-    }
-    else
-        pSpeakerGO = pSpeakerGO1;
-
+    // Старый путь XML <script_text>: результат кэшируется.
     if (ph->m_script_text_id.length() > 0)
     {
-        luabind::functor<LPCSTR> lua_function;
-        [[maybe_unused]] bool functor_exists = GEnv.ScriptEngine->functor(ph->m_script_text_id.c_str(), lua_function);
-        THROW3(functor_exists, "Cannot find function", ph->m_script_text_id.c_str());
-
-        ph->m_script_text_val =
-            lua_function((pSpeakerGO) ? pSpeakerGO->lua_game_object() : NULL, m_DialogId.c_str(), phrase_id.c_str());
+        pcstr text = ph->GetScriptHelper()->GetLegacyScriptText(
+            ph->m_script_text_id.c_str(), pSpeakerGO1, pSpeakerGO2, m_DialogId.c_str(), phrase_id.c_str());
+        ph->m_script_text_val = text ? text : "";
         return ph->m_script_text_val.c_str();
     }
-    else
-        return ph->GetScriptHelper()->GetScriptText(
-            ph->GetText(), pSpeakerGO1, pSpeakerGO2, m_DialogId.c_str(), phrase_id.c_str());
-}
 
+    // Путь Lua SetScriptText: оба спикера.
+    if (ph->GetScriptHelper()->HasScriptText())
+    {
+        pcstr text = ph->GetScriptHelper()->GetScriptText(
+            pSpeakerGO1, pSpeakerGO2, m_DialogId.c_str(), phrase_id.c_str());
+        return text && *text ? text : ph->GetText();
+    }
+
+    return ph->GetText();
+}
 LPCSTR CPhraseDialog::DialogCaption() { return data()->m_sCaption.size() ? data()->m_sCaption.c_str() : GetPhraseText("0"); }
 int CPhraseDialog::Priority() { return data()->m_iPriority; }
 void CPhraseDialog::Load(shared_str dialog_id)
