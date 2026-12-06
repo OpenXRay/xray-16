@@ -93,7 +93,7 @@ void FGDetailManager::RequireInstanceMemory(u64 bytes, const char* purpose)
     if (available == UINT64_MAX || bytes <= available)
         return;
     const auto& memory = instanceMemoryStats.device;
-    FATAL_F("[DetailManager] %s needs %llu additional bytes; %llu bytes available below the GPU budget with 5%% headroom (budget=%llu usage=%llu usageKnown=%u). Density was not reduced.",
+    Msg("! [DetailManager] %s needs %llu additional bytes; %llu bytes available below the GPU budget with 5%% headroom (budget=%llu usage=%llu usageKnown=%u); relying on driver paging",
         purpose, static_cast<unsigned long long>(bytes), static_cast<unsigned long long>(available),
         static_cast<unsigned long long>(memory.budgetBytes), static_cast<unsigned long long>(memory.usageBytes), u32(memory.usageKnown));
 }
