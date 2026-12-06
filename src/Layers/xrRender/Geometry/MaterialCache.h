@@ -79,7 +79,9 @@ struct MaterialKey {
 
         if (psoType == PSOType::UI) {
             if (textureHash != other.textureHash) return textureHash < other.textureHash;
-            return element < other.element;
+            if (stateHash != other.stateHash) return stateHash < other.stateHash;
+            if (element != other.element) return element < other.element;
+            return framebuffer < other.framebuffer;
         }
 
         if (psoType == PSOType::Depth) {
@@ -96,7 +98,9 @@ struct MaterialKey {
 
         if (psoType == PSOType::UI) {
             return textureHash == other.textureHash &&
-                   element == other.element;
+                   stateHash == other.stateHash &&
+                   element == other.element &&
+                   framebuffer == other.framebuffer;
         }
 
         if (psoType == PSOType::Depth) {

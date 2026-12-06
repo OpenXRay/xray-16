@@ -47,10 +47,24 @@ IBlender* CResourceManager::_FindBlender(LPCSTR Name)
 
     pstr N = pstr(Name);
     map_Blender::iterator I = m_blenders.find(N);
-    if (I == m_blenders.end())
-        return nullptr;
-    else
+    if (I != m_blenders.end())
         return I->second;
+
+    if (strchr(Name, '/') != nullptr)
+    {
+        string256 normalized;
+        xr_strcpy(normalized, Name);
+        for (char* p = normalized; *p; ++p)
+        {
+            if (*p == '/')
+                *p = '\\';
+        }
+        I = m_blenders.find(normalized);
+        if (I != m_blenders.end())
+            return I->second;
+    }
+
+    return nullptr;
 }
 
 static CResourceManager::BlendMode TokenToBlendMode(u32 tokenID)

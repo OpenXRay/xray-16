@@ -80,10 +80,21 @@ void FGUIRender::FlushPrimitive()
     }
 
     u32 texIdx = UINT32_MAX;
+    u32 alphaRef = 0;
     if (auto* dxShader = static_cast<fgUIShader*>(m_currentUIShader))
+    {
         texIdx = dxShader->GetBindlessIndex();
+        alphaRef = m_currentAlphaRef > 0
+            ? static_cast<u32>(std::clamp(m_currentAlphaRef, 0, 255))
+            : static_cast<u32>(dxShader->m_defaultAlphaRef);
+    }
+    else if (m_currentAlphaRef > 0)
+    {
+        alphaRef = static_cast<u32>(std::clamp(m_currentAlphaRef, 0, 255));
+    }
+    const u32 packedTexIdx = ((alphaRef & 0xFFu) << 24) | (texIdx == UINT32_MAX ? 0x00FFFFFFu : (texIdx & 0x00FFFFFFu));
     for (auto& v : m_currentVertices)
-        v.texIndex = texIdx;
+        v.texIndex = packedTexIdx;
 
     UIPrimitiveType uiPrimType = ConvertPrimitiveType(m_primitiveType);
 

@@ -3,7 +3,12 @@
 
 float4 main ( p_TL I ) : SV_Target
 {
-	if (I.TexIdx == INVALID_TEXTURE_INDEX)
-		return I.Color;
-	return GetBindlessTexture(I.TexIdx).Sample( smp_base, I.Tex0 ) * I.Color;
+	uint texIdx = I.TexIdx & 0x00FFFFFFu;
+	float alphaRef = float(I.TexIdx >> 24) / 255.0;
+	float4 result = (texIdx == 0x00FFFFFFu)
+		? I.Color
+		: GetBindlessTexture(texIdx).Sample( smp_base, I.Tex0 ) * I.Color;
+	if (alphaRef > 0.0)
+		clip(result.a - alphaRef);
+	return result;
 }

@@ -841,6 +841,7 @@ MaterialPSO* MaterialCache::GetOrCreateUIPSO(
     MaterialKey key;
     key.psoType = PSOType::UI;
     key.textureHash = shaderHash ^ (static_cast<u64>(topology) << 56);
+    key.stateHash = static_cast<u64>(dxShader->m_blendMode);
     key.element = elementIndex;
     key.framebuffer = framebuffer;
 
@@ -1050,11 +1051,48 @@ MaterialPSO* MaterialCache::CreateUIPSO(
         psoDesc.depthStencilState.stencilEnable = false;
     }
 
-    psoDesc.blendState.renderTargets[0].blendEnable = true;
-    psoDesc.blendState.renderTargets[0].srcBlend = fg::BlendFactor::SrcAlpha;
-    psoDesc.blendState.renderTargets[0].dstBlend = fg::BlendFactor::InvSrcAlpha;
-    psoDesc.blendState.renderTargets[0].srcBlendAlpha = fg::BlendFactor::One;
-    psoDesc.blendState.renderTargets[0].dstBlendAlpha = fg::BlendFactor::InvSrcAlpha;
+    auto& rtBlend = psoDesc.blendState.renderTargets[0];
+    switch (dxShader->m_blendMode) {
+    case UIBlendMode::Opaque:
+        rtBlend.blendEnable = false;
+        break;
+    case UIBlendMode::Additive:
+        rtBlend.blendEnable = true;
+        rtBlend.srcBlend = fg::BlendFactor::One;
+        rtBlend.dstBlend = fg::BlendFactor::One;
+        rtBlend.srcBlendAlpha = fg::BlendFactor::Zero;
+        rtBlend.dstBlendAlpha = fg::BlendFactor::One;
+        break;
+    case UIBlendMode::AlphaAdd:
+        rtBlend.blendEnable = true;
+        rtBlend.srcBlend = fg::BlendFactor::SrcAlpha;
+        rtBlend.dstBlend = fg::BlendFactor::One;
+        rtBlend.srcBlendAlpha = fg::BlendFactor::Zero;
+        rtBlend.dstBlendAlpha = fg::BlendFactor::One;
+        break;
+    case UIBlendMode::Multiply:
+        rtBlend.blendEnable = true;
+        rtBlend.srcBlend = fg::BlendFactor::DstColor;
+        rtBlend.dstBlend = fg::BlendFactor::Zero;
+        rtBlend.srcBlendAlpha = fg::BlendFactor::Zero;
+        rtBlend.dstBlendAlpha = fg::BlendFactor::One;
+        break;
+    case UIBlendMode::Multiply2X:
+        rtBlend.blendEnable = true;
+        rtBlend.srcBlend = fg::BlendFactor::DstColor;
+        rtBlend.dstBlend = fg::BlendFactor::SrcColor;
+        rtBlend.srcBlendAlpha = fg::BlendFactor::Zero;
+        rtBlend.dstBlendAlpha = fg::BlendFactor::One;
+        break;
+    case UIBlendMode::AlphaBlend:
+    default:
+        rtBlend.blendEnable = true;
+        rtBlend.srcBlend = fg::BlendFactor::SrcAlpha;
+        rtBlend.dstBlend = fg::BlendFactor::InvSrcAlpha;
+        rtBlend.srcBlendAlpha = fg::BlendFactor::One;
+        rtBlend.dstBlendAlpha = fg::BlendFactor::InvSrcAlpha;
+        break;
+    }
 
     psoDesc.rasterizerState.cullMode = fg::CullMode::None;
     psoDesc.rasterizerState.frontCounterClockwise = false;

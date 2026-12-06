@@ -13,6 +13,16 @@ namespace xray::render::framegraph {
 
 namespace xray::render::fg
 {
+enum class UIBlendMode : u8
+{
+    AlphaBlend = 0,
+    Opaque,
+    Additive,
+    AlphaAdd,
+    Multiply,
+    Multiply2X,
+};
+
 class fgUIShader final : public IUIShader
 {
     friend class FrameGraphRenderer;
@@ -46,13 +56,14 @@ public:
     bool SamePipelineAs(const fgUIShader& other) const
     {
         return m_vsHandle.Get() == other.m_vsHandle.Get()
-            && m_psHandle.Get() == other.m_psHandle.Get();
+            && m_psHandle.Get() == other.m_psHandle.Get()
+            && m_blendMode == other.m_blendMode;
     }
 
     bool operator==(const IUIShader& other) const override
     {
         const auto& rhs = static_cast<const fgUIShader&>(other);
-        return SamePipelineAs(rhs) && m_baseTexture == rhs.m_baseTexture;
+        return SamePipelineAs(rhs) && m_defaultAlphaRef == rhs.m_defaultAlphaRef && m_baseTexture == rhs.m_baseTexture;
     }
 
     nvrhi::ShaderHandle m_vsHandle;
@@ -60,6 +71,8 @@ public:
     xr_shared_ptr<const framegraph::ExtractedReflection> m_vsReflection;
     xr_shared_ptr<const framegraph::ExtractedReflection> m_psReflection;
     ref_texture m_baseTexture;
+    UIBlendMode m_blendMode = UIBlendMode::AlphaBlend;
+    u8 m_defaultAlphaRef = 0;
 
 private:
     nvrhi::ITexture* LoadBaseTexture();

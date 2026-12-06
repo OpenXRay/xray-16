@@ -4,7 +4,12 @@
 #include "Layers/xrRender/FrameGraph/ShaderCache.h"
 #include "Layers/xrRender/FrameGraph/ShaderLoader.h"
 #include "Layers/xrRender/ResourceManager/TextureManager.h"
+#include "Layers/xrRender/Blender_CLSID.h"
+#include "Layers/xrRender/blenders/Blender_Screen_SET.h"
+#include "Layers/xrRender/blenders/Blender_Particle.h"
 #include "xrEngine/IRenderBackend.h"
+#include <algorithm>
+#include <cctype>
 
 namespace xray::render::fg
 {
@@ -17,6 +22,118 @@ xr_shared_ptr<const framegraph::ExtractedReflection> ShareReflection(framegraph:
     xr_shared_ptr<const framegraph::ExtractedReflection> shared(reflection, xr_custom_deleter<framegraph::ExtractedReflection>());
     reflection = nullptr;
     return shared;
+}
+
+UIBlendMode ScreenSetTokenToUIBlend(u32 tokenID)
+{
+    switch (tokenID)
+    {
+    case 0: // SET
+    case 7: // SET (2r)
+        return UIBlendMode::Opaque;
+    case 1: // BLEND
+    case 8: // BLEND (2r)
+    case 9: // BLEND (4r)
+        return UIBlendMode::AlphaBlend;
+    case 2: // ADD
+        return UIBlendMode::Additive;
+    case 3: // MUL
+        return UIBlendMode::Multiply;
+    case 4: // MUL_2X
+    case 6: // MUL_2X (B^D)
+        return UIBlendMode::Multiply2X;
+    case 5: // ALPHA-ADD
+        return UIBlendMode::AlphaAdd;
+    default:
+        return UIBlendMode::AlphaBlend;
+    }
+}
+
+void ResolveUIShaderState(LPCSTR sh, UIBlendMode& outBlend, u8& outAlphaRef)
+{
+    outBlend = UIBlendMode::AlphaBlend;
+    outAlphaRef = 0;
+
+    if (!sh || !sh[0])
+        return;
+
+    if (RImplementation.Resources)
+    {
+        if (IBlender* B = RImplementation.Resources->_FindBlender(sh))
+        {
+            const CLASS_ID cls = B->getDescription().CLS;
+            if (cls == B_SCREEN_SET)
+            {
+                auto* b = static_cast<CBlender_Screen_SET*>(B);
+                outBlend = ScreenSetTokenToUIBlend(b->oBlend.IDselected);
+                outAlphaRef = static_cast<u8>(std::clamp<int>(b->oAREF.value, 0, 255));
+                return;
+            }
+            if (cls == B_PARTICLE)
+            {
+                auto* b = static_cast<CBlender_Particle*>(B);
+                outBlend = ScreenSetTokenToUIBlend(b->oBlend.IDselected);
+                outAlphaRef = static_cast<u8>(std::clamp<int>(b->oAREF.value, 0, 255));
+                return;
+            }
+
+            CResourceManager::BlenderProperties props;
+            if (RImplementation.Resources->GetBlenderProperties(sh, props))
+            {
+                switch (props.blendMode)
+                {
+                case CResourceManager::BlendMode::Opaque:
+                case CResourceManager::BlendMode::AlphaTest:
+                    outBlend = UIBlendMode::Opaque;
+                    break;
+                case CResourceManager::BlendMode::AlphaBlend:
+                    outBlend = UIBlendMode::AlphaBlend;
+                    break;
+                case CResourceManager::BlendMode::Additive:
+                    outBlend = UIBlendMode::AlphaAdd;
+                    break;
+                case CResourceManager::BlendMode::Multiply:
+                    outBlend = UIBlendMode::Multiply;
+                    break;
+                case CResourceManager::BlendMode::Multiply2X:
+                    outBlend = UIBlendMode::Multiply2X;
+                    break;
+                }
+                outAlphaRef = static_cast<u8>(std::clamp<u32>(props.alphaRef, 0u, 255u));
+                return;
+            }
+        }
+    }
+
+    xr_string lower(sh);
+    for (char& c : lower)
+    {
+        if (c == '\\')
+            c = '/';
+        else
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+
+    if (lower == "set" || (lower.size() > 4 && lower.compare(lower.size() - 4, 4, "/set") == 0))
+    {
+        outBlend = UIBlendMode::Opaque;
+    }
+    else if (lower == "add" || (lower.size() > 4 && lower.compare(lower.size() - 4, 4, "/add") == 0))
+    {
+        outBlend = UIBlendMode::Additive;
+    }
+    else if (lower.find("reddotsight") != xr_string::npos || lower.find("bullet_tracer") != xr_string::npos)
+    {
+        outBlend = UIBlendMode::AlphaAdd;
+    }
+    else if (lower.find("mul_2x") != xr_string::npos)
+    {
+        outBlend = UIBlendMode::Multiply2X;
+    }
+    else if (lower == "mul" || (lower.size() > 4 && lower.compare(lower.size() - 4, 4, "/mul") == 0))
+    {
+        outBlend = UIBlendMode::Multiply;
+    }
 }
 }
 
@@ -38,6 +155,8 @@ void fgUIShader::Copy(IUIShader& _in)
     m_vsReflection = source.m_vsReflection;
     m_psReflection = source.m_psReflection;
     m_baseTexture = source.m_baseTexture;
+    m_blendMode = source.m_blendMode;
+    m_defaultAlphaRef = source.m_defaultAlphaRef;
 }
 
 void fgUIShader::create(LPCSTR sh, LPCSTR tex)
@@ -59,18 +178,23 @@ void fgUIShader::create(LPCSTR sh, LPCSTR tex)
         RImplementation.Resources->bDeferredLoad = prevDeferredLoad;
     }
 
+    UIBlendMode blendMode = UIBlendMode::AlphaBlend;
+    u8 defaultAlphaRef = 0;
+    ResolveUIShaderState(sh, blendMode, defaultAlphaRef);
+
     auto vsResult = shaderLoader->LoadVertexShader(sh, "main");
     auto psResult = shaderLoader->LoadPixelShader(sh, "main");
 
     if (!vsResult.handle || !psResult.handle)
     {
-        Msg("* [fgUIShader] Shader '%s' not found, falling back to stub_notransform_t", sh);
         vsResult = shaderLoader->LoadVertexShader("stub_notransform_t", "main");
         psResult = shaderLoader->LoadPixelShader("stub_default", "main");
     }
 
     destroy();
     m_baseTexture = texture;
+    m_blendMode = blendMode;
+    m_defaultAlphaRef = defaultAlphaRef;
 
     if (vsResult.handle && psResult.handle)
     {
@@ -134,6 +258,8 @@ void fgUIShader::destroy()
     m_vsReflection.reset();
     m_psReflection.reset();
     m_baseTexture.destroy();
+    m_blendMode = UIBlendMode::AlphaBlend;
+    m_defaultAlphaRef = 0;
 }
 
 CTexture* fgUIShader::GetBaseTexture() const
