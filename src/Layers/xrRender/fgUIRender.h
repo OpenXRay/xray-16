@@ -64,7 +64,7 @@ private:
         u32 screenWidth, u32 screenHeight, u32 vertexOffset, u32 indexOffset);
 
     ui::UIPrimitiveType ConvertPrimitiveType(ePrimitiveType primType);
-    ui::UIGeometryBatch* GetOrCreateBatch(ui::UIPrimitiveType primType, size_t incomingVertexCount);
+    ui::UIGeometryBatch* GetOrCreateBatch(ui::UIPrimitiveType primType, bool isWorldSpace, size_t incomingVertexCount);
 
     IUIShader* m_currentUIShader = nullptr;
     int m_currentAlphaRef = 0;

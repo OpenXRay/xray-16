@@ -2098,6 +2098,9 @@ void FrameGraphRenderer::SetupForwardStage(FrameSetup& frame) {
         }
     }
 
+    if (m_sceneCollected && rasterDrawPasses)
+        sceneColor = passes::setupWorldUIPass(*m_framegraph, sceneColor, smokeOutputs.depth, width, height);
+
     sceneColor = passes::setupLightingFailurePass(*m_framegraph, sceneColor, m_lightingState);
 }
 

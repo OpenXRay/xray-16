@@ -218,7 +218,9 @@ public:
         IUIShader* uiShader,
         u32 elementIndex,
         nvrhi::IFramebuffer* framebuffer,
-        fg::PrimitiveTopology topology = fg::PrimitiveTopology::TriangleList);
+        fg::PrimitiveTopology topology = fg::PrimitiveTopology::TriangleList,
+        bool isWorldSpace = false,
+        int cullMode = 0);
 
     void Clear();
 
@@ -309,7 +311,12 @@ private:
     MaterialPSO* CreateUIPSO(
         IUIShader* uiShader,
         nvrhi::IFramebuffer* framebuffer,
-        fg::PrimitiveTopology topology);
+        fg::PrimitiveTopology topology,
+        bool isWorldSpace,
+        int cullMode);
+
+    nvrhi::ShaderHandle m_worldUIVS;
+    xr_shared_ptr<const framegraph::ExtractedReflection> m_worldUIVSReflection;
 
 public:
     void CreateBindingLayouts(MaterialPSO* matPSO);

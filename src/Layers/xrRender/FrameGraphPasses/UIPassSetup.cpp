@@ -13,6 +13,8 @@
 #include "Layers/xrRender/fgUIRender.h"
 #include "Layers/xrRender/r_FrameGraphRenderer.h"
 #include "xrEngine/IGame_Persistent.h"
+#include "xrEngine/IGame_Level.h"
+#include "xrEngine/CustomHUD.h"
 #include "xrUICore/ui_base.h"
 #include "Layers/xrRender/Shader.h"
 #include "Layers/xrRender/SH_Atomic.h"
@@ -60,16 +62,25 @@ static fg::PrimitiveTopology GetBatchTopology(const ui::UIGeometryBatch& batch)
     }
 }
 
-static void CommitUIStaticGlobals(FGUIRender* uiRender, render::MaterialCache* uiMatCache, nvrhi::IFramebuffer* framebuffer, fg::RenderContext* ctx)
+static void CommitUIStaticGlobals(
+    FGUIRender* uiRender,
+    render::MaterialCache* uiMatCache,
+    nvrhi::IFramebuffer* framebuffer,
+    fg::RenderContext* ctx,
+    const StaticGlobals* customGlobals = nullptr)
 {
     StaticGlobals staticGlobalsCB = {};
-    FillGlobalConstants(staticGlobalsCB);
+    if (customGlobals)
+        staticGlobalsCB = *customGlobals;
+    else
+        FillGlobalConstants(staticGlobalsCB);
 
     xr_vector<MaterialPSO*> psos;
     for (const auto& batch : uiRender->GetBatches()) {
         if (!batch.uiShader)
             continue;
-        MaterialPSO* matPSO = uiMatCache->GetOrCreateUIPSO(batch.uiShader, batch.shaderElement, framebuffer, GetBatchTopology(batch));
+        MaterialPSO* matPSO = uiMatCache->GetOrCreateUIPSO(
+            batch.uiShader, batch.shaderElement, framebuffer, GetBatchTopology(batch), batch.isWorldSpace, batch.cullMode);
         if (matPSO && std::find(psos.begin(), psos.end(), matPSO) == psos.end())
             psos.push_back(matPSO);
     }
@@ -86,6 +97,70 @@ static void CommitUIStaticGlobals(FGUIRender* uiRender, render::MaterialCache* u
         UploadStaticGlobals(constants, staticGlobalsCB);
         constants.CommitStatic(ctx);
     }
+}
+
+framegraph::VirtualResourceHandle setupWorldUIPass(
+    framegraph::FrameGraph& fg,
+    framegraph::VirtualResourceHandle sceneColor,
+    framegraph::VirtualResourceHandle depthTarget,
+    u32 width,
+    u32 height)
+{
+    using namespace framegraph;
+
+    auto& passData = fg.addCallbackPass<WorldUIPassData>(
+        "WorldUI",
+
+        [sceneColor, depthTarget, width, height](FrameGraph& builder, PassHandle passHandle, WorldUIPassData& data) {
+            RenderPassBuilder passBuilder(builder, passHandle);
+            data.width = width;
+            data.height = height;
+            if (depthTarget.is_valid())
+                data.depth = passBuilder.read(depthTarget, ResourceState::DepthStencilRead);
+            data.target = passBuilder.readWrite(sceneColor, ResourceState::RenderTarget);
+        },
+
+        [](const WorldUIPassData& data,
+           const FrameGraph& fg,
+           fg::RenderContext* ctx) {
+            if (!g_pGamePersistent || !g_pGameLevel || !g_pGameLevel->bReady
+                || g_pGamePersistent->IsMainMenuActive() || g_pGamePersistent->IsLoadingScreenShown())
+                return;
+
+            nvrhi::ICommandList* cmdList = ctx->GetCommandList();
+            auto* colorRT = fg.GetPhysicalTexture(data.target);
+            auto* depthRT = data.depth.is_valid() ? fg.GetPhysicalTexture(data.depth) : nullptr;
+            if (!cmdList || !colorRT)
+                return;
+
+            auto* fgRenderer = static_cast<FrameGraphRenderer*>(GEnv.Render);
+            auto* uiRender = fgRenderer->GetUIRender();
+            auto* uiMatCache = fgRenderer->GetUIMaterialCache();
+            if (!uiRender || !uiMatCache)
+                return;
+
+            nvrhi::FramebufferDesc fbDesc;
+            fbDesc.addColorAttachment(colorRT);
+            if (depthRT)
+                fbDesc.setDepthAttachment(depthRT);
+            auto framebuffer = GetPassResourceCache().GetOrCreateFramebuffer(fbDesc, cmdList->getDevice());
+
+            if (g_pGameLevel->pHUD && g_pGameLevel->pHUD->RenderActiveItemUIQuery()) {
+                uiRender->Clear();
+                g_pGameLevel->pHUD->RenderActiveItemUI();
+                if (!uiRender->GetBatches().empty()) {
+                    StaticGlobals hudGlobals = {};
+                    FillGlobalConstants(hudGlobals);
+                    hudGlobals.m_VP.mul(hudGlobals.m_VP, hudGlobals.m_HudWarp);
+                    CommitUIStaticGlobals(uiRender, uiMatCache, framebuffer, ctx, &hudGlobals);
+                    uiRender->Draw(cmdList, framebuffer, data.width, data.height);
+                }
+                uiRender->Clear();
+            }
+        }
+    );
+
+    return passData.target;
 }
 
 framegraph::VirtualResourceHandle setupUIPass(

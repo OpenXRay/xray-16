@@ -53,6 +53,7 @@ public:
     Irect scissorRect;
     Fmatrix xformWorld;
     int cullMode{0};
+    bool isWorldSpace{false};
 
     void Clear()
     {
@@ -62,6 +63,7 @@ public:
         alphaRef = 0;
         hasScissor = false;
         cullMode = 0;
+        isWorldSpace = false;
     }
 
     bool IsEmpty() const
@@ -123,7 +125,7 @@ public:
     }
 
     bool CanMergeWith(IUIShader* incomingShader, int incomingAlphaRef, bool incomingScissor,
-                      const Irect* incomingScissorRect, int incomingCullMode,
+                      const Irect* incomingScissorRect, int incomingCullMode, bool incomingWorldSpace,
                       UIPrimitiveType incomingPrimType, size_t incomingVertexCount) const
     {
         if (!uiShader || !incomingShader) return false;
@@ -140,6 +142,7 @@ public:
                 return false;
         }
         if (cullMode != incomingCullMode) return false;
+        if (isWorldSpace != incomingWorldSpace) return false;
         return true;
     }
 };

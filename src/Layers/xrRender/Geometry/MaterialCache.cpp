@@ -5,6 +5,7 @@
 #include "Layers/xrRender/SH_Texture.h"
 #include "Layers/xrRender/Shader.h"
 #include "Layers/xrRender/fgUIShader.h"
+#include "Include/xrRender/UIRender.h"
 #include "Layers/xrRender/UIGeometryBatch.h"
 #include "Layers/xrRender/FVisual.h"
 #include "Layers/xrRender/FBasicVisual.h"
@@ -823,7 +824,9 @@ MaterialPSO* MaterialCache::GetOrCreateUIPSO(
     IUIShader* uiShader,
     u32 elementIndex,
     nvrhi::IFramebuffer* framebuffer,
-    fg::PrimitiveTopology topology)
+    fg::PrimitiveTopology topology,
+    bool isWorldSpace,
+    int cullMode)
 {
     if (!uiShader || !framebuffer)
         return nullptr;
@@ -841,7 +844,9 @@ MaterialPSO* MaterialCache::GetOrCreateUIPSO(
     MaterialKey key;
     key.psoType = PSOType::UI;
     key.textureHash = shaderHash ^ (static_cast<u64>(topology) << 56);
-    key.stateHash = static_cast<u64>(dxShader->m_blendMode);
+    key.stateHash = static_cast<u64>(dxShader->m_blendMode)
+                  | (static_cast<u64>(cullMode & 0x3) << 8)
+                  | (static_cast<u64>(isWorldSpace ? 1u : 0u) << 10);
     key.element = elementIndex;
     key.framebuffer = framebuffer;
 
@@ -853,7 +858,7 @@ MaterialPSO* MaterialCache::GetOrCreateUIPSO(
 
     m_stats.numCacheMisses++;
     m_stats.totalPSOCreations++;
-    MaterialPSO* pso = CreateUIPSO(uiShader, framebuffer, topology);
+    MaterialPSO* pso = CreateUIPSO(uiShader, framebuffer, topology, isWorldSpace, cullMode);
     if (!pso)
         return nullptr;
 
@@ -867,7 +872,9 @@ MaterialPSO* MaterialCache::GetOrCreateUIPSO(
 MaterialPSO* MaterialCache::CreateUIPSO(
     IUIShader* uiShader,
     nvrhi::IFramebuffer* framebuffer,
-    fg::PrimitiveTopology topology)
+    fg::PrimitiveTopology topology,
+    bool isWorldSpace,
+    int cullMode)
 {
     auto pso = xr_make_unique<MaterialPSO>();
 
@@ -884,13 +891,33 @@ MaterialPSO* MaterialCache::CreateUIPSO(
     }
 
     nvrhi::ShaderHandle nvrhiVS = dxShader->m_vsHandle;
+    const framegraph::ExtractedReflection* vsReflection = dxShader->m_vsReflection.get();
+    if (isWorldSpace) {
+        if (!m_worldUIVS) {
+            if (auto* loader = GEnv.Render ? GEnv.Render->GetShaderLoader() : nullptr) {
+                auto vsRes = loader->LoadVertexShader("stub_world_t", "main");
+                if (vsRes.handle) {
+                    m_worldUIVS = vsRes.handle;
+                    if (vsRes.reflection) {
+                        m_worldUIVSReflection = xr_shared_ptr<const framegraph::ExtractedReflection>(
+                            vsRes.reflection, xr_custom_deleter<framegraph::ExtractedReflection>());
+                        vsRes.reflection = nullptr;
+                    }
+                }
+            }
+        }
+        if (m_worldUIVS) {
+            nvrhiVS = m_worldUIVS;
+            vsReflection = m_worldUIVSReflection.get();
+        }
+    }
     nvrhi::ShaderHandle nvrhiPS = dxShader->m_psHandle;
 
-    if (dxShader->m_vsReflection) {
-        pso->vsInputSignature = framegraph::ShaderReflector::GetVertexInputSignature(dxShader->m_vsReflection.get());
-        pso->constantLayout = dxShader->m_vsReflection->constantLayout;
+    if (vsReflection) {
+        pso->vsInputSignature = framegraph::ShaderReflector::GetVertexInputSignature(vsReflection);
+        pso->constantLayout = vsReflection->constantLayout;
 
-        for (const auto& cb : dxShader->m_vsReflection->constantLayout.constantBuffers.buffers) {
+        for (const auto& cb : vsReflection->constantLayout.constantBuffers.buffers) {
             MaterialPSO::ConstantBufferInfo cbInfo;
             cbInfo.name = cb.name.c_str();
             cbInfo.slot = cb.slot;
@@ -1042,9 +1069,9 @@ MaterialPSO* MaterialCache::CreateUIPSO(
     if (hasDepth) {
         psoDesc.depthStencilFormat = fbDesc.depthAttachment.texture->getDesc().format;
         psoDesc.depthStencilState.depthTestEnable = true;
-        psoDesc.depthStencilState.depthFunc = fg::ComparisonFunc::Always;
+        psoDesc.depthStencilState.depthFunc = isWorldSpace ? fg::ComparisonFunc::GreaterEqual : fg::ComparisonFunc::Always;
         psoDesc.depthStencilState.depthWriteEnable = false;
-        psoDesc.depthStencilState.stencilEnable = true;
+        psoDesc.depthStencilState.stencilEnable = !isWorldSpace;
     } else {
         psoDesc.depthStencilState.depthTestEnable = false;
         psoDesc.depthStencilState.depthWriteEnable = false;
@@ -1094,7 +1121,22 @@ MaterialPSO* MaterialCache::CreateUIPSO(
         break;
     }
 
-    psoDesc.rasterizerState.cullMode = fg::CullMode::None;
+    if (isWorldSpace) {
+        switch (static_cast<IUIRender::CullMode>(cullMode)) {
+        case IUIRender::cmCW:
+            psoDesc.rasterizerState.cullMode = fg::CullMode::Front;
+            break;
+        case IUIRender::cmCCW:
+            psoDesc.rasterizerState.cullMode = fg::CullMode::Back;
+            break;
+        case IUIRender::cmNONE:
+        default:
+            psoDesc.rasterizerState.cullMode = fg::CullMode::None;
+            break;
+        }
+    } else {
+        psoDesc.rasterizerState.cullMode = fg::CullMode::None;
+    }
     psoDesc.rasterizerState.frontCounterClockwise = false;
     psoDesc.rasterizerState.scissorEnable = true;
 
@@ -1194,6 +1236,8 @@ void MaterialCache::Clear()
         ReleasePSOTextures(pso.get());
 
     m_cache.clear();
+    m_worldUIVS = nullptr;
+    m_worldUIVSReflection.reset();
     m_detailScaleCache.clear();
     m_shaderHandles.clear();
     ++m_visualMaterialEpoch;

@@ -92,13 +92,24 @@ void FGUIRender::FlushPrimitive()
     {
         alphaRef = static_cast<u32>(std::clamp(m_currentAlphaRef, 0, 255));
     }
+    const bool isWorldSpace = (m_pointType == pttLIT);
     const u32 packedTexIdx = ((alphaRef & 0xFFu) << 24) | (texIdx == UINT32_MAX ? 0x00FFFFFFu : (texIdx & 0x00FFFFFFu));
     for (auto& v : m_currentVertices)
+    {
         v.texIndex = packedTexIdx;
+        if (isWorldSpace)
+        {
+            Fvector p = { v.x, v.y, v.z };
+            m_xformWorld.transform_tiny(p);
+            v.x = p.x;
+            v.y = p.y;
+            v.z = p.z;
+        }
+    }
 
     UIPrimitiveType uiPrimType = ConvertPrimitiveType(m_primitiveType);
 
-    UIGeometryBatch* batch = GetOrCreateBatch(uiPrimType, m_currentVertices.size());
+    UIGeometryBatch* batch = GetOrCreateBatch(uiPrimType, isWorldSpace, m_currentVertices.size());
     VERIFY(batch);
 
     batch->AddPrimitive(m_currentVertices, uiPrimType);
@@ -161,12 +172,12 @@ UIPrimitiveType FGUIRender::ConvertPrimitiveType(ePrimitiveType primType)
     }
 }
 
-UIGeometryBatch* FGUIRender::GetOrCreateBatch(UIPrimitiveType primType, size_t incomingVertexCount)
+UIGeometryBatch* FGUIRender::GetOrCreateBatch(UIPrimitiveType primType, bool isWorldSpace, size_t incomingVertexCount)
 {
     if (m_batchCount != 0)
     {
         UIGeometryBatch& lastBatch = m_batches[m_batchCount - 1];
-        if (lastBatch.CanMergeWith(m_currentUIShader, m_currentAlphaRef, m_hasScissor, m_hasScissor ? &m_scissorRect : nullptr, m_cullMode, primType, incomingVertexCount))
+        if (lastBatch.CanMergeWith(m_currentUIShader, m_currentAlphaRef, m_hasScissor, m_hasScissor ? &m_scissorRect : nullptr, m_cullMode, isWorldSpace, primType, incomingVertexCount))
         {
             return &lastBatch;
         }
@@ -183,6 +194,7 @@ UIGeometryBatch* FGUIRender::GetOrCreateBatch(UIPrimitiveType primType, size_t i
         newBatch.scissorRect = m_scissorRect;
     newBatch.xformWorld = m_xformWorld;
     newBatch.cullMode = m_cullMode;
+    newBatch.isWorldSpace = isWorldSpace;
     newBatch.primitiveType = primType;
     return &newBatch;
 }
@@ -395,6 +407,8 @@ void FGUIRender::Draw(nvrhi::ICommandList* cmdList, nvrhi::IFramebuffer* framebu
     u32 indexOffset = baseIndex;
 
     UIPrimitiveType lastTopology = UIPrimitiveType::TriList;
+    bool lastWorldSpace = false;
+    int lastCullMode = -1;
     for (size_t i = 0; i < m_batchCount; ++i)
     {
         const auto& batch = m_batches[i];
@@ -424,11 +438,14 @@ void FGUIRender::Draw(nvrhi::ICommandList* cmdList, nvrhi::IFramebuffer* framebu
         if (batch.UsesIndexBuffer())
             indexOffset += static_cast<u32>(batch.indices.size());
 
-        if (batch.uiShader != lastUIShader || batch.primitiveType != lastTopology)
+        if (batch.uiShader != lastUIShader || batch.primitiveType != lastTopology
+            || batch.isWorldSpace != lastWorldSpace || batch.cullMode != lastCullMode)
         {
-            currentPSO = m_matCache->GetOrCreateUIPSO(batch.uiShader, 0, framebuffer, psoTopology);
+            currentPSO = m_matCache->GetOrCreateUIPSO(batch.uiShader, 0, framebuffer, psoTopology, batch.isWorldSpace, batch.cullMode);
             lastUIShader = batch.uiShader;
             lastTopology = batch.primitiveType;
+            lastWorldSpace = batch.isWorldSpace;
+            lastCullMode = batch.cullMode;
         }
         if (!currentPSO)
             continue;

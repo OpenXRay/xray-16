@@ -24,6 +24,21 @@ struct CursorPassData {
     u32 height;
 };
 
+struct WorldUIPassData {
+    framegraph::VirtualResourceHandle target;
+    framegraph::VirtualResourceHandle depth;
+    u32 width = 0;
+    u32 height = 0;
+};
+
+framegraph::VirtualResourceHandle setupWorldUIPass(
+    framegraph::FrameGraph& fg,
+    framegraph::VirtualResourceHandle sceneColor,
+    framegraph::VirtualResourceHandle depthTarget,
+    u32 width,
+    u32 height
+);
+
 framegraph::VirtualResourceHandle setupUIPass(
     framegraph::FrameGraph& fg,
     framegraph::VirtualResourceHandle interfaceLayer,
