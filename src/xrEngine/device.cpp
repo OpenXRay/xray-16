@@ -48,6 +48,8 @@ bool CRenderDevice::RenderBegin()
         {
         case DeviceState::Normal: break;
         case DeviceState::Lost:
+            if (GEnv.Backend && GEnv.Backend->IsFrameGraph())
+                FATAL("Graphics device lost (TDR / device removed). Cannot recover.");
             // If the device was lost, do not render until we get it back
             Sleep(33);
             return false;

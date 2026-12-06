@@ -490,7 +490,13 @@ void D3D12Backend::Present(bool vsync) {
             presentFlags = DXGI_PRESENT_ALLOW_TEARING;
         }
 
-        m_swapChain->Present(syncInterval, presentFlags);
+        const HRESULT hr = m_swapChain->Present(syncInterval, presentFlags);
+        if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
+            const HRESULT reason = m_d3d12Device ? m_d3d12Device->GetDeviceRemovedReason() : hr;
+            FATAL_F("D3D12 device removed during Present (hr=0x%08X, reason=0x%08X)", hr, reason);
+        } else if (FAILED(hr)) {
+            Msg("! [D3D12Backend] Present failed: 0x%08X", hr);
+        }
     }
 }
 
