@@ -812,6 +812,9 @@ void CGamePersistent::OnRenderPPUI_PP() { MainMenu()->OnRenderPPUI_PP(); }
 
 void CGamePersistent::OnRenderInGameUI()
 {
+    if (MainMenu()->IsActive() || IsLoadingScreenShown())
+        return;
+
     if (g_pGameLevel && g_pGameLevel->pHUD)
     {
         CHUDManager* pHUDManager = dynamic_cast<CHUDManager*>(g_pGameLevel->pHUD);
@@ -820,7 +823,6 @@ void CGamePersistent::OnRenderInGameUI()
             pHUDManager->RenderUI();
         }
     }
-
 }
 
 void CGamePersistent::OnRenderCursor()

@@ -140,8 +140,8 @@ framegraph::VirtualResourceHandle setupUIPass(
 
             uiRender->Clear();
 
-            g_pGamePersistent->OnRenderPPUI_main();
             g_pGamePersistent->OnRenderInGameUI();
+            g_pGamePersistent->OnRenderPPUI_main();
             if (g_pGamePersistent->IsLoadingScreenShown()) {
                 g_pGamePersistent->load_draw_internal();
             }
