@@ -66,7 +66,7 @@ ICF void set_vertice_hw(vertHW_1W<T>* dst, const vertBoned1W* src)
 {
     Fvector2 uv;
     uv.set(src->u, src->v);
-    dst->set(src->P, src->N, src->T, src->B, uv, src->matrix * 3);
+    dst->set(src->P, src->N, src->T, src->B, uv, src->matrix);
 }
 
 template <typename T>
@@ -74,7 +74,7 @@ ICF void set_vertice_hw(vertHW_2W<T>* dst, const vertBoned2W* src)
 {
     Fvector2 uv;
     uv.set(src->u, src->v);
-    dst->set(src->P, src->N, src->T, src->B, uv, int(src->matrix0) * 3, int(src->matrix1) * 3, src->w);
+    dst->set(src->P, src->N, src->T, src->B, uv, int(src->matrix0), int(src->matrix1), src->w);
 }
 
 template <typename T>
@@ -82,8 +82,8 @@ ICF void set_vertice_hw(vertHW_3W<T>* dst, const vertBoned3W* src)
 {
     Fvector2 uv;
     uv.set(src->u, src->v);
-    dst->set(src->P, src->N, src->T, src->B, uv, int(src->m[0]) * 3,
-        int(src->m[1]) * 3, int(src->m[2]) * 3,
+    dst->set(src->P, src->N, src->T, src->B, uv, int(src->m[0]),
+        int(src->m[1]), int(src->m[2]),
         src->w[0], src->w[1]);
 }
 
@@ -92,9 +92,9 @@ ICF void set_vertice_hw(vertHW_4W<T>* dst, const vertBoned4W* src)
 {
     Fvector2 uv;
     uv.set(src->u, src->v);
-    dst->set(src->P, src->N, src->T, src->B, uv, int(src->m[0]) * 3,
-        int(src->m[1]) * 3, int(src->m[2]) * 3,
-        int(src->m[3]) * 3, src->w[0], src->w[1], src->w[2]);
+    dst->set(src->P, src->N, src->T, src->B, uv, int(src->m[0]),
+        int(src->m[1]), int(src->m[2]),
+        int(src->m[3]), src->w[0], src->w[1], src->w[2]);
 }
 
 // If vertex count is bigger than this value,

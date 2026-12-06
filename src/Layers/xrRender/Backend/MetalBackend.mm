@@ -891,12 +891,26 @@ void MetalBackend::UpdateCapabilities() {
     caps.bindlessTextures = impl.bindless.GetTable() != nullptr;
     caps.maxBindlessResources = caps.bindlessTextures ? Impl::MaxBindlessTextures : 0;
     caps.shaderModel = 66;
+    caps.geometry.dwRegisters = 256;
+    caps.geometry.dwInstructions = 65535;
+    caps.geometry.dwClipPlanes = 6;
+    caps.geometry.dwVertexCache = 24;
+    caps.geometry.bVTF = true;
+    caps.raster.dwRegisters = 256;
+    caps.raster.dwInstructions = 65535;
+    caps.raster.dwStages = 16;
+    caps.raster.dwMRT_count = 8;
+    caps.raster.b_MRT_mixdepth = true;
     caps.raster_major = 6;
     caps.raster_minor = 6;
     caps.raster_profile = "ps_6_6";
     caps.geometry_major = 6;
     caps.geometry_minor = 6;
     caps.geometry_profile = "vs_6_6";
+    caps.iGPUNum = 1;
+    caps.hasStencil = true;
+    caps.hasScissor = true;
+    caps.hasFixedPipeline = false;
     caps.useCombinedSamplers = false;
 }
 

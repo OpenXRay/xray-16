@@ -66,9 +66,9 @@ void CSkeletonX::_Load(const char* N, IReader* data, u32& dwVertCount)
     // Load vertices
     R_ASSERT(data->find_chunk(OGF_VERTICES));
 
-    //	Igor: some shaders in r1 need more free constant registers
-    const auto& caps = GEnv.Backend->GetCapabilities();
-    u16 hw_bones_cnt = u16((caps.geometry.dwRegisters - 22 - 3) / 3);
+    // FrameGraph GPU skinning reads bone matrices from a StructuredBuffer using u8 bone indices (0..255),
+    // so the legacy DX9 constant-register limit ((dwRegisters - 25) / 3 = 77) no longer applies.
+    u16 hw_bones_cnt = 255;
 
 #if RENDER == R_R1
     if (ps_r1_SoftwareSkinning == 1 || CompatHW::ffp())

@@ -177,7 +177,7 @@ struct vertHW_1W
 
     u16 get_bone() const
     {
-        return (u16)color_get_A(Normal_and_index) / 3;
+        return (u16)color_get_A(Normal_and_index);
     }
 
     void get_pos_bones(Fvector& p, CKinematics* Parent) const
@@ -232,7 +232,7 @@ struct vertHW_2W
 
     u16 get_bone(u16 w) const
     {
-        return (u16)TexCoord_and_index[w + 2] / 3;
+        return (u16)TexCoord_and_index[w + 2];
     }
 
     void get_pos(Fvector& p) const
@@ -301,8 +301,8 @@ struct vertHW_3W
         switch (w)
         {
         case 0:
-        case 1: return (u16)TexCoord_and_index[w + 2] / 3;
-        case 2: return (u16)color_get_A(Binormal_and_index) / 3;
+        case 1: return (u16)TexCoord_and_index[w + 2];
+        case 2: return (u16)color_get_A(Binormal_and_index);
         }
         R_ASSERT(0);
         return 0;
@@ -388,10 +388,10 @@ struct vertHW_4W
     {
         switch (w)
         {
-        case 0: return (u16)color_get_R(Index) / 3;
-        case 1: return (u16)color_get_G(Index) / 3;
-        case 2: return (u16)color_get_B(Index) / 3;
-        case 3: return (u16)color_get_A(Index) / 3;
+        case 0: return (u16)color_get_R(Index);
+        case 1: return (u16)color_get_G(Index);
+        case 2: return (u16)color_get_B(Index);
+        case 3: return (u16)color_get_A(Index);
         }
         R_ASSERT(0);
         return 0;

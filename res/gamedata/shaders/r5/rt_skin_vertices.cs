@@ -14,9 +14,9 @@ cbuffer RTSkinningCB {
     uint2 g_Pad;
 };
 
-float4x4 get_bone(uint legacy_index)
+float4x4 get_bone(uint bone_index)
 {
-    return g_BoneMatrices[g_BoneOffset + (legacy_index / 3)];
+    return g_BoneMatrices[g_BoneOffset + bone_index];
 }
 
 float3 unpack_snorm16_xyz(uint2 packed)

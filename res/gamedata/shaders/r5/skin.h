@@ -47,11 +47,11 @@ struct v_model_skinned_4
 
 float4 u_position(float4 v) { return float4(v.xyz, 1.f); }
 
-uniform float4x4 sbones_array[78];
+uniform float4x4 sbones_array[256];
 
-float4x4 get_bone(int legacy_index)
+float4x4 get_bone(int bone_index)
 {
-    return sbones_array[legacy_index / 3];
+    return sbones_array[bone_index];
 }
 
 float3 skinning_dir(float3 dir, float4x4 bone_matrix)

@@ -6,9 +6,9 @@
 
 StructuredBuffer<SkinnedDrawRecord> g_SkinnedRecords : register(t14);
 
-float4x4 mdi_get_bone(uint boneOffset, int legacy_index)
+float4x4 mdi_get_bone(uint boneOffset, int bone_index)
 {
-    return g_BoneMatrices[boneOffset + (legacy_index / 3)];
+    return g_BoneMatrices[boneOffset + bone_index];
 }
 
 float3 mdi_skin_splat_pos(uint boneOffset, PaintSplat splat)

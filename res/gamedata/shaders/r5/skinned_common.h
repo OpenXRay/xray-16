@@ -27,9 +27,9 @@ struct PaintSplat
 
 StructuredBuffer<PaintSplat> g_PaintSplats : register(t11);
 
-float4x4 get_bone(int legacy_index)
+float4x4 get_bone(int bone_index)
 {
-    return g_BoneMatrices[g_SkeletonBoneOffset + (legacy_index / 3)];
+    return g_BoneMatrices[g_SkeletonBoneOffset + bone_index];
 }
 
 float4 skinning_pos(float4 pos, float4x4 bone)
