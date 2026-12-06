@@ -103,7 +103,7 @@ private:
     void CreateBackBufferTextures();
     bool ResizeSwapChainBuffers(u32 width, u32 height);
     bool ApplySwapChainColorSpace();
-    void CreateBindlessResources();
+    bool CreateBindlessResources();
     void QueryCapabilities();
 
     IDXGIFactory4* m_dxgiFactory = nullptr;

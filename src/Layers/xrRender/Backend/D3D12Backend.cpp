@@ -168,7 +168,10 @@ bool D3D12Backend::Initialize(SDL_Window* window, u32 width, u32 height, bool en
 
     CreateBackBufferTextures();
 
-    CreateBindlessResources();
+    if (!CreateBindlessResources()) {
+        Shutdown();
+        return false;
+    }
 
     m_initialized = true;
     Msg("* [D3D12Backend] Initialized successfully");
@@ -277,7 +280,26 @@ bool D3D12Backend::SelectAdapter() {
             continue;
         }
 
-        if (SUCCEEDED(D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, __uuidof(ID3D12Device), nullptr))) {
+        ID3D12Device* testDevice = nullptr;
+        if (SUCCEEDED(D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&testDevice)))) {
+            D3D12_FEATURE_DATA_SHADER_MODEL shaderModel = { D3D_SHADER_MODEL_6_6 };
+            const bool hasSM66 = SUCCEEDED(testDevice->CheckFeatureSupport(
+                D3D12_FEATURE_SHADER_MODEL, &shaderModel, sizeof(shaderModel)))
+                && shaderModel.HighestShaderModel >= D3D_SHADER_MODEL_6_6;
+
+            D3D12_FEATURE_DATA_D3D12_OPTIONS options = {};
+            const bool hasTier3 = SUCCEEDED(testDevice->CheckFeatureSupport(
+                D3D12_FEATURE_D3D12_OPTIONS, &options, sizeof(options)))
+                && options.ResourceBindingTier >= D3D12_RESOURCE_BINDING_TIER_3;
+
+            testDevice->Release();
+
+            if (!hasSM66 || !hasTier3) {
+                Msg("* [D3D12Backend] Skipping adapter '%S': requires Shader Model 6.6 and Resource Binding Tier 3", desc.Description);
+                adapter->Release();
+                continue;
+            }
+
             m_adapter = adapter;
             Msg("* [D3D12Backend] Using adapter: %S", desc.Description);
 
@@ -288,7 +310,7 @@ bool D3D12Backend::SelectAdapter() {
         adapter->Release();
     }
 
-    Msg("! [D3D12Backend] No D3D12-capable adapter found");
+    Msg("! [D3D12Backend] No D3D12 adapter supporting Shader Model 6.6 and Resource Binding Tier 3 found");
     return false;
 }
 
@@ -394,15 +416,18 @@ void D3D12Backend::CreateBackBufferTextures() {
     }
 }
 
-void D3D12Backend::CreateBindlessResources() {
-    if (!m_bindless.Initialize(m_nvrhiDevice, this, MAX_BINDLESS_TEXTURES))
+bool D3D12Backend::CreateBindlessResources() {
+    if (!m_bindless.Initialize(m_nvrhiDevice, this, MAX_BINDLESS_TEXTURES)) {
         Msg("! [D3D12Backend] Failed to create the bindless texture table (SM6.6/ResourceBindingTier3 required)");
+        return false;
+    }
+    return true;
 }
 
 void D3D12Backend::QueryCapabilities() {
     m_capabilities.bindlessTextures = true;
     m_capabilities.maxBindlessResources = MAX_BINDLESS_TEXTURES;
-    m_capabilities.shaderModel = 60;
+    m_capabilities.shaderModel = 66;
 
     m_capabilities.meshShaders = false;
     m_capabilities.meshShaderMaxGroups = 0;
