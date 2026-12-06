@@ -23,6 +23,7 @@
 #include <thread>
 #include <atomic>
 
+extern ENGINE_API int ps_r4_use_pbr;
 extern ENGINE_API float ps_r3_grass_wind_multiplier;
 extern ENGINE_API float ps_r3_grass_wind_min;
 extern ENGINE_API float ps_r3_grass_wind_lerp_rate;
@@ -634,19 +635,28 @@ bool FGDetailManager::LoadBuildDetailsTexture(nvrhi::IDevice* device)
 
     ReleaseBuildDetailsTextures();
 
+    const char* detailsTexName = "build_details";
     string_path path;
-    FS.update_path(path, "$level$", "build_details.dds");
-
-    if (!FS.exist(path))
+    if (ps_r4_use_pbr != 0)
     {
-        Msg("! [FGDetailManager] build_details.dds not found: %s", path);
-        return false;
+        FS.update_path(path, "$level$", "build_details_albedo.dds");
+        if (FS.exist(path))
+            detailsTexName = "build_details_albedo";
+    }
+    if (xr_strcmp(detailsTexName, "build_details") == 0)
+    {
+        FS.update_path(path, "$level$", "build_details.dds");
+        if (!FS.exist(path))
+        {
+            Msg("! [FGDetailManager] build_details.dds not found: %s", path);
+            return false;
+        }
     }
 
     resources::DDSData ddsData;
-    if (!resources::DDSLoader::LoadFromFile("build_details", ddsData) || !ddsData.isValid || ddsData.mipLevels.empty())
+    if (!resources::DDSLoader::LoadFromFile(detailsTexName, ddsData) || !ddsData.isValid || ddsData.mipLevels.empty())
     {
-        Msg("! [FGDetailManager] Failed to load build_details.dds");
+        Msg("! [FGDetailManager] Failed to load %s.dds", detailsTexName);
         return false;
     }
 

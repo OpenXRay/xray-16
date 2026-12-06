@@ -30,6 +30,8 @@
 #include "Layers/xrRender/FGDetailManager.h"
 #include "Layers/xrRender/RayTracing/SkyVisibilityGrid.h"
 #include "Layers/xrRender/PBRConverter/PBRTextureConverter.h"
+
+extern ENGINE_API int ps_r4_use_pbr;
 #include "Layers/xrRender/Light_DB.h"
 #include "Layers/xrRender/ModelPool.h"
 #include "Layers/xrRender/r__sector.h"
@@ -246,19 +248,18 @@ void FrameGraphRenderer::level_Load(IReader* fs)
 
         g_pGamePersistent->LoadTitle("st_loading_details");
 
-        if (true) {
-            auto* detailMgr = GetDetailManager();
-            if (detailMgr && detailMgr->Load()) {
-                detailMgr->BakeHeightmap();
-                detailMgr->LoadHeightmapTexture(GetRenderDevice()->GetNVRHIDevice());
+        auto* detailMgr = GetDetailManager();
+        if (detailMgr && detailMgr->Load()) {
+            detailMgr->BakeHeightmap();
+            detailMgr->LoadHeightmapTexture(GetRenderDevice()->GetNVRHIDevice());
+            if (ps_r4_use_pbr != 0) {
                 pbr::PBRConversionParams pbrParams;
                 pbrParams.generate_mipmaps = true;
                 pbr::ConvertSingleTextureToPBR("$level$", "build_details.dds", pbrParams);
-                detailMgr->LoadBuildDetailsTexture(GetRenderDevice()->GetNVRHIDevice());
-                detailMgr->ComputeSlotAABBs();
-                detailMgr->CreateGPUBuffers(GetRenderDevice()->GetNVRHIDevice());
-
             }
+            detailMgr->LoadBuildDetailsTexture(GetRenderDevice()->GetNVRHIDevice());
+            detailMgr->ComputeSlotAABBs();
+            detailMgr->CreateGPUBuffers(GetRenderDevice()->GetNVRHIDevice());
         }
 
     }

@@ -684,6 +684,7 @@ TextureInventory BuildTextureInventory(const TextureScanConfig& config) {
                 file_name.find("_ao") != xr_string::npos ||
                 file_name.find("_parallax") != xr_string::npos ||
                 file_name.find("_pbr") != xr_string::npos ||
+                file_name.find("_albedo") != xr_string::npos ||
                 file_name.find("_s.dds") != xr_string::npos ||
                 file_name.find("_g.dds") != xr_string::npos) {
                 continue;
@@ -1363,7 +1364,7 @@ bool ConvertTexturesToPBR(
             prepared.base_name = asset.base_name;
             prepared.pbr_path = std::move(pbr_path);
             prepared.pbr_name = std::move(pbr_name);
-            prepared.albedo_path = asset.base_name + ".dds";
+            prepared.albedo_path = asset.base_name + "_albedo.dds";
             prepared.diffuseData = std::move(diffuseData);
             prepared.normalData = std::move(normalData);
             xr_string lookupKey = asset.base_name;
@@ -1831,7 +1832,7 @@ u32 RecompressPBROutputs(const TextureInventory& inventory, const PBRConversionP
     u32 recompressed = 0;
     const auto alphaRefCache = LoadAlphaRefCache();
     for (const auto& asset : inventory.assets) {
-        const xr_string albedo_path = asset.base_name + ".dds";
+        const xr_string albedo_path = asset.base_name + "_albedo.dds";
         const xr_string pbr_path = asset.base_name + "_pbr.dds";
         const xr_string bump_path = asset.base_name + "_bump.dds";
         xr_string lookupKey = asset.base_name;

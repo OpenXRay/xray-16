@@ -33,6 +33,8 @@
 #include "Layers/xrRender/Materials/MaterialSystem.h"
 #include "Layers/xrRender/Materials/ShaderInfo.h"
 #include "Layers/xrRender/ShaderVariant/ShaderVariantRegistry.h"
+
+extern ENGINE_API int ps_r4_use_pbr;
 #include "Layers/xrRender/Bindless/VariantTextureBuffer.h"
 #include "xrEngine/xr_object.h"
 
@@ -255,6 +257,19 @@ u32 MaterialCache::AcquireMaterialTexture(const char* name, fg::TextureColorSpac
 
 u32 MaterialCache::AcquireAlbedoTexture(const char* name)
 {
+    if (ps_r4_use_pbr != 0 && name && name[0])
+    {
+        string_path albedoName;
+        strconcat(sizeof(albedoName), albedoName, name, "_albedo");
+        string_path albedoFile;
+        strconcat(sizeof(albedoFile), albedoFile, albedoName, ".dds");
+        if (FS.exist("$game_textures$", albedoFile) || FS.exist("$level$", albedoFile))
+        {
+            const u32 pbrIndex = AcquireMaterialTexture(albedoName, fg::TextureColorSpace::Srgb);
+            if (pbrIndex != fg::bindless::INVALID_TEXTURE_INDEX)
+                return pbrIndex;
+        }
+    }
     const u32 index = AcquireMaterialTexture(name, fg::TextureColorSpace::Srgb);
     if (index != fg::bindless::INVALID_TEXTURE_INDEX)
         return index;
