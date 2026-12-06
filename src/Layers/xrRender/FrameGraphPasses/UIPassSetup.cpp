@@ -145,6 +145,14 @@ framegraph::VirtualResourceHandle setupWorldUIPass(
                 fbDesc.setDepthAttachment(depthRT);
             auto framebuffer = GetPassResourceCache().GetOrCreateFramebuffer(fbDesc, cmdList->getDevice());
 
+            uiRender->Clear();
+            g_pGamePersistent->OnRenderWorld();
+            if (!uiRender->GetBatches().empty()) {
+                CommitUIStaticGlobals(uiRender, uiMatCache, framebuffer, ctx);
+                uiRender->Draw(cmdList, framebuffer, data.width, data.height);
+            }
+            uiRender->Clear();
+
             if (g_pGameLevel->pHUD && g_pGameLevel->pHUD->RenderActiveItemUIQuery()) {
                 uiRender->Clear();
                 g_pGameLevel->pHUD->RenderActiveItemUI();

@@ -9,6 +9,7 @@
 #include "xrUICore/Cursor/UICursor.h"
 #include "game_base_space.h"
 #include "Level.h"
+#include "Level_Bullet_Manager.h"
 #include "ParticlesObject.h"
 #include "game_base_space.h"
 #include "stalker_animation_data_storage.h"
@@ -825,6 +826,20 @@ void CGamePersistent::OnRenderInGameUI()
     }
 }
 
+void CGamePersistent::OnRenderWorld()
+{
+    if (!g_pGameLevel || !g_pGameLevel->bReady || MainMenu()->IsActive() || IsLoadingScreenShown())
+        return;
+
+    if (auto* level = dynamic_cast<CLevel*>(g_pGameLevel))
+    {
+        if (level->game)
+            level->game->OnRender();
+        level->BulletManager().Render();
+        level->WorldRendered(true);
+    }
+}
+
 void CGamePersistent::OnRenderCursor()
 {
     GetUICursor().OnRender();
@@ -832,7 +847,6 @@ void CGamePersistent::OnRenderCursor()
 
 void CGamePersistent::OnRenderSequencers()
 {
-
     if (m_intro && m_intro->IsActive())
     {
         m_intro->OnRender();
@@ -849,6 +863,21 @@ void CGamePersistent::OnRenderSequencers()
     {
         g_tutorial2->OnRender();
     }
+
+    const pureRender* levelRender = static_cast<const pureRender*>(g_pGameLevel);
+    const pureRender* loadRender = static_cast<const pureRender*>(&load_screen_renderer);
+    const pureRender* introRender = static_cast<const pureRender*>(m_intro);
+    const pureRender* tutRender = static_cast<const pureRender*>(g_tutorial);
+    const pureRender* tut2Render = static_cast<const pureRender*>(g_tutorial2);
+
+    Device.seqRender.ProcessIf([=](const pureRender* obj)
+    {
+        return obj != levelRender
+            && obj != loadRender
+            && obj != introRender
+            && obj != tutRender
+            && obj != tut2Render;
+    });
 }
 
 bool CGamePersistent::CanBePaused() { return IsGameTypeSingle() || (g_pGameLevel && Level().IsDemoPlay()); }

@@ -153,6 +153,7 @@ public:
     virtual void OnRenderPPUI_main(){};
     virtual void OnRenderPPUI_PP(){};
     virtual void OnRenderInGameUI(){};
+    virtual void OnRenderWorld(){};
     virtual void OnRenderCursor(){};
     virtual void OnRenderSequencers(){};
 

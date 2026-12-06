@@ -85,19 +85,28 @@ public:
 
     void Process()
     {
+        ProcessIf([](const T*) { return true; });
+    }
+
+    template <typename Predicate>
+    void ProcessIf(Predicate&& pred)
+    {
         if (messages.empty())
             return;
 
         inProcess = true;
 
         if (messages[0].Prio == REG_PRIORITY_CAPTURE)
-            messages[0].Object->OnPure(messages[0].Object);
+        {
+            if (pred(messages[0].Object))
+                messages[0].Object->OnPure(messages[0].Object);
+        }
         else
         {
             for (size_t i = 0; i < messages.size(); ++i)
             {
                 const auto& message = messages[i];
-                if (message.Prio != REG_PRIORITY_INVALID)
+                if (message.Prio != REG_PRIORITY_INVALID && pred(message.Object))
                     message.Object->OnPure(message.Object);
             }
         }
