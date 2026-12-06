@@ -36,7 +36,9 @@ cbuffer DetailVisParams : register(b5)
     uint g_Segments;
     float g_AlphaRef;
     uint g_PreparedCapacity;
-    uint3 g_VisPad;
+    uint g_VisPad0;
+    uint g_VisPad1;
+    uint g_VisPad2;
 };
 
 Texture3D g_Perlin4D : register(t12);

@@ -18,7 +18,9 @@ cbuffer LocalShadowDynBinParams
     uint g_IncludeAT;
     uint g_StaticOverflow;
     uint g_UseSkinned;
-    uint3 g_DynBinPad;
+    uint g_DynBinPad0;
+    uint g_DynBinPad1;
+    uint g_DynBinPad2;
 };
 
 StructuredBuffer<ClusterEntry> g_SkinnedEntries;

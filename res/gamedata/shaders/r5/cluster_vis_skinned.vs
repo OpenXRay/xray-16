@@ -9,7 +9,9 @@ ByteAddressBuffer g_SkinnedIB : register(t44);
 cbuffer SkinnedVisParams : register(b5)
 {
     uint g_SkinnedEntryBase;
-    uint3 g_SkinnedVisPad;
+    uint g_SkinnedVisPad0;
+    uint g_SkinnedVisPad1;
+    uint g_SkinnedVisPad2;
 };
 
 struct VS_OUTPUT

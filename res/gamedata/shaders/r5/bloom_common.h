@@ -12,7 +12,9 @@ cbuffer BloomParams : register(b0)
     float2 g_SourceTexelSize;
     uint2 g_TargetSize;
     uint g_FirstLevel;
-    uint3 g_BloomPad;
+    uint g_BloomPad0;
+    uint g_BloomPad1;
+    uint g_BloomPad2;
 };
 
 float2 BloomTargetUV(uint2 pixel)

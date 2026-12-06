@@ -4,7 +4,9 @@ cbuffer FlareVisParams
     float radius_px;
     float ema_alpha;
     uint valid;
-    uint3 pad;
+    uint pad0;
+    uint pad1;
+    uint pad2;
 };
 
 Texture2D<float> g_Depth;

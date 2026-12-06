@@ -3,7 +3,9 @@
 cbuffer SkyDownsampleParams
 {
     uint g_TargetSize;
-    uint3 g_SkyDownsamplePad;
+    uint g_SkyDownsamplePad0;
+    uint g_SkyDownsamplePad1;
+    uint g_SkyDownsamplePad2;
 };
 
 TextureCube<float4> g_Source;

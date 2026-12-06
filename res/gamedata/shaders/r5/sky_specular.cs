@@ -8,7 +8,9 @@ cbuffer SkySpecularParams
     float g_MirrorLod;
     float g_SourceTexelSolidAngle;
     uint g_SampleCount;
-    uint3 g_SkySpecularPad;
+    uint g_SkySpecularPad0;
+    uint g_SkySpecularPad1;
+    uint g_SkySpecularPad2;
 };
 
 TextureCube<float4> g_Sky;

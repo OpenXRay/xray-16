@@ -8,7 +8,9 @@ RWTexture2D<float4> g_VisDebug;
 cbuffer VisDebugParams
 {
     uint visDebugMode;
-    uint3 visDebugPad;
+    uint visDebugPad0;
+    uint visDebugPad1;
+    uint visDebugPad2;
 };
 
 float3 HashColor(uint seed)

@@ -8,7 +8,9 @@ cbuffer VsmDebugParams
     float4x4 g_InvViewProj;
     float4 g_Screen;
     uint g_Mode;
-    uint3 g_DebugPad;
+    uint g_DebugFlag;
+    uint g_DebugPad0;
+    uint g_DebugPad1;
 };
 
 Texture2D<float> g_Depth;
@@ -37,7 +39,7 @@ void main(uint3 dtID : SV_DispatchThreadID)
     {
         float4 mv = g_Mask.Load(int3(px, 0));
         float3 c = float3(mv.r, mv.r, mv.r);
-        if (g_DebugPad.x != 0u)
+        if (g_DebugFlag != 0u)
             c = lerp(c, float3(1.0, 0.1, 0.1), saturate(mv.b));
         else if (mv.b > 1.5)
             c = float3(1.0, 0.1, 0.1);

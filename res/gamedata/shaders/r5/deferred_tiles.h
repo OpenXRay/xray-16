@@ -13,7 +13,9 @@ cbuffer TileParams : register(b5)
     uint maxTiles;
     uint listBase;
     uint forceMixed;
-    uint3 tilePad;
+    uint tilePad0;
+    uint tilePad1;
+    uint tilePad2;
 };
 
 #endif
