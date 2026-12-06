@@ -323,23 +323,10 @@ void GPUCullingManager::CreateSkinnedBuffers(fg::RenderDevice* device)
 {
     nvrhi::IDevice* nvDevice = device->GetNVRHIDevice();
 
-    {
-        nvrhi::BufferDesc desc;
-        desc.debugName = "GlobalBoneBuffer";
-        desc.byteSize = MAX_TOTAL_BONES * BONE_STRIDE;
-        desc.structStride = BONE_STRIDE;
-        desc.initialState = nvrhi::ResourceStates::ShaderResource;
-        desc.keepInitialState = true;
+    if (!EnsureBoneCapacity(INITIAL_BONE_CAPACITY))
+        return;
 
-        m_globalBoneBuffer = nvDevice->createBuffer(desc);
-        if (!m_globalBoneBuffer) {
-            Msg("! [GPUCulling] Failed to create global bone buffer");
-            return;
-        }
-    }
-
-    m_boneStagingBuffer.resize(MAX_TOTAL_BONES);
-    m_boneBufferInitialized = true;
+    m_boneStagingBuffer.resize(m_boneCapacity);
 
     EnsureSkinnedCapacity(1024);
     {
@@ -363,8 +350,51 @@ void GPUCullingManager::CreateSkinnedBuffers(fg::RenderDevice* device)
         m_skinnedHudEntryCapacity = m_skinnedHudEntryBuffer ? SKINNED_HUD_ENTRY_CAPACITY : 0;
     }
     m_skinnedEnabled = m_skinnedRecordsBuffer && m_skinnedEntryBuffer;
-    Msg("* [GPUCulling] Skinned upload buffers created (max: %u objects, %u bones)",
-        m_maxSkinnedObjects, MAX_TOTAL_BONES);
+    Msg("* [GPUCulling] Skinned upload buffers created (max: %u objects, initial: %u bones)",
+        m_maxSkinnedObjects, m_boneCapacity);
+}
+
+bool GPUCullingManager::EnsureBoneCapacity(u32 requiredBones)
+{
+    if (m_globalBoneBuffer && requiredBones <= m_boneCapacity)
+        return true;
+    if (!m_device)
+        return false;
+
+    const u64 maxBones = (1ull << 32) / BONE_STRIDE;
+    if (requiredBones > maxBones)
+    {
+        Msg("! [GPUCulling] Bone palette demand %u exceeds addressable range (%llu)", requiredBones, maxBones);
+        return false;
+    }
+
+    u64 grown = std::max<u64>(u64(m_boneCapacity) * 2ull, INITIAL_BONE_CAPACITY);
+    while (grown < requiredBones)
+        grown *= 2ull;
+    const u32 capacity = u32(std::min(grown, maxBones));
+
+    nvrhi::BufferDesc desc;
+    desc.debugName = "GlobalBoneBuffer";
+    desc.byteSize = u64(capacity) * BONE_STRIDE;
+    desc.structStride = BONE_STRIDE;
+    desc.initialState = nvrhi::ResourceStates::ShaderResource;
+    desc.keepInitialState = true;
+
+    nvrhi::BufferHandle newBuffer = m_device->GetNVRHIDevice()->createBuffer(desc);
+    if (!newBuffer)
+    {
+        Msg("! [GPUCulling] Failed to create global bone buffer for %u bones", capacity);
+        return false;
+    }
+
+    if (m_boneCapacity > 0)
+        Msg("* [GPUCulling] Resized global bone buffer: %u -> %u bones", m_boneCapacity, capacity);
+
+    m_globalBoneBuffer = std::move(newBuffer);
+    m_boneCapacity = capacity;
+    m_boneBufferInitialized = true;
+    m_boneBatchStart = 0;
+    return true;
 }
 
 void GPUCullingManager::EnsureSkinnedForwardBuffers(nvrhi::IDevice* nvDevice)
@@ -1185,7 +1215,11 @@ void GPUCullingManager::PrepareSkinnedGeometry(const GeometryCollector* geometry
     }
 
     if (m_currentBoneOffset > 0)
+    {
+        if (!EnsureBoneCapacity(m_currentBoneOffset))
+            FATAL_F("[GPUCulling] failed to grow global bone buffer to %u bones", m_currentBoneOffset);
         m_skinnedPools.PrepareUploads(m_device->GetNVRHIDevice());
+    }
 
     if (pooledTotal == 0)
         return;
@@ -1564,9 +1598,19 @@ u32 GPUCullingManager::PrepareSkeletonPalette(CKinematics* skeleton)
     if (skeleton->fg_bone_upload_frame == m_boneUploadFrameId)
         return skeleton->fg_bone_upload_offset;
     const u32 boneCount = skeleton->LL_BoneCount();
-    if (boneCount == 0 || boneCount > MAX_TOTAL_BONES - m_currentBoneOffset)
-        FATAL_F("[GPUCulling] skeleton palette requires %u bones with %u available",
-            boneCount, MAX_TOTAL_BONES - m_currentBoneOffset);
+    if (boneCount == 0)
+        return 0;
+    const u64 needed = u64(m_currentBoneOffset) + boneCount;
+    const u64 maxBones = (1ull << 32) / BONE_STRIDE;
+    if (needed > maxBones)
+        FATAL_F("[GPUCulling] skeleton palette demand %llu exceeds addressable range", needed);
+    if (needed > m_boneStagingBuffer.size())
+    {
+        u64 grown = std::max<u64>(m_boneStagingBuffer.size() * 2ull, INITIAL_BONE_CAPACITY);
+        while (grown < needed)
+            grown *= 2ull;
+        m_boneStagingBuffer.resize(static_cast<size_t>(std::min(grown, maxBones)));
+    }
     const u32 offset = m_currentBoneOffset;
     for (u32 i = 0; i < boneCount; ++i)
         m_boneStagingBuffer[offset + i] = skeleton->LL_GetTransform_R(u16(i));
@@ -1580,6 +1624,8 @@ u32 GPUCullingManager::PrepareSkeletonPalette(CKinematics* skeleton)
 void GPUCullingManager::FlushBoneBatch(nvrhi::ICommandList* cmdList)
 {
     if (!cmdList || m_currentBoneOffset <= m_boneBatchStart)
+        return;
+    if (m_currentBoneOffset > m_boneCapacity && !EnsureBoneCapacity(m_currentBoneOffset))
         return;
 
     ZoneScopedN("Animation::PalettePublication");

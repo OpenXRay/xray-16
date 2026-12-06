@@ -871,9 +871,10 @@ private:
     SkinnedGeometryPools m_skinnedPools;
     SkinnedBucket m_skinnedBuckets[SkinnedGeometryPools::FORMAT_COUNT];
 
-    static constexpr u32 MAX_TOTAL_BONES = 16384;
+    static constexpr u32 INITIAL_BONE_CAPACITY = 16384;
     static constexpr u32 BONE_STRIDE = sizeof(Fmatrix);
     nvrhi::BufferHandle m_globalBoneBuffer;
+    u32 m_boneCapacity = 0;
     u32 m_boneUploadFrameId = 0;
     xr_vector<Fmatrix> m_boneStagingBuffer;
     u32 m_currentBoneOffset = 0;
@@ -881,6 +882,7 @@ private:
     u32 m_boneBatchStart = 0;
 
     void CreateSkinnedBuffers(fg::RenderDevice* device);
+    bool EnsureBoneCapacity(u32 requiredBones);
     void EnsureSkinnedCapacity(u32 count);
     static CKinematics* GetBatchSkeleton(const GeometryBatch& batch);
     u32 PrepareSkeletonPalette(CKinematics* skeleton);
