@@ -237,6 +237,20 @@ void InspectFile(const xr_string& source, const xr_string& relative,
 
 void BuildInventory()
 {
+    u32 skipped = 0;
+    const auto tryInspect = [&](auto&& fn)
+    {
+        try
+        {
+            fn();
+        }
+        catch (const std::exception& error)
+        {
+            Msg("! [ozz] Skipping legacy asset during startup inventory: %s", error.what());
+            ++skipped;
+        }
+    };
+
     for (auto& archive : FS.m_archives)
         if (!archive.is_open())
             FS.LoadArchive(archive);
@@ -255,33 +269,38 @@ void BuildInventory()
     FS_FileSet meshFiles;
     FS.file_list(meshFiles, "$game_meshes$", FS_ListFiles, "*.ogf");
     for (const auto& file : meshFiles)
-        InspectFile(meshes + file.name.c_str(), file.name.c_str(), meshContexts, meshes);
+        tryInspect([&] { InspectFile(meshes + file.name.c_str(), file.name.c_str(), meshContexts, meshes); });
     for (const auto& level : levelRoots)
     {
         const xr_vector<xr_string> context{level};
         FS_FileSet models;
         FS.file_list(models, level.c_str(), FS_ListFiles, "*.ogf");
         for (const auto& file : models)
-            InspectFile(level + file.name.c_str(), file.name.c_str(), context, meshes);
+            tryInspect([&] { InspectFile(level + file.name.c_str(), file.name.c_str(), context, meshes); });
         const auto levelFile = level + "level";
         if (!FS.exist(levelFile.c_str()))
             continue;
-        const auto reader = Open(levelFile);
-        ChunkStorage storage;
-        const auto chunks = ParseChunks(static_cast<const std::byte*>(reader->pointer()), reader->length(), storage);
-        const auto visuals = chunks.find(fsL_VISUALS);
-        if (visuals == chunks.end())
-            throw std::runtime_error(std::string(levelFile.c_str()) + ": missing level visuals");
-        const auto entries = ParseChunks(visuals->second.data, visuals->second.size, storage);
-        for (u32 index = 0; index < entries.size(); ++index)
+        tryInspect([&]
         {
-            const auto found = entries.find(index);
-            if (found == entries.end())
-                throw std::runtime_error(std::string(levelFile.c_str()) + ": non-contiguous level visuals");
-            string64 name;
-            xr_sprintf(name, "@level_visual:%u", index);
-            InspectVisual(found->second, level + name, name, context, meshes);
-        }
+            const auto reader = Open(levelFile);
+            ChunkStorage storage;
+            const auto chunks = ParseChunks(static_cast<const std::byte*>(reader->pointer()), reader->length(), storage);
+            const auto visuals = chunks.find(fsL_VISUALS);
+            if (visuals == chunks.end())
+                throw std::runtime_error(std::string(levelFile.c_str()) + ": missing level visuals");
+            const auto entries = ParseChunks(visuals->second.data, visuals->second.size, storage);
+            for (u32 index = 0; index < entries.size(); ++index)
+            {
+                const auto found = entries.find(index);
+                if (found == entries.end())
+                    throw std::runtime_error(std::string(levelFile.c_str()) + ": non-contiguous level visuals");
+                string64 name;
+                xr_sprintf(name, "@level_visual:%u", index);
+                tryInspect([&] { InspectVisual(found->second, level + name, name, context, meshes); });
+            }
+        });
     }
+    if (skipped > 0)
+        Msg("! [ozz] Skipped %u invalid/legacy assets during startup inventory", skipped);
 }
 }
