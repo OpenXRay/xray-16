@@ -20,6 +20,7 @@ public:
     pcstr GetAPIName() const override { return "Metal"; }
     bool IsInitialized() const override;
     void WaitForIdle() override;
+    void RunGarbageCollection() override;
     DeviceState GetDeviceState() const override;
     MemoryBudget GetMemoryBudget() const override;
 

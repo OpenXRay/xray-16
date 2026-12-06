@@ -6,6 +6,7 @@
 #include "xrCore/Threading/Task.hpp"
 #include "xrEngine/IRenderBackend.h"
 #include <nvrhi/nvrhi.h>
+#include <mutex>
 
 struct ID3D12Device;
 struct ID3D12CommandQueue;
@@ -27,6 +28,7 @@ public:
 
     bool IsInitialized() const override { return m_initialized; }
     void WaitForIdle() override;
+    void RunGarbageCollection() override;
     DeviceState GetDeviceState() const override;
     MemoryBudget GetMemoryBudget() const override;
 
@@ -131,6 +133,7 @@ private:
     u32 m_currentBackBufferIndex = 0;
 
     TaskHandle m_gcTask;
+    std::mutex m_queueMutex;
     SubmitTokenRing m_tokens;
     SubmitWaitList m_graphicsWaits;
     xray::render::backend::SubmissionTracker m_completion;

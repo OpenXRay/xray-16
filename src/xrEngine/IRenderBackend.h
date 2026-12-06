@@ -46,6 +46,7 @@ public:
     virtual bool IsInitialized() const = 0;
     virtual void Shutdown() = 0;
     virtual void WaitForIdle() = 0;
+    virtual void RunGarbageCollection() {}
     virtual DeviceState GetDeviceState() const { return DeviceState::Normal; }
     virtual void SavePipelineCache() {}
 

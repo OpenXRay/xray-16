@@ -22,7 +22,10 @@ public:
             if (!s_textureUploadCmdList) {
                 s_textureUploadCmdList = device->createCommandList();
             }
-            device->runGarbageCollection();
+            if (backend)
+                backend->RunGarbageCollection();
+            else
+                device->runGarbageCollection();
             s_textureUploadCmdList->open();
             m_cmdList = s_textureUploadCmdList.Get();
             m_ownsCommandList = true;

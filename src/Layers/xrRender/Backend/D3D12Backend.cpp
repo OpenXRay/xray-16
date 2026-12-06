@@ -598,10 +598,16 @@ void D3D12Backend::EndFrame() {
     m_completion.CloseOpenLeases();
 
 
-    nvrhi::IDevice* device = m_nvrhiDevice;
-    m_gcTask = TaskScheduler->AddTask([device] {
-        device->runGarbageCollection();
+    m_gcTask = TaskScheduler->AddTask([this] {
+        RunGarbageCollection();
     });
+}
+
+void D3D12Backend::RunGarbageCollection() {
+    if (!m_nvrhiDevice)
+        return;
+    std::lock_guard<std::mutex> lock(m_queueMutex);
+    m_nvrhiDevice->runGarbageCollection();
 }
 
 void D3D12Backend::WaitForIdle() {
@@ -610,13 +616,14 @@ void D3D12Backend::WaitForIdle() {
         m_gcTask.Reset();
     }
 
+    std::lock_guard<std::mutex> lock(m_queueMutex);
     m_nvrhiDevice->waitForIdle();
-
     m_nvrhiDevice->runGarbageCollection();
 }
 
 void D3D12Backend::ExecuteCommandList(nvrhi::ICommandList* commandList) {
     if (m_nvrhiDevice && commandList) {
+        std::lock_guard<std::mutex> lock(m_queueMutex);
         const u64 ticket = m_completion.RegisterTicket(nvrhi::CommandQueue::Graphics);
         if (!m_nvrhiDevice->executeCommandList(commandList))
         {
@@ -632,6 +639,7 @@ u64 D3D12Backend::SubmitGraphics() {
         ZoneScopedN("D3D12::CommandListClose");
         m_commandList->close();
     }
+    std::lock_guard<std::mutex> lock(m_queueMutex);
     const u32 token = m_tokens.Issue(nvrhi::CommandQueue::Graphics);
     for (u32 i = 0; i < m_graphicsWaits.count; ++i)
         m_tokens.WaitFor(m_nvrhiDevice, nvrhi::CommandQueue::Graphics, m_graphicsWaits.tokens[i]);
@@ -666,6 +674,7 @@ nvrhi::ICommandList* D3D12Backend::AcquireComputeCommandList() {
 
 u32 D3D12Backend::SubmitCompute(nvrhi::ICommandList* commandList, const u32* waitTokens, u32 numWaitTokens) {
     R_ASSERT2(m_inFrame && commandList && m_computeQueue, "SubmitCompute requires an in-frame compute command list");
+    std::lock_guard<std::mutex> lock(m_queueMutex);
     const u32 token = m_tokens.Issue(nvrhi::CommandQueue::Compute);
     for (u32 i = 0; i < numWaitTokens; ++i)
         m_tokens.WaitFor(m_nvrhiDevice, nvrhi::CommandQueue::Compute, waitTokens[i]);
@@ -686,6 +695,7 @@ void D3D12Backend::ExecuteCommandLists(nvrhi::ICommandList* const* commandLists,
     if (!m_nvrhiDevice)
         return;
 
+    std::lock_guard<std::mutex> lock(m_queueMutex);
     for (u32 i = 0; i < count; ++i) {
         if (commandLists[i]) {
             const u64 ticket = m_completion.RegisterTicket(nvrhi::CommandQueue::Graphics);
@@ -706,6 +716,7 @@ void D3D12Backend::UploadBufferData(nvrhi::IBuffer* buffer, const void* data, si
     if (m_inFrame) {
         m_commandList->writeBuffer(buffer, data, size, offset);
     } else {
+        std::lock_guard<std::mutex> lock(m_queueMutex);
         m_uploadCommandList->open();
         m_uploadCommandList->writeBuffer(buffer, data, size, offset);
         m_uploadCommandList->close();

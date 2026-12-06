@@ -509,6 +509,15 @@ void MetalBackend::WaitForIdle() {
     }
 }
 
+void MetalBackend::RunGarbageCollection() {
+    @autoreleasepool {
+        Impl& impl = *m_impl;
+        std::lock_guard<std::mutex> lock(impl.queueMutex);
+        if (impl.device)
+            impl.device->runGarbageCollection();
+    }
+}
+
 void MetalBackend::BeginFrame() {
     ZoneScopedN("Metal::BeginFrame");
     @autoreleasepool {

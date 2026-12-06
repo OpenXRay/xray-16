@@ -31,6 +31,7 @@ public:
 
     bool IsInitialized() const override { return m_initialized; }
     void WaitForIdle() override;
+    void RunGarbageCollection() override;
     DeviceState GetDeviceState() const override;
     MemoryBudget GetMemoryBudget() const override;
 
@@ -210,7 +211,6 @@ private:
 
     nvrhi::ICommandList* AcquireFromPool(CommandListPool& pool, nvrhi::CommandQueue queue);
     u64 SubmitLocked(const SubmitJob& job);
-    void RunGarbageCollection();
     void EnqueueJob(SubmitJob&& job);
     void SubmitThreadMain();
     void FlushSubmits();
