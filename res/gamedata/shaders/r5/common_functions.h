@@ -29,6 +29,27 @@ float calc_fogging( float4 w_pos )
 	return dot(w_pos,fog_plane);         
 }
 
+float calc_fog_amount( float3 worldPos )
+{
+	float dist = length(worldPos - eye_position);
+	return saturate(dist * fog_params.w + fog_params.x);
+}
+
+float3 apply_deferred_fog( float3 color, float3 sky, float3 worldPos )
+{
+	float fog = calc_fog_amount(worldPos);
+	color = lerp(color, fog_color.rgb, fog);
+	float skyblend = saturate(fog * fog);
+	return lerp(color, sky, skyblend);
+}
+
+void apply_forward_fog( inout float3 color, inout float alpha, float3 worldPos )
+{
+	float fog = saturate(calc_fogging(float4(worldPos, 1.0)));
+	color = lerp(fog_color.rgb, color, fog);
+	alpha *= fog * fog;
+}
+
 float2 unpack_tc_base( float2 tc, float du, float dv )
 {
 		return (tc.xy + float2	(du,dv))*(32.f/32768.f);

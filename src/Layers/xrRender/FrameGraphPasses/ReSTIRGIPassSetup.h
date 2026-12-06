@@ -133,7 +133,7 @@ public:
     u32 width;
     u32 height;
     u32 remodulate;
-    u32 pad1;
+    u32 applyFog;
 };
 
 static_assert(sizeof(RTGICompositeParams) == 16);
@@ -191,6 +191,7 @@ public:
     framegraph::VirtualResourceHandle baseColor;
     framegraph::VirtualResourceHandle material;
     framegraph::VirtualResourceHandle sourceColor;
+    framegraph::VirtualResourceHandle emissive;
     framegraph::VirtualResourceHandle motionVectors;
     framegraph::VirtualResourceHandle lightData;
     framegraph::VirtualResourceHandle clusterGrid;
@@ -290,6 +291,7 @@ public:
     framegraph::VirtualResourceHandle specular;
     framegraph::VirtualResourceHandle emission;
     framegraph::VirtualResourceHandle albedoMetallic;
+    framegraph::VirtualResourceHandle surfaceData;
     framegraph::VirtualResourceHandle sceneColor;
     RTGICompositeParams cbData;
     u32 bounces = 0;

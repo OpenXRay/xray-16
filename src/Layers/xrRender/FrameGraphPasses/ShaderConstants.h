@@ -136,9 +136,9 @@ inline void FillGlobalConstants(GlobalConstants& cb) {
         _cos(Device.fTimeGlobal)
     );
 
-    cb.fog_plane.set(0.0f, 1.0f, 0.0f, 0.0f);
-    cb.fog_params.set(0.0f, 1000.0f, 0.001f, 0.0f);
-    cb.fog_color.set(0.5f, 0.5f, 0.6f, 1.0f);
+    cb.fog_plane.set(0.0f, 0.0f, 0.0f, 1.0f);
+    cb.fog_params.set(0.0f, 0.0f, 0.0f, 0.0f);
+    cb.fog_color.set(0.5f, 0.5f, 0.6f, 0.0f);
 
     cb.L_ambient.set(0.2f, 0.2f, 0.2f, 1.0f);
     cb.L_sun_color.set(1.0f, 0.95f, 0.9f);
@@ -227,6 +227,24 @@ inline void FillSunConstants(StaticGlobals& cb, const SunLightData& sun) {
 
     const Fvector hemi = SrgbToLinear(Fvector().set(desc.hemi_color.x, desc.hemi_color.y, desc.hemi_color.z));
     cb.L_hemi_color.set(hemi.x, hemi.y, hemi.z);
+
+    const Fvector fogColor = SrgbToLinear(Fvector().set(desc.fog_color.x, desc.fog_color.y, desc.fog_color.z));
+    cb.fog_color.set(fogColor.x, fogColor.y, fogColor.z, 0.0f);
+
+    const float fogNear = desc.fog_near;
+    const float fogFar = desc.fog_far;
+    if (fogFar > fogNear + EPS_S)
+    {
+        const float invRange = 1.0f / (fogFar - fogNear);
+        cb.fog_params.set(-fogNear * invRange, invRange, invRange, invRange);
+        const Fvector4 plane = { Device.mView._13, Device.mView._23, Device.mView._33, Device.mView._43 };
+        cb.fog_plane.set(-plane.x * invRange, -plane.y * invRange, -plane.z * invRange, 1.0f - (plane.w - fogNear) * invRange);
+    }
+    else
+    {
+        cb.fog_params.set(0.0f, 0.0f, 0.0f, 0.0f);
+        cb.fog_plane.set(0.0f, 0.0f, 0.0f, 1.0f);
+    }
 }
 
 void GetSunLightData(SunLightData& outSun);

@@ -11,6 +11,7 @@ Texture2D<float4> t_BaseColor : register(t16);
 Texture2D<float4> t_Material : register(t17);
 Texture2D<float4> t_SourceColor : register(t28);
 Texture2D<float2> t_MotionVectors : register(t29);
+Texture2D<float4> t_Emissive : register(t32);
 
 RWTexture2D<float4> u_RawDiffuse : register(u0);
 RWTexture2D<float4> u_RawSpecular : register(u1);
@@ -56,12 +57,15 @@ RTGIPrimarySurface RTGIDecodePrimary(uint2 pixel)
     float4 baseColorData = t_BaseColor.Load(int3(pixel, 0));
     float4 materialData = t_Material.Load(int3(pixel, 0));
     float3 sourceColor = t_SourceColor.Load(int3(pixel, 0)).rgb;
+    float3 emissiveColor = t_Emissive.Load(int3(pixel, 0)).rgb;
     float2 motion = t_MotionVectors.Load(int3(pixel, 0));
     bool primaryInputsFinite = isfinite(depth) && all(isfinite(normalData)) &&
         all(isfinite(baseColorData)) && all(isfinite(materialData));
 
     if (!all(isfinite(sourceColor)))
         sourceColor = 0.0;
+    if (!all(isfinite(emissiveColor)))
+        emissiveColor = 0.0;
     bool motionValid = all(isfinite(motion));
     if (!motionValid)
         motion = 0.0;
@@ -93,6 +97,7 @@ RTGIPrimarySurface RTGIDecodePrimary(uint2 pixel)
     if (!validPrimary)
         return primary;
 
+    primary.sourceColor = emissiveColor;
     primary.worldPos = worldPos;
     MaterialSurface surface = GBufferMaterialSurface(normalData, baseColorData, materialData.xy);
     primary.surface = surface;

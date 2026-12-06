@@ -197,6 +197,7 @@ MaterialResolveOutput setupMaterialResolvePass(
             if (!visRT || !depthRT || !colorRT || !normalRT || !baseColorRT || !materialRT || !motionRT || !visDepthRT || !cmdList)
                 return;
 
+            cmdList->clearTextureFloat(colorRT, nvrhi::AllSubresources, nvrhi::Color(0.0f));
             cmdList->clearTextureFloat(normalRT, nvrhi::AllSubresources, nvrhi::Color(0.0f));
             cmdList->clearTextureFloat(baseColorRT, nvrhi::AllSubresources, nvrhi::Color(0.0f));
             cmdList->clearTextureFloat(materialRT, nvrhi::AllSubresources, nvrhi::Color(0.0f));

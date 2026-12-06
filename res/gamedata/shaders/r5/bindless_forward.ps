@@ -39,6 +39,7 @@ PS_OUTPUT main(PS_INPUT input)
     clip(MaterialAlphaTestClip(mat, diffuseSample.a));
 
     VariantData variant = g_Variants[mat.shaderVariant];
+    bool fogEnabled = (variant.flags & VARIANT_FLAG_FOG) != 0;
     uint colorMode = VariantColorMode(variant);
     if (colorMode != VARIANT_COLOR_LIT)
     {
@@ -49,6 +50,8 @@ PS_OUTPUT main(PS_INPUT input)
             output.color = (diffuseSample.a * fade).xxxx;
         else
             output.color = float4(diffuseSample.rgb, diffuseSample.a * fade);
+        if (fogEnabled)
+            apply_forward_fog(output.color.rgb, output.color.a, input.worldPos);
         output.normal = 0.0;
         output.baseColor = 0.0;
         return output;
@@ -63,7 +66,11 @@ PS_OUTPUT main(PS_INPUT input)
 
     bool forwardOnly = (mat.flags & MAT_FLAG_ALPHA_BLEND) != 0;
     f_forward fwd = output_forward_pbr(albedo, N, input.worldPos, metallic, roughness, ao, input.position, -1.0, forwardOnly, input.skyVisibility);
-    output.color = float4(fwd.color.rgb + surface.emissive, forwardOnly ? diffuseSample.a : fwd.color.a);
+    float3 finalColor = fwd.color.rgb + surface.emissive;
+    float finalAlpha = forwardOnly ? diffuseSample.a : fwd.color.a;
+    if (forwardOnly && fogEnabled)
+        apply_forward_fog(finalColor, finalAlpha, input.worldPos);
+    output.color = float4(finalColor, finalAlpha);
     output.normal = fwd.normal;
     output.baseColor = fwd.baseColor;
 

@@ -195,7 +195,7 @@ DefaultOutputLayout setupDeferredLightPass(FrameGraph& fg, fg::RenderDevice* dev
         state->skyVisibilityRecordedFrame = Device.dwFrame;
         state->skyVisibilityRecordedStatus = 0;
     }
-    if (!state || !inputs.albedo.is_valid() || !inputs.depth.is_valid() || !inputs.normal.is_valid() || !inputs.baseColor.is_valid() || !inputs.material.is_valid())
+    if (!state || !inputs.albedo.is_valid() || !inputs.emissive.is_valid() || !inputs.depth.is_valid() || !inputs.normal.is_valid() || !inputs.baseColor.is_valid() || !inputs.material.is_valid())
         return inputs;
 
     EnsurePipelines(device, *state);
@@ -218,6 +218,7 @@ DefaultOutputLayout setupDeferredLightPass(FrameGraph& fg, fg::RenderDevice* dev
             data.normal = passBuilder.read(inputs.normal, ResourceState::ShaderResource);
             data.baseColor = passBuilder.read(inputs.baseColor, ResourceState::ShaderResource);
             data.material = passBuilder.read(inputs.material, ResourceState::ShaderResource);
+            data.emissive = passBuilder.read(inputs.emissive, ResourceState::ShaderResource);
             data.color = passBuilder.readWrite(inputs.albedo, ResourceState::UnorderedAccess);
             if (sunMask.is_valid())
                 data.sunMask = passBuilder.read(sunMask, ResourceState::ShaderResource);
@@ -256,9 +257,10 @@ DefaultOutputLayout setupDeferredLightPass(FrameGraph& fg, fg::RenderDevice* dev
             auto* normalRT = fg.GetPhysicalTexture(data.normal);
             auto* baseColorRT = fg.GetPhysicalTexture(data.baseColor);
             auto* materialRT = fg.GetPhysicalTexture(data.material);
+            auto* emissiveRT = fg.GetPhysicalTexture(data.emissive);
             auto* colorRT = fg.GetPhysicalTexture(data.color);
             nvrhi::ICommandList* cmdList = ctx->GetCommandList();
-            if (!depthRT || !normalRT || !baseColorRT || !materialRT || !colorRT || !cmdList)
+            if (!depthRT || !normalRT || !baseColorRT || !materialRT || !emissiveRT || !colorRT || !cmdList)
                 return;
 
             auto& state = *data.state;
@@ -339,6 +341,7 @@ DefaultOutputLayout setupDeferredLightPass(FrameGraph& fg, fg::RenderDevice* dev
                 bsb.Texture("g_GBufferNormal", normalRT);
                 bsb.Texture("g_GBufferBaseColor", baseColorRT);
                 bsb.Texture("g_GBufferMaterial", materialRT);
+                bsb.Texture("g_GBufferEmissive", emissiveRT);
                 bsb.TextureUAV("g_SceneColor", colorRT);
                 bsb.BufferSRV("g_TileList", state.tileListBuffer);
                 bsb.BufferSRV("g_SkyIrradiance", skyIrradiance);

@@ -13,6 +13,7 @@ inline constexpr nvrhi::Format kSceneDistortionFormat = nvrhi::Format::RGBA16_FL
 
 struct DefaultOutputLayout {
     VirtualResourceHandle albedo;
+    VirtualResourceHandle emissive;
     VirtualResourceHandle normal;
     VirtualResourceHandle baseColor;
     VirtualResourceHandle material;

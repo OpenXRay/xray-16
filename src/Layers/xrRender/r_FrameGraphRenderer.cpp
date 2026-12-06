@@ -1217,6 +1217,7 @@ struct FrameGraphRenderer::FrameSetup
     Features features;
     framegraph::VirtualResourceHandle backbufferHandle;
     framegraph::VirtualResourceHandle depthBuffer;
+    framegraph::VirtualResourceHandle emissiveBuffer;
     framegraph::VirtualResourceHandle normalBuffer;
     framegraph::VirtualResourceHandle baseColorBuffer;
     framegraph::VirtualResourceHandle materialBuffer;
@@ -1406,6 +1407,12 @@ void FrameGraphRenderer::SetupGeometryStage(FrameSetup& frame) {
     materialDesc.format = framegraph::kSceneMaterialFormat;
     auto& materialBuffer = frame.materialBuffer;
     materialBuffer = m_framegraph->CreateTexture("rt_Material", materialDesc);
+
+    framegraph::ResourceDesc emissiveDesc = baseColorDesc;
+    emissiveDesc.debugName = "rt_Emissive";
+    emissiveDesc.format = framegraph::kSceneColorFormat;
+    auto& emissiveBuffer = frame.emissiveBuffer;
+    emissiveBuffer = m_framegraph->CreateTexture("rt_Emissive", emissiveDesc);
 
 
     const u32 hizWidth = std::max(1u, width / 2);
@@ -1657,6 +1664,7 @@ void FrameGraphRenderer::SetupSurfaceStage(FrameSetup& frame) {
     const u32 width = frame.view.width;
     const u32 height = frame.view.height;
     const auto depthBuffer = frame.depthBuffer;
+    auto& emissiveBuffer = frame.emissiveBuffer;
     auto& normalBuffer = frame.normalBuffer;
     auto& baseColorBuffer = frame.baseColorBuffer;
     auto& materialBuffer = frame.materialBuffer;
@@ -1726,7 +1734,7 @@ void FrameGraphRenderer::SetupSurfaceStage(FrameSetup& frame) {
     framegraph::VirtualResourceHandle visDepthHandle;
     if (visActive) {
         framegraph::DefaultOutputLayout resolveInputs;
-        resolveInputs.albedo = sunOutput;
+        resolveInputs.albedo = emissiveBuffer;
         resolveInputs.normal = normalBuffer;
         resolveInputs.baseColor = baseColorBuffer;
         resolveInputs.material = materialBuffer;
@@ -1757,7 +1765,7 @@ void FrameGraphRenderer::SetupSurfaceStage(FrameSetup& frame) {
                 &m_blackboard->get_or_add<passes::DetailResolvePassState>()
             );
         }
-        sunOutput = resolved.color;
+        emissiveBuffer = resolved.color;
         normalBuffer = resolved.normal;
         baseColorBuffer = resolved.baseColor;
         materialBuffer = resolved.material;
@@ -1767,6 +1775,7 @@ void FrameGraphRenderer::SetupSurfaceStage(FrameSetup& frame) {
 
     framegraph::DefaultOutputLayout gbufferOutputs;
     gbufferOutputs.albedo = sunOutput;
+    gbufferOutputs.emissive = emissiveBuffer;
     gbufferOutputs.normal = normalBuffer;
     gbufferOutputs.baseColor = baseColorBuffer;
     gbufferOutputs.material = materialBuffer;

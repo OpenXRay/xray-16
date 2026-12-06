@@ -5,6 +5,7 @@
 #include "WorldCachePassSetup.h"
 #include "xrEngine/XR_IOConsole.h"
 #include "xrEngine/xr_ioc_cmd.h"
+#include "Layers/xrRender/xrRender_console.h"
 #include "Layers/xrRender/ClusteredLightManager.h"
 #include "Layers/xrRender/FrameGraph/FrameGraph.h"
 #include "Layers/xrRender/FrameGraph/OutputLayout.h"
@@ -306,6 +307,7 @@ ReSTIRGIOutput setupReSTIRGIPass(FrameGraph& fg, fg::RenderDevice* device, RTAcc
     const auto baseColor = inputs.baseColor;
     const auto material = inputs.material;
     const auto sourceColorIn = inputs.albedo;
+    const auto emissiveIn = inputs.emissive;
 
     lighting.reuseRequested = lighting.reuseRequested || lighting.reuseReservoirs;
     lighting.reuseAvailable = false;
@@ -330,7 +332,7 @@ ReSTIRGIOutput setupReSTIRGIPass(FrameGraph& fg, fg::RenderDevice* device, RTAcc
         const auto& desc = fg.GetResourceDesc(handle);
         return desc.type == ResourceDesc::Type::Texture2D && desc.width == width && desc.height == height && desc.sampleCount == 1;
     };
-    if (!validInput(sourceColorIn) || !validInput(depth) || !validInput(normal) || !validInput(baseColor) ||
+    if (!validInput(sourceColorIn) || !validInput(emissiveIn) || !validInput(depth) || !validInput(normal) || !validInput(baseColor) ||
         !validInput(material) || !validInput(motionVectors) || !g_pGamePersistent)
     {
         lighting.Fail(LightingFallback::InputsUnavailable);
@@ -514,6 +516,7 @@ ReSTIRGIOutput setupReSTIRGIPass(FrameGraph& fg, fg::RenderDevice* device, RTAcc
             data.baseColor = pb.read(baseColor, ResourceState::ShaderResource);
             data.material = pb.read(material, ResourceState::ShaderResource);
             data.sourceColor = pb.read(sourceColorIn, ResourceState::ShaderResource);
+            data.emissive = pb.read(emissiveIn, ResourceState::ShaderResource);
             data.motionVectors = pb.read(motionVectors, ResourceState::ShaderResource);
             data.lightData = pb.read(lightData, ResourceState::ShaderResource);
             data.clusterGrid = pb.read(clusterGrid, ResourceState::ShaderResource);
@@ -551,6 +554,7 @@ ReSTIRGIOutput setupReSTIRGIPass(FrameGraph& fg, fg::RenderDevice* device, RTAcc
             auto* baseColorTex = fg.GetPhysicalTexture(data.baseColor);
             auto* materialTex = fg.GetPhysicalTexture(data.material);
             auto* sourceColorTex = fg.GetPhysicalTexture(data.sourceColor);
+            auto* emissiveTex = fg.GetPhysicalTexture(data.emissive);
             auto* motionTex = fg.GetPhysicalTexture(data.motionVectors);
             auto* rawDiffuse = fg.GetPhysicalTexture(data.rawDiffuse);
             auto* rawSpecular = fg.GetPhysicalTexture(data.rawSpecular);
@@ -560,7 +564,7 @@ ReSTIRGIOutput setupReSTIRGIPass(FrameGraph& fg, fg::RenderDevice* device, RTAcc
             auto* pathData = fg.GetPhysicalTexture(data.pathData);
             auto* surfaceData = fg.GetPhysicalTexture(data.surfaceData);
             auto* outMotion = fg.GetPhysicalTexture(data.outMotion);
-            if (!depthTex || !normalTex || !baseColorTex || !materialTex || !sourceColorTex || !motionTex ||
+            if (!depthTex || !normalTex || !baseColorTex || !materialTex || !sourceColorTex || !emissiveTex || !motionTex ||
                 !rawDiffuse || !rawSpecular || !emission || !normalRoughness || !albedoMetallic ||
                 !pathData || !surfaceData || !outMotion)
             {
@@ -666,6 +670,7 @@ ReSTIRGIOutput setupReSTIRGIPass(FrameGraph& fg, fg::RenderDevice* device, RTAcc
             bsb.Texture("t_BaseColor", baseColorTex);
             bsb.Texture("t_Material", materialTex);
             bsb.Texture("t_SourceColor", sourceColorTex);
+            bsb.Texture("t_Emissive", emissiveTex);
             bsb.Texture("t_MotionVectors", motionTex);
             bsb.TextureUAV("u_RawDiffuse", rawDiffuse);
             bsb.TextureUAV("u_RawSpecular", rawSpecular);
@@ -1183,7 +1188,7 @@ ReSTIRGIOutput setupReSTIRGIPass(FrameGraph& fg, fg::RenderDevice* device, RTAcc
     compositeCB.width = width;
     compositeCB.height = height;
     compositeCB.remodulate = reconstructionReady ? 1u : 0u;
-    compositeCB.pad1 = 0;
+    compositeCB.applyFog = ps_r_rt_world_cache_debug == 0 ? 1u : 0u;
     const auto compositeDiffuse = spatialReady ? fgFilteredDiffuse : (reconstructionReady ? fgHistoryDiffuse : fgRawDiffuse);
     const auto compositeSpecular = spatialReady ? fgFilteredSpecular : (reconstructionReady ? fgHistorySpecular : fgRawSpecular);
 
@@ -1196,6 +1201,7 @@ ReSTIRGIOutput setupReSTIRGIPass(FrameGraph& fg, fg::RenderDevice* device, RTAcc
             data.specular = pb.read(compositeSpecular, ResourceState::ShaderResource);
             data.emission = pb.read(fgEmission, ResourceState::ShaderResource);
             data.albedoMetallic = pb.read(fgAlbedoMetallic, ResourceState::ShaderResource);
+            data.surfaceData = pb.read(fgSurfaceData, ResourceState::ShaderResource);
             data.sceneColor = pb.readWrite(sourceColorIn, ResourceState::UnorderedAccess);
             pb.sideEffects();
             data.device = device;
@@ -1224,11 +1230,12 @@ ReSTIRGIOutput setupReSTIRGIPass(FrameGraph& fg, fg::RenderDevice* device, RTAcc
             auto* specular = fg.GetPhysicalTexture(data.specular);
             auto* emission = fg.GetPhysicalTexture(data.emission);
             auto* albedoMetallic = fg.GetPhysicalTexture(data.albedoMetallic);
+            auto* surfaceData = fg.GetPhysicalTexture(data.surfaceData);
             auto* outTex = fg.GetPhysicalTexture(data.sceneColor);
-            if (!diffuse || !specular || !emission || !albedoMetallic || !outTex)
+            if (!diffuse || !specular || !emission || !albedoMetallic || !surfaceData || !outTex)
             {
-                Msg("! [RTGI Composite] Null FG texture: diffuse=%d specular=%d emission=%d albedo=%d out=%d",
-                    !!diffuse, !!specular, !!emission, !!albedoMetallic, !!outTex);
+                Msg("! [RTGI Composite] Null FG texture: diffuse=%d specular=%d emission=%d albedo=%d surface=%d out=%d",
+                    !!diffuse, !!specular, !!emission, !!albedoMetallic, !!surfaceData, !!outTex);
                 data.lighting->Fail(LightingFallback::ResourcesUnavailable);
                 return;
             }
@@ -1243,16 +1250,20 @@ ReSTIRGIOutput setupReSTIRGIPass(FrameGraph& fg, fg::RenderDevice* device, RTAcc
 
             nvrhi::IDevice* nvDevice = data.device->GetNVRHIDevice();
             nvrhi::ICommandList* cmdList = ctx->GetCommandList();
+            auto& cache = GetPassResourceCache();
+            auto staticGlobalsCB = cache.GetOrCreateVolatileCB("Frame", "StaticGlobals", sizeof(StaticGlobals), data.device);
             cmdList->writeBuffer(data.state->cb, &data.cbData, sizeof(RTGICompositeParams));
 
             framegraph::BindingSetBuilder bsb(*csReflection, nvDevice, "RTGI.Composite");
+            bsb.ConstantBuffer("static_globals", staticGlobalsCB);
             bsb.ConstantBuffer("RTGICompositeParams", data.state->cb);
             bsb.Texture("t_Diffuse", diffuse);
             bsb.Texture("t_Specular", specular);
             bsb.Texture("t_Emission", emission);
             bsb.Texture("t_AlbedoMetallic", albedoMetallic);
+            bsb.Texture("t_SurfaceData", surfaceData);
             bsb.TextureUAV("u_SceneColor", outTex);
-            auto bindingSet = GetPassResourceCache().GetOrCreateBindingSet(bsb.Build(), data.state->compositeLayout, nvDevice);
+            auto bindingSet = cache.GetOrCreateBindingSet(bsb.Build(), data.state->compositeLayout, nvDevice);
             if (!bindingSet)
             {
                 data.lighting->Fail(LightingFallback::BindingUnavailable);

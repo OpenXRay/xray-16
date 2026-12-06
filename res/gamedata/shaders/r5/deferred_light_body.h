@@ -17,6 +17,7 @@ Texture2D<float> g_GBufferDepth : register(t30);
 Texture2D<float4> g_GBufferNormal : register(t31);
 Texture2D<float4> g_GBufferBaseColor : register(t32);
 Texture2D<float4> g_GBufferMaterial : register(t37);
+Texture2D<float4> g_GBufferEmissive : register(t39);
 StructuredBuffer<uint> g_TileList : register(t33);
 RWTexture2D<float4> g_SceneColor : register(u0);
 
@@ -39,7 +40,8 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     float4 bc = g_GBufferBaseColor[p];
     bc.rgb = saturate(bc.rgb);
     float4 m = g_GBufferMaterial[p];
-    float4 c = g_SceneColor[p];
+    float4 e = g_GBufferEmissive[p];
+    float3 sky = g_SceneColor[p].rgb;
     float2 pixel = float2(p) + 0.5;
     bool hudReceiver = GBufferIsHud(m);
     float3 worldPos = reconstruct_world_pos(pixel, depth, hudReceiver);
@@ -50,8 +52,10 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
 #endif
     float3 shadingN = normalize(n.xyz);
     float3 geometricN = GBufferGeometricNormal(m, shadingN);
-    float3 lit = c.rgb + shade_pbr(bc.rgb, shadingN, worldPos, bc.a, abs(n.w), c.a, float4(pixel, depth, 1.0), sunVis,
+    float3 lit = e.rgb + shade_pbr(bc.rgb, shadingN, worldPos, bc.a, abs(n.w), e.a, float4(pixel, depth, 1.0), sunVis,
         GBufferShadingClass(m), m.y, true, 0.0, geometricN, GBufferSkyVisibility(m), hudReceiver);
+    if (!hudReceiver)
+        lit = apply_deferred_fog(lit, sky, worldPos);
 #if TILE_SUN_MIXED
     if (dev_param_3.y > 0.5)
         lit = SunShadowDebugColor(lit, worldPos, hudReceiver);

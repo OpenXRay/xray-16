@@ -63,6 +63,7 @@ public:
     framegraph::VirtualResourceHandle normal;
     framegraph::VirtualResourceHandle baseColor;
     framegraph::VirtualResourceHandle material;
+    framegraph::VirtualResourceHandle emissive;
     framegraph::VirtualResourceHandle color;
     framegraph::VirtualResourceHandle sunMask;
     framegraph::VirtualResourceHandle localTiles;
