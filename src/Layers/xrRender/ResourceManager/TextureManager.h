@@ -132,6 +132,13 @@ public:
 
     void Release(TextureHandle handle);
 
+    void Touch(TextureHandle handle);
+
+    bool IsVideoPlaying(TextureHandle handle) const;
+    void VideoPlay(TextureHandle handle, bool looped, u32 time);
+    void VideoSync(TextureHandle handle, u32 time);
+    void VideoStop(TextureHandle handle);
+
     void Update(float deltaTime);
 
     struct Statistics {
@@ -167,6 +174,8 @@ private:
     TextureHandle AllocateHandle();
     void FreeHandle(TextureHandle handle);
     bool ValidateHandle(TextureHandle handle) const;
+    TextureMetadata* GetVideoMetadata(TextureHandle handle);
+    const TextureMetadata* GetVideoMetadata(TextureHandle handle) const;
 
     void LoadTextureSync(TextureHandle handle);
 

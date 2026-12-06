@@ -391,8 +391,8 @@ CApplication::~CApplication()
 
 int CApplication::Run()
 {
-    Device.Run();
     HideSplash();
+    Device.Run();
 
     auto quitRequested = []() {
         SDL_PumpEvents();

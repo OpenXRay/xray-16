@@ -206,8 +206,8 @@ void CInput::MouseUpdate()
         {
         case SDL_EVENT_MOUSE_MOTION:
             mouseMoved = true;
-            offs[0] += static_cast<int>(event.motion.xrel);
-            offs[1] += static_cast<int>(event.motion.yrel);
+            mouseRelAccum[0] += event.motion.xrel;
+            mouseRelAccum[1] += event.motion.yrel;
             mouseAxisState[0] = static_cast<int>(event.motion.x);
             mouseAxisState[1] = static_cast<int>(event.motion.y);
             break;
@@ -244,6 +244,11 @@ void CInput::MouseUpdate()
 
     if (mouseMoved)
     {
+        offs[0] = static_cast<int>(std::trunc(mouseRelAccum[0]));
+        offs[1] = static_cast<int>(std::trunc(mouseRelAccum[1]));
+        mouseRelAccum[0] -= static_cast<float>(offs[0]);
+        mouseRelAccum[1] -= static_cast<float>(offs[1]);
+
         if (offs[0] || offs[1])
             cbStack.back()->IR_OnMouseMove(offs[0], offs[1]);
 
@@ -638,6 +643,16 @@ void CInput::GrabInput(const bool grab)
 {
     ShowCursor(!grab);
 
+    mouseRelAccum[0] = 0.0f;
+    mouseRelAccum[1] = 0.0f;
+
+    if (grab && Device.m_sdlWnd && (SDL_GetWindowFlags(Device.m_sdlWnd) & SDL_WINDOW_MOUSE_FOCUS) == 0)
+    {
+        int w = 0, h = 0;
+        if (SDL_GetWindowSize(Device.m_sdlWnd, &w, &h) && w > 0 && h > 0)
+            SDL_WarpMouseInWindow(Device.m_sdlWnd, w * 0.5f, h * 0.5f);
+    }
+
     SDL_SetWindowMouseGrab(Device.m_sdlWnd, grab);
 
     if (exclusiveInput)
@@ -753,6 +768,8 @@ void CInput::OnAppActivate(void)
     mouseState.reset();
     keyboardState.reset();
     controllerState = {};
+    mouseRelAccum[0] = 0.0f;
+    mouseRelAccum[1] = 0.0f;
 }
 
 void CInput::OnAppDeactivate(void)
@@ -763,6 +780,8 @@ void CInput::OnAppDeactivate(void)
     mouseState.reset();
     keyboardState.reset();
     controllerState = {};
+    mouseRelAccum[0] = 0.0f;
+    mouseRelAccum[1] = 0.0f;
 }
 
 void CInput::OnFrame(void)

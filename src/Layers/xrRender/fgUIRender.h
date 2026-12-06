@@ -25,6 +25,7 @@ public:
     void DestroyUIGeom() override {}
 
     void SetShader(IUIShader& shader) override;
+    [[nodiscard]] IUIShader* GetCurrentUIShader() const { return m_currentUIShader; }
     void SetAlphaRef(int aref) override;
     void SetScissor(Irect* rect = nullptr) override;
 

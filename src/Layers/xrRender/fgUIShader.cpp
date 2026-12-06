@@ -3,6 +3,7 @@
 #include "Layers/xrRender/xrRender_console.h"
 #include "Layers/xrRender/FrameGraph/ShaderCache.h"
 #include "Layers/xrRender/FrameGraph/ShaderLoader.h"
+#include "Layers/xrRender/ResourceManager/TextureManager.h"
 #include "xrEngine/IRenderBackend.h"
 
 namespace xray::render::fg
@@ -120,6 +121,8 @@ nvrhi::ITexture* fgUIShader::LoadBaseTexture()
         return nullptr;
     if (!m_baseTexture->flags.bLoaded)
         m_baseTexture->Load();
+    else if (resources::TextureManager* textures = resources::GetActiveTextureManager())
+        textures->Touch(m_baseTexture->managed_handle());
     return m_baseTexture->surface_get_native();
 }
 

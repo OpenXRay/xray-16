@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Include/xrRender/UISequenceVideoItem.h"
+#include "Layers/xrRender/SH_Texture.h"
 
 namespace xray::render::fg
 {
@@ -18,7 +19,6 @@ public:
     virtual void video_Play(BOOL looped, u32 _time = 0xFFFFFFFF);
     virtual void video_Stop();
 private:
-    CTexture* m_texture;
-    bool m_framegraph_mode;
+    ref_texture m_texture;
 };
 }

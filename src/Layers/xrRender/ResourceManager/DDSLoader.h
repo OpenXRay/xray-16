@@ -156,6 +156,7 @@ struct DDSData {
         u32 textureWidth = 0;
         u32 textureHeight = 0;
         bool needsUpdate = false;
+        bool externallyControlled = false;
     };
 
     VideoState* videoState = nullptr;

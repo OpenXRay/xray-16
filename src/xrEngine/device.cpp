@@ -450,7 +450,6 @@ void CRenderDevice::Run()
         Timer_MM_Delta = time_system - time_local;
     }
 
-    SDL_HideWindow(m_sdlWnd);
     SyncWindowToPsDeviceMode();
     SDL_ShowWindow(m_sdlWnd);
     SDL_RaiseWindow(m_sdlWnd);
@@ -612,6 +611,9 @@ void CRenderDevice::OnWindowActivate(SDL_Window* window, bool activated)
         }
         return;
     }
+
+    if (window != m_sdlWnd)
+        return;
 
     if (!GEnv.isDedicatedServer && activated)
         pInput->GrabInput(true);

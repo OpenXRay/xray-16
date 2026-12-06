@@ -218,6 +218,7 @@ void CMainMenu::Activate(bool bActivate)
     {
         m_deactivated_frame = Device.dwFrame;
         m_Flags.set(flActive, FALSE);
+        m_Flags.set(flNeedUIRestart, FALSE);
         m_Flags.set(flNeedChangeCapture, TRUE);
 
         Device.seqRender.Remove(this);
@@ -555,9 +556,11 @@ void CMainMenu::OnFrame()
         CheckForErrorDlg();
         if (m_Flags.test(flNeedUIRestart))
         {
+            const bool hadSubDialog = m_startDialog && TopInputReceiver() != m_startDialog;
             m_Flags.set(flNeedUIRestart, false);
             ReloadUI();
-            m_startDialog->SendMessage(m_startDialog, MAIN_MENU_RELOADED, NULL);
+            if (hadSubDialog && m_startDialog)
+                m_startDialog->SendMessage(m_startDialog, MAIN_MENU_RELOADED, NULL);
         }
     }
 }
@@ -701,6 +704,8 @@ void CMainMenu::OnUIReset()
 {
     // At this point, we may still be executing Lua script.
     // It is not safe to recreate the menu here.
+    if (!IsActive())
+        return;
     m_Flags.set(flNeedUIRestart, true);
 }
 

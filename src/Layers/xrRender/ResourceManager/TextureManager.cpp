@@ -3,6 +3,7 @@
 #include "DDSLoader.h"
 #include "../RenderContext/RenderDevice.h"
 #include "FGResourceManager.h"
+#include "xrEngine/xrTheora_Surface.h"
 
 namespace xray::render::resources {
 
@@ -427,6 +428,70 @@ void TextureManager::Release(TextureHandle handle) {
     }
 }
 
+TextureMetadata* TextureManager::GetVideoMetadata(TextureHandle handle) {
+    if (!ValidateHandle(handle)) return nullptr;
+    TextureMetadata& meta = m_textures[handle.index];
+    if (!meta.videoTextureData || !meta.videoTextureData->videoState || !meta.videoTextureData->videoState->theoraSurface)
+        return nullptr;
+    return &meta;
+}
+
+const TextureMetadata* TextureManager::GetVideoMetadata(TextureHandle handle) const {
+    if (!ValidateHandle(handle)) return nullptr;
+    const TextureMetadata& meta = m_textures[handle.index];
+    if (!meta.videoTextureData || !meta.videoTextureData->videoState || !meta.videoTextureData->videoState->theoraSurface)
+        return nullptr;
+    return &meta;
+}
+
+void TextureManager::Touch(TextureHandle handle) {
+    if (!ValidateHandle(handle)) return;
+
+    TextureMetadata& meta = m_textures[handle.index];
+    meta.lastAccessTime = 0.0f;
+    if (meta.videoTextureData)
+        meta.videoActiveThisFrame = true;
+}
+
+bool TextureManager::IsVideoPlaying(TextureHandle handle) const {
+    const TextureMetadata* meta = GetVideoMetadata(handle);
+    return meta && meta->videoTextureData->videoState->theoraSurface->IsPlaying();
+}
+
+void TextureManager::VideoPlay(TextureHandle handle, bool looped, u32 time) {
+    TextureMetadata* meta = GetVideoMetadata(handle);
+    if (!meta) return;
+
+    auto* videoState = meta->videoTextureData->videoState;
+    const u32 startTime = (time != 0xFFFFFFFF) ? time : Device.dwTimeContinual;
+    videoState->externallyControlled = true;
+    meta->lastAccessTime = 0.0f;
+    meta->videoActiveThisFrame = true;
+
+    videoState->theoraSurface->Stop();
+    videoState->theoraSurface->Play(looped, startTime);
+    DDSLoader::UpdateVideoFrame(*meta->videoTextureData, startTime);
+}
+
+void TextureManager::VideoSync(TextureHandle handle, u32 time) {
+    TextureMetadata* meta = GetVideoMetadata(handle);
+    if (!meta) return;
+
+    meta->videoTextureData->videoState->externallyControlled = true;
+    meta->lastAccessTime = 0.0f;
+    meta->videoActiveThisFrame = true;
+
+    DDSLoader::UpdateVideoFrame(*meta->videoTextureData, time);
+}
+
+void TextureManager::VideoStop(TextureHandle handle) {
+    TextureMetadata* meta = GetVideoMetadata(handle);
+    if (!meta) return;
+
+    meta->videoTextureData->videoState->externallyControlled = true;
+    meta->videoTextureData->videoState->theoraSurface->Stop();
+}
+
 void TextureManager::Update(float deltaTime) {
     for (auto& meta : m_textures) {
         if (!meta.isAlive) continue;
@@ -581,40 +646,23 @@ void TextureManager::PrintStatistics() const {
 }
 
 void TextureManager::UpdateVideoTextures() {
-    static int s_frameCount = 0;
-    s_frameCount++;
-
-    int videoTextureCount = 0;
-    int updatedCount = 0;
-    int skippedInactive = 0;
-
     for (auto& meta : m_textures) {
-        if (!meta.isAlive || !meta.videoTextureData) {
+        if (!meta.isAlive || !meta.videoTextureData || !meta.videoTextureData->videoState) {
             continue;
         }
-
-        videoTextureCount++;
-
-        if (!meta.videoActiveThisFrame && meta.lastAccessTime > 0.5f) {
-            skippedInactive++;
-            continue;
-        }
-
-        meta.videoActiveThisFrame = false;
-
-        bool frameChanged = DDSLoader::UpdateVideoFrame(*meta.videoTextureData, Device.dwTimeContinual);
-
-        if (!frameChanged) {
-            continue;
-        }
-
-        updatedCount++;
 
         auto* videoState = meta.videoTextureData->videoState;
-        if (!videoState || !videoState->needsUpdate) {
-            Msg("! [TextureManager] Frame changed but needsUpdate=false for: %s", meta.filePath.c_str());
-            continue;
+        const bool active = meta.videoActiveThisFrame || meta.lastAccessTime <= 0.5f;
+        meta.videoActiveThisFrame = false;
+
+        if (!videoState->externallyControlled) {
+            if (!active)
+                continue;
+            DDSLoader::UpdateVideoFrame(*meta.videoTextureData, Device.dwTimeContinual);
         }
+
+        if (!videoState->needsUpdate)
+            continue;
 
         nvrhi::ITexture* nvrhiTex = meta.nvrhiTexture;
         if (!nvrhiTex) {
@@ -622,10 +670,7 @@ void TextureManager::UpdateVideoTextures() {
             continue;
         }
 
-        u32 texWidth = videoState->textureWidth;
-        u32 texHeight = videoState->textureHeight;
-        size_t dataSize = texWidth * texHeight * 4;
-
+        const size_t dataSize = size_t(videoState->textureWidth) * videoState->textureHeight * 4;
         m_device->UploadTextureDataToNVRHI(
             nvrhiTex,
             0,
@@ -634,11 +679,8 @@ void TextureManager::UpdateVideoTextures() {
             dataSize
         );
         NotifyContentChanged(meta);
-
         videoState->needsUpdate = false;
-
     }
-
 }
 
 void TextureManager::UpdateSequenceTextures(float deltaTime) {

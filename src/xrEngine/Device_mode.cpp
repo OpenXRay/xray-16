@@ -239,7 +239,7 @@ void CRenderDevice::UpdateWindowState()
             psDeviceMode.Width = static_cast<u32>(windowWidth);
             psDeviceMode.Height = static_cast<u32>(windowHeight);
         }
-        Reset();
+        Reset(false);
     }
 
     ImGuiIO& io = ImGui::GetIO();

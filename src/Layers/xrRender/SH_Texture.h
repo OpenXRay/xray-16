@@ -44,6 +44,7 @@ public:
     void Unload();
 
     [[nodiscard]] nvrhi::ITexture* surface_get_native() const { return nvrhiTexture.Get(); }
+    [[nodiscard]] TextureHandle managed_handle() const { return m_managedTexture; }
 
     [[nodiscard]] BOOL isUser() const
     {

@@ -773,7 +773,7 @@ bool DDSLoader::LoadVideoTexture(const char* filePath, DDSData& outData) {
     outData.desc.depth = 1;
     outData.desc.mipLevels = 1;
     outData.desc.arraySize = 1;
-    outData.desc.format = nvrhi::Format::RGBA8_UNORM;
+    outData.desc.format = nvrhi::Format::BGRA8_UNORM;
     outData.desc.debugName = filePath;
     outData.desc.isRenderTarget = false;
     outData.desc.isUAV = false;
@@ -790,8 +790,10 @@ bool DDSLoader::LoadVideoTexture(const char* filePath, DDSData& outData) {
     outData.mipLevels.push_back(mip);
     outData.totalDataSize = mip.size;
 
-    bool shouldLoop = (strstr(filePath, "intro" DELIMITER) == nullptr) &&
-                      (strstr(filePath, "outro" DELIMITER) == nullptr);
+    bool shouldLoop = (strstr(filePath, "intro/") == nullptr) &&
+                      (strstr(filePath, "intro\\") == nullptr) &&
+                      (strstr(filePath, "outro/") == nullptr) &&
+                      (strstr(filePath, "outro\\") == nullptr);
 
     theoraSurface->Play(shouldLoop, Device.dwTimeContinual);
 
@@ -814,6 +816,11 @@ bool DDSLoader::LoadVideoTexture(const char* filePath, DDSData& outData) {
         for (u32& pixel : outData.videoState->frameBuffer) {
             pixel = 0xFFFF00FF;
         }
+    }
+
+    if (!shouldLoop) {
+        theoraSurface->Stop();
+        outData.videoState->externallyControlled = true;
     }
 
     outData.videoState->needsUpdate = true;

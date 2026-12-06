@@ -204,7 +204,8 @@ private:
     InputType currentInputType{ KeyboardMouse };
 
     bool exclusiveInput;
-    bool inputGrabbed;
+    bool inputGrabbed{ false };
+    float mouseRelAccum[2]{};
 
     SDL_Cursor* mouseCursors[SDL_SYSTEM_CURSOR_COUNT]{};
     SDL_Cursor* lastCursor{};
