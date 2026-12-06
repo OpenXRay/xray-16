@@ -429,6 +429,12 @@ set_source_files_properties(
     SKIP_UNITY_BUILD_INCLUSION ON
 )
 
+get_target_property(_xray_slang_include_dirs slang::slang INTERFACE_INCLUDE_DIRECTORIES)
+if(_xray_slang_include_dirs)
+    target_include_directories(xrRender BEFORE PRIVATE ${_xray_slang_include_dirs})
+endif()
+set_target_properties(xrRender PROPERTIES NO_SYSTEM_FROM_IMPORTED ON)
+
 target_include_directories(xrRender
     PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
