@@ -325,9 +325,10 @@ TextureHandle TextureManager::CreateTexture(
         meta.memoryUsed = desc.CalculateMemorySize();
         m_stats.texturesResident++;
         m_memoryUsed += meta.memoryUsed;
-
     } else {
         Msg("! [TextureManager] Failed to create NVRHI texture '%s'", desc.debugName.c_str());
+        FreeHandle(handle);
+        return TextureHandle{};
     }
 
     m_stats.texturesTotal++;
@@ -512,7 +513,12 @@ void TextureManager::LoadTextureSync(TextureHandle handle) {
 
     TextureMetadata& meta = m_textures[handle.index];
 
-    if (meta.state == TextureState::Resident) {
+    if (meta.state == TextureState::Resident || meta.state == TextureState::Missing) {
+        return;
+    }
+
+    if (meta.filePath.empty()) {
+        meta.state = TextureState::Missing;
         return;
     }
 
