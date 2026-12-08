@@ -1075,11 +1075,6 @@ bool DDSLoader::LoadVideoTexture(const char* filePath, DDSData& outData) {
         }
     }
 
-    if (!shouldLoop) {
-        theoraSurface->Stop();
-        outData.videoState->externallyControlled = true;
-    }
-
     outData.videoState->needsUpdate = true;
 
     outData.isValid = true;
