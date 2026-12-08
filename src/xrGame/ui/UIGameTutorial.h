@@ -40,6 +40,7 @@ public:
     virtual void OnRender();
     CUIWindow* MainWnd() { return m_UIWindow; }
     bool IsActive() { return !!m_flags.test(etsActive); }
+    bool IsPlayingVideo() const;
     // IInputReceiver
     virtual void IR_OnMousePress(int btn);
     virtual void IR_OnMouseRelease(int btn);
@@ -112,6 +113,7 @@ public:
     virtual void OnControllerPress(int key) = 0;
 
     virtual bool IsPlaying() = 0;
+    virtual bool IsVideo() const { return false; }
 
     bool AllowKey(int dik);
     bool GrabInput() { return !!m_flags.test(etiGrabInput); }
@@ -216,4 +218,5 @@ public:
     void OnControllerPress(int /*key*/) override {}
 
     virtual bool IsPlaying();
+    bool IsVideo() const override { return true; }
 };

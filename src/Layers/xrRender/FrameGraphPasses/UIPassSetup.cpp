@@ -11,11 +11,14 @@
 #include "Layers/xrRender/RenderContext/RenderDevice.h"
 #include "Layers/xrRender/Geometry/MaterialCache.h"
 #include "Layers/xrRender/fgUIRender.h"
+#include "Layers/xrRender/fgFontRender.h"
 #include "Layers/xrRender/r_FrameGraphRenderer.h"
+#include "xrEngine/GameFont.h"
 #include "xrEngine/IGame_Persistent.h"
 #include "xrEngine/IGame_Level.h"
 #include "xrEngine/CustomHUD.h"
 #include "xrUICore/ui_base.h"
+#include "xrUICore/FontManager/FontManager.h"
 #include "Layers/xrRender/Shader.h"
 #include "Layers/xrRender/SH_Atomic.h"
 #include "Layers/xrRender/FrameGraph/ShaderLoader.h"
@@ -96,6 +99,38 @@ static void CommitUIStaticGlobals(
         FGConstantSystem constants(matPSO);
         UploadStaticGlobals(constants, staticGlobalsCB);
         constants.CommitStatic(ctx);
+    }
+}
+
+static void FlushUILayer(
+    FGUIRender* uiRender,
+    render::MaterialCache* uiMatCache,
+    nvrhi::ICommandList* cmdList,
+    nvrhi::IFramebuffer* framebuffer,
+    fg::RenderContext* ctx,
+    u32 width,
+    u32 height)
+{
+    if (!uiRender->GetBatches().empty()) {
+        CommitUIStaticGlobals(uiRender, uiMatCache, framebuffer, ctx);
+        uiRender->Draw(cmdList, framebuffer, width, height);
+        uiRender->Clear();
+    }
+
+    if (GEnv.isDedicatedServer || !GEnv.UI)
+        return;
+    CFontManager* fontMgr = GEnv.UI->m_pFontManager;
+    if (!fontMgr)
+        return;
+
+    for (auto fontPtrPtr : fontMgr->m_all_fonts) {
+        CGameFont* font = *fontPtrPtr;
+        if (!font || !font->pFontRender || font->strings.empty())
+            continue;
+        auto* fr = static_cast<FGFontRender*>(font->pFontRender);
+        fr->OnRender(*font);
+        if (fr->HasWork())
+            fr->Draw(cmdList, framebuffer);
     }
 }
 
@@ -224,16 +259,18 @@ framegraph::VirtualResourceHandle setupUIPass(
             uiRender->Clear();
 
             g_pGamePersistent->OnRenderInGameUI();
+            FlushUILayer(uiRender, uiMatCache, cmdList, framebuffer, ctx, data.width, data.height);
+
             g_pGamePersistent->OnRenderPPUI_main();
+            FlushUILayer(uiRender, uiMatCache, cmdList, framebuffer, ctx, data.width, data.height);
+
             if (g_pGamePersistent->IsLoadingScreenShown()) {
                 g_pGamePersistent->load_draw_internal();
+                FlushUILayer(uiRender, uiMatCache, cmdList, framebuffer, ctx, data.width, data.height);
             }
-            g_pGamePersistent->OnRenderSequencers();
 
-            if (!uiRender->GetBatches().empty()) {
-                CommitUIStaticGlobals(uiRender, uiMatCache, framebuffer, ctx);
-                uiRender->Draw(cmdList, framebuffer, data.width, data.height);
-            }
+            g_pGamePersistent->OnRenderSequencers();
+            FlushUILayer(uiRender, uiMatCache, cmdList, framebuffer, ctx, data.width, data.height);
         }
     );
 
@@ -299,10 +336,7 @@ framegraph::VirtualResourceHandle setupCursorPass(
 
             GEnv.UIRender = oldRenderer;
 
-            if (!uiRender->GetBatches().empty()) {
-                CommitUIStaticGlobals(uiRender, uiMatCache, framebuffer, ctx);
-                uiRender->Draw(cmdList, framebuffer, data.width, data.height);
-            }
+            FlushUILayer(uiRender, uiMatCache, cmdList, framebuffer, ctx, data.width, data.height);
         }
     );
 

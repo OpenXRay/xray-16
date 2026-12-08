@@ -813,7 +813,10 @@ void CGamePersistent::OnRenderPPUI_PP() { MainMenu()->OnRenderPPUI_PP(); }
 
 void CGamePersistent::OnRenderInGameUI()
 {
-    if (MainMenu()->IsActive() || IsLoadingScreenShown())
+    extern CUISequencer* g_tutorial;
+    if (MainMenu()->IsActive() || IsLoadingScreenShown()
+        || (m_intro && m_intro->IsActive())
+        || (g_tutorial && g_tutorial->IsActive() && g_tutorial->IsPlayingVideo()))
         return;
 
     if (g_pGameLevel && g_pGameLevel->pHUD)

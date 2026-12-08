@@ -352,6 +352,11 @@ void CUISequencer::Next()
     }
 }
 
+bool CUISequencer::IsPlayingVideo() const
+{
+    return !m_sequencer_items.empty() && m_sequencer_items.front()->IsVideo();
+}
+
 bool CUISequencer::GrabInput()
 {
     if (m_sequencer_items.size())
