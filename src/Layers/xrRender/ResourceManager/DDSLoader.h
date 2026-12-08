@@ -24,6 +24,9 @@ namespace xray::render::resources {
 #define DDPF_RGB          0x00000040
 #define DDPF_YUV          0x00000200
 #define DDPF_LUMINANCE    0x00020000
+#define DDPF_BUMPDUDV     0x00080000
+
+#define D3D10_RESOURCE_MISC_TEXTURECUBE 0x00000004
 
 #define DDSCAPS_COMPLEX   0x00000008
 #define DDSCAPS_TEXTURE   0x00001000
@@ -83,7 +86,28 @@ struct DDS_HEADER {
 
 enum DDSDxgiFormat : u32 {
     DDSDxgiFormat_UNKNOWN = 0,
+    DDSDxgiFormat_R32G32B32A32_FLOAT = 2,
+    DDSDxgiFormat_R16G16B16A16_FLOAT = 10,
+    DDSDxgiFormat_R16G16B16A16_UNORM = 11,
+    DDSDxgiFormat_R16G16B16A16_SNORM = 13,
+    DDSDxgiFormat_R32G32_FLOAT = 16,
+    DDSDxgiFormat_R10G10B10A2_UNORM = 24,
+    DDSDxgiFormat_R11G11B10_FLOAT = 26,
+    DDSDxgiFormat_R8G8B8A8_UNORM = 28,
+    DDSDxgiFormat_R8G8B8A8_UNORM_SRGB = 29,
+    DDSDxgiFormat_R8G8B8A8_SNORM = 31,
+    DDSDxgiFormat_R16G16_FLOAT = 34,
+    DDSDxgiFormat_R16G16_UNORM = 35,
+    DDSDxgiFormat_R16G16_SNORM = 37,
     DDSDxgiFormat_R32_FLOAT = 41,
+    DDSDxgiFormat_R8G8_UNORM = 49,
+    DDSDxgiFormat_R8G8_SNORM = 51,
+    DDSDxgiFormat_R16_FLOAT = 54,
+    DDSDxgiFormat_R16_UNORM = 56,
+    DDSDxgiFormat_R16_SNORM = 58,
+    DDSDxgiFormat_R8_UNORM = 61,
+    DDSDxgiFormat_R8_SNORM = 63,
+    DDSDxgiFormat_A8_UNORM = 65,
     DDSDxgiFormat_BC1_UNORM = 71,
     DDSDxgiFormat_BC1_UNORM_SRGB = 72,
     DDSDxgiFormat_BC2_UNORM = 74,
@@ -94,6 +118,10 @@ enum DDSDxgiFormat : u32 {
     DDSDxgiFormat_BC4_SNORM = 81,
     DDSDxgiFormat_BC5_UNORM = 83,
     DDSDxgiFormat_BC5_SNORM = 84,
+    DDSDxgiFormat_B8G8R8A8_UNORM = 87,
+    DDSDxgiFormat_B8G8R8X8_UNORM = 88,
+    DDSDxgiFormat_B8G8R8A8_UNORM_SRGB = 91,
+    DDSDxgiFormat_B8G8R8X8_UNORM_SRGB = 93,
     DDSDxgiFormat_BC6H_UF16 = 95,
     DDSDxgiFormat_BC6H_SF16 = 96,
     DDSDxgiFormat_BC7_UNORM = 98,

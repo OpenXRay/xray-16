@@ -3,9 +3,123 @@
 #include "xrCore/FS.h"
 #include "xrEngine/xrTheora_Surface.h"
 
-#include <directx/dxgiformat.h>
-
 namespace xray::render::resources {
+
+namespace {
+
+struct LegacyPixelConversion {
+    bool needed = false;
+    bool forceOpaqueAlpha = false;
+    u32 srcBytesPerPixel = 0;
+};
+
+u8 ExtractMaskedChannel(u32 pixel, u32 mask)
+{
+    if (mask == 0)
+        return 0;
+    u32 shift = 0;
+    while (((mask >> shift) & 1u) == 0u && shift < 32u)
+        ++shift;
+    const u32 maxVal = mask >> shift;
+    if (maxVal == 0)
+        return 0;
+    const u64 val = (pixel & mask) >> shift;
+    return static_cast<u8>((val * 255ull + maxVal / 2ull) / maxVal);
+}
+
+bool ExpandUncompressedMipsToRGBA8(
+    const u8* srcData,
+    size_t srcDataSize,
+    const TextureDesc& desc,
+    const DDS_PIXELFORMAT& pf,
+    u32 srcBytesPerPixel,
+    xr_vector<u8>& outRGBA)
+{
+    u64 totalPixels = 0;
+    for (u32 arraySlice = 0; arraySlice < desc.arraySize; ++arraySlice) {
+        for (u32 mipLevel = 0; mipLevel < desc.mipLevels; ++mipLevel) {
+            u32 w, h, d;
+            DDSLoader::CalculateMipDimensions(desc.width, desc.height, desc.depth, mipLevel, w, h, d);
+            totalPixels += u64(w) * u64(h) * u64(d);
+        }
+    }
+
+    const u64 expectedSrcBytes = totalPixels * srcBytesPerPixel;
+    if (srcDataSize < expectedSrcBytes)
+        return false;
+
+    outRGBA.resize(static_cast<size_t>(totalPixels * 4ull));
+    const u8* src = srcData;
+    u8* dst = outRGBA.data();
+
+    const bool isLuminance = (pf.dwFlags & DDPF_LUMINANCE) != 0;
+    const bool hasAlpha = (pf.dwFlags & DDPF_ALPHAPIXELS) != 0 && pf.dwABitMask != 0;
+    const u32 lumMask = pf.dwRBitMask ? pf.dwRBitMask : (srcBytesPerPixel == 1 ? 0xFFu : 0xFFFFu);
+
+    for (u64 i = 0; i < totalPixels; ++i) {
+        u32 pixel = 0;
+        for (u32 b = 0; b < srcBytesPerPixel; ++b)
+            pixel |= u32(src[b]) << (b * 8u);
+        src += srcBytesPerPixel;
+
+        if (isLuminance) {
+            const u8 l = ExtractMaskedChannel(pixel, lumMask);
+            dst[0] = l;
+            dst[1] = l;
+            dst[2] = l;
+            dst[3] = hasAlpha ? ExtractMaskedChannel(pixel, pf.dwABitMask) : 255;
+        } else {
+            dst[0] = ExtractMaskedChannel(pixel, pf.dwRBitMask);
+            dst[1] = ExtractMaskedChannel(pixel, pf.dwGBitMask);
+            dst[2] = ExtractMaskedChannel(pixel, pf.dwBBitMask);
+            dst[3] = hasAlpha ? ExtractMaskedChannel(pixel, pf.dwABitMask) : 255;
+        }
+        dst += 4;
+    }
+
+    return true;
+}
+
+void ApplyHeaderLayout(const DDS_HEADER& header, const DDS_HEADER_DX10* headerDX10, TextureDesc& desc)
+{
+    desc.width = header.dwWidth;
+    desc.height = header.dwHeight;
+    desc.mipLevels = (header.dwFlags & DDSD_MIPMAPCOUNT) && header.dwMipMapCount > 0 ? header.dwMipMapCount : 1;
+
+    if (headerDX10) {
+        if (headerDX10->resourceDimension == D3D10_RESOURCE_DIMENSION_TEXTURE3D) {
+            desc.type = TextureDesc::Texture3D;
+            desc.arraySize = 1;
+            desc.depth = header.dwDepth > 0 ? header.dwDepth : 1;
+        } else if ((headerDX10->miscFlag & D3D10_RESOURCE_MISC_TEXTURECUBE) != 0) {
+            desc.type = TextureDesc::TextureCube;
+            desc.arraySize = std::max(1u, headerDX10->arraySize) * 6u;
+            desc.depth = 1;
+        } else if (headerDX10->resourceDimension == D3D10_RESOURCE_DIMENSION_TEXTURE1D) {
+            desc.type = TextureDesc::Texture1D;
+            desc.arraySize = std::max(1u, headerDX10->arraySize);
+            desc.depth = 1;
+        } else {
+            desc.arraySize = std::max(1u, headerDX10->arraySize);
+            desc.type = desc.arraySize > 1 ? TextureDesc::Texture2DArray : TextureDesc::Texture2D;
+            desc.depth = 1;
+        }
+    } else if (header.dwCaps2 & DDSCAPS2_CUBEMAP) {
+        desc.type = TextureDesc::TextureCube;
+        desc.arraySize = 6;
+        desc.depth = 1;
+    } else if (header.dwCaps2 & DDSCAPS2_VOLUME) {
+        desc.type = TextureDesc::Texture3D;
+        desc.arraySize = 1;
+        desc.depth = header.dwDepth > 0 ? header.dwDepth : 1;
+    } else {
+        desc.type = TextureDesc::Texture2D;
+        desc.arraySize = 1;
+        desc.depth = 1;
+    }
+}
+
+} // namespace
 
 DDSData::~DDSData() {
     if (videoState) {
@@ -189,38 +303,39 @@ bool DDSLoader::LoadFromMemory(
 
     TextureDesc& desc = outData.desc;
 
-    if (header.dwCaps2 & DDSCAPS2_CUBEMAP) {
-        desc.type = TextureDesc::TextureCube;
-        desc.arraySize = 6;
-    } else if (header.dwCaps2 & DDSCAPS2_VOLUME) {
-        desc.type = TextureDesc::Texture3D;
-        desc.depth = header.dwDepth > 0 ? header.dwDepth : 1;
-    } else {
-        desc.type = TextureDesc::Texture2D;
-        desc.depth = 1;
-    }
+    const bool hasDX10 = (header.ddspf.dwFlags & DDPF_FOURCC) && header.ddspf.dwFourCC == FOURCC_DX10;
+    ApplyHeaderLayout(header, hasDX10 ? &headerDX10 : nullptr, desc);
 
-    desc.width = header.dwWidth;
-    desc.height = header.dwHeight;
-
-    if (header.dwFlags & DDSD_MIPMAPCOUNT) {
-        desc.mipLevels = header.dwMipMapCount > 0 ? header.dwMipMapCount : 1;
-    } else {
-        desc.mipLevels = 1;
-    }
-
+    LegacyPixelConversion conversion;
     if (header.ddspf.dwFlags & DDPF_FOURCC) {
-        if (header.ddspf.dwFourCC == FOURCC_DX10) {
+        if (hasDX10) {
             desc.format = GetFormatFromDXGI(headerDX10.dxgiFormat);
+            if (headerDX10.dxgiFormat == DDSDxgiFormat_B8G8R8X8_UNORM ||
+                headerDX10.dxgiFormat == DDSDxgiFormat_B8G8R8X8_UNORM_SRGB) {
+                conversion.forceOpaqueAlpha = true;
+            }
         } else {
             desc.format = GetFormatFromFourCC(header.ddspf.dwFourCC);
         }
     } else {
-        u32 bpp = header.ddspf.dwRGBBitCount;
-        u32 flags = header.ddspf.dwFlags;
+        const u32 bpp = header.ddspf.dwRGBBitCount;
+        const u32 flags = header.ddspf.dwFlags;
 
-        if (flags & DDPF_ALPHA) {
+        if (flags & DDPF_BUMPDUDV) {
+            if (bpp == 16 && header.ddspf.dwRBitMask == 0x00ff && header.ddspf.dwGBitMask == 0xff00) {
+                desc.format = nvrhi::Format::RG8_SNORM;
+            } else if (bpp == 32 && header.ddspf.dwRBitMask == 0x000000ff && header.ddspf.dwGBitMask == 0x0000ff00 &&
+                       header.ddspf.dwBBitMask == 0x00ff0000 && header.ddspf.dwABitMask == 0xff000000) {
+                desc.format = nvrhi::Format::RGBA8_SNORM;
+            } else if (bpp == 32 && header.ddspf.dwRBitMask == 0x0000ffff && header.ddspf.dwGBitMask == 0xffff0000) {
+                desc.format = nvrhi::Format::RG16_SNORM;
+            } else {
+                Msg("! [DDSLoader] Unsupported bump DuDv format: %u bpp", bpp);
+                desc.format = nvrhi::Format::UNKNOWN;
+            }
+        } else if (flags & DDPF_ALPHA) {
             if (bpp == 8) {
+                // Keep 8-bit alpha textures (e.g. font atlases) as R8_UNORM so font_basic.ps can sample .r.
                 desc.format = nvrhi::Format::R8_UNORM;
             } else {
                 Msg("! [DDSLoader] Unsupported alpha format: %u bpp", bpp);
@@ -228,36 +343,38 @@ bool DDSLoader::LoadFromMemory(
             }
         } else if (flags & DDPF_LUMINANCE) {
             if (bpp == 8) {
-                desc.format = nvrhi::Format::R8_UNORM;
+                desc.format = nvrhi::Format::RGBA8_UNORM;
+                conversion.needed = true;
+                conversion.srcBytesPerPixel = 1;
             } else if (bpp == 16 && (flags & DDPF_ALPHAPIXELS)) {
-                desc.format = nvrhi::Format::RG8_UNORM;
+                desc.format = nvrhi::Format::RGBA8_UNORM;
+                conversion.needed = true;
+                conversion.srcBytesPerPixel = 2;
+            } else if (bpp == 16) {
+                desc.format = nvrhi::Format::R16_UNORM;
             } else {
                 Msg("! [DDSLoader] Unsupported luminance format: %u bpp, flags=0x%X", bpp, flags);
                 desc.format = nvrhi::Format::UNKNOWN;
             }
         } else if (flags & DDPF_RGB) {
-            if (bpp == 8) {
+            if (bpp == 32 &&
+                header.ddspf.dwRBitMask == 0x000000ff &&
+                header.ddspf.dwGBitMask == 0x0000ff00 &&
+                header.ddspf.dwBBitMask == 0x00ff0000 &&
+                header.ddspf.dwABitMask == 0xff000000) {
+                desc.format = nvrhi::Format::RGBA8_UNORM;
+            } else if (bpp == 32 &&
+                       header.ddspf.dwRBitMask == 0x00ff0000 &&
+                       header.ddspf.dwGBitMask == 0x0000ff00 &&
+                       header.ddspf.dwBBitMask == 0x000000ff &&
+                       header.ddspf.dwABitMask == 0xff000000) {
+                desc.format = nvrhi::Format::BGRA8_UNORM;
+            } else if (bpp == 16 || bpp == 24 || bpp == 32) {
+                desc.format = nvrhi::Format::RGBA8_UNORM;
+                conversion.needed = true;
+                conversion.srcBytesPerPixel = bpp / 8;
+            } else if (bpp == 8) {
                 desc.format = nvrhi::Format::R8_UNORM;
-            } else if (bpp == 16) {
-                if (flags & DDPF_ALPHAPIXELS) {
-                    desc.format = nvrhi::Format::RG8_UNORM;
-                } else {
-                    desc.format = nvrhi::Format::R16_UNORM;
-                }
-            } else if (bpp == 32) {
-                if (header.ddspf.dwRBitMask == 0x000000ff &&
-                    header.ddspf.dwGBitMask == 0x0000ff00 &&
-                    header.ddspf.dwBBitMask == 0x00ff0000 &&
-                    header.ddspf.dwABitMask == 0xff000000) {
-                    desc.format = nvrhi::Format::RGBA8_UNORM;
-                } else if (header.ddspf.dwRBitMask == 0x00ff0000 &&
-                           header.ddspf.dwGBitMask == 0x0000ff00 &&
-                           header.ddspf.dwBBitMask == 0x000000ff &&
-                           header.ddspf.dwABitMask == 0xff000000) {
-                    desc.format = nvrhi::Format::BGRA8_UNORM;
-                } else {
-                    desc.format = nvrhi::Format::RGBA8_UNORM;
-                }
             } else {
                 Msg("! [DDSLoader] Unsupported RGB format: %u bpp", bpp);
                 desc.format = nvrhi::Format::UNKNOWN;
@@ -268,8 +385,36 @@ bool DDSLoader::LoadFromMemory(
         }
     }
 
+    if (desc.format == nvrhi::Format::UNKNOWN) {
+        Msg("! [DDSLoader] Unsupported texture format: %s", debugName ? debugName : "unknown");
+        outData.isValid = false;
+        outData.errorMessage = "Unsupported texture format";
+        return false;
+    }
+
     if (debugName) {
         desc.debugName = debugName;
+    }
+
+    if (conversion.needed) {
+        xr_vector<u8> expanded;
+        if (!ExpandUncompressedMipsToRGBA8(textureData, textureDataSize, desc, header.ddspf, conversion.srcBytesPerPixel, expanded)) {
+            Msg("! [DDSLoader] Failed to expand legacy uncompressed format (%u bpp): %s",
+                conversion.srcBytesPerPixel * 8, debugName ? debugName : "unknown");
+            outData.isValid = false;
+            outData.errorMessage = "Legacy format expansion failed";
+            return false;
+        }
+        outData.fileDataCopy = std::move(expanded);
+        textureData = outData.fileDataCopy.data();
+        textureDataSize = outData.fileDataCopy.size();
+    } else if (conversion.forceOpaqueAlpha) {
+        xr_vector<u8> patched(textureData, textureData + textureDataSize);
+        for (size_t i = 3; i < patched.size(); i += 4)
+            patched[i] = 0xFF;
+        outData.fileDataCopy = std::move(patched);
+        textureData = outData.fileDataCopy.data();
+        textureDataSize = outData.fileDataCopy.size();
     }
 
     if (!ParseMipLevels(textureData, textureDataSize, desc, outData.mipLevels)) {
@@ -295,9 +440,11 @@ nvrhi::Format DDSLoader::GetFormatFromFourCC(u32 fourCC) {
         case FOURCC_DXT1:
             return nvrhi::Format::BC1_UNORM;
 
+        case FOURCC_DXT2:
         case FOURCC_DXT3:
             return nvrhi::Format::BC2_UNORM;
 
+        case FOURCC_DXT4:
         case FOURCC_DXT5:
             return nvrhi::Format::BC3_UNORM;
 
@@ -315,6 +462,30 @@ nvrhi::Format DDSLoader::GetFormatFromFourCC(u32 fourCC) {
         case FOURCC_BC5S:
             return nvrhi::Format::BC5_SNORM;
 
+        case 36:  // D3DFMT_A16B16G16R16
+            return nvrhi::Format::RGBA16_UNORM;
+
+        case 110: // D3DFMT_Q16W16V16U16
+            return nvrhi::Format::RGBA16_SNORM;
+
+        case 111: // D3DFMT_R16F
+            return nvrhi::Format::R16_FLOAT;
+
+        case 112: // D3DFMT_G16R16F
+            return nvrhi::Format::RG16_FLOAT;
+
+        case 113: // D3DFMT_A16B16G16R16F
+            return nvrhi::Format::RGBA16_FLOAT;
+
+        case 114: // D3DFMT_R32F
+            return nvrhi::Format::R32_FLOAT;
+
+        case 115: // D3DFMT_G32R32F
+            return nvrhi::Format::RG32_FLOAT;
+
+        case 116: // D3DFMT_A32B32G32R32F
+            return nvrhi::Format::RGBA32_FLOAT;
+
         default:
             Msg("! [DDSLoader] Unknown FourCC: 0x%08X (%.4s)", fourCC, (const char*)&fourCC);
             return nvrhi::Format::UNKNOWN;
@@ -323,50 +494,119 @@ nvrhi::Format DDSLoader::GetFormatFromFourCC(u32 fourCC) {
 
 nvrhi::Format DDSLoader::GetFormatFromDXGI(DDSDxgiFormat dxgiFormat) {
     switch (dxgiFormat) {
-        case DXGI_FORMAT_BC1_UNORM:
+        case DDSDxgiFormat_R32G32B32A32_FLOAT:
+            return nvrhi::Format::RGBA32_FLOAT;
+
+        case DDSDxgiFormat_R16G16B16A16_FLOAT:
+            return nvrhi::Format::RGBA16_FLOAT;
+
+        case DDSDxgiFormat_R16G16B16A16_UNORM:
+            return nvrhi::Format::RGBA16_UNORM;
+
+        case DDSDxgiFormat_R16G16B16A16_SNORM:
+            return nvrhi::Format::RGBA16_SNORM;
+
+        case DDSDxgiFormat_R32G32_FLOAT:
+            return nvrhi::Format::RG32_FLOAT;
+
+        case DDSDxgiFormat_R10G10B10A2_UNORM:
+            return nvrhi::Format::R10G10B10A2_UNORM;
+
+        case DDSDxgiFormat_R11G11B10_FLOAT:
+            return nvrhi::Format::R11G11B10_FLOAT;
+
+        case DDSDxgiFormat_R8G8B8A8_UNORM:
+            return nvrhi::Format::RGBA8_UNORM;
+
+        case DDSDxgiFormat_R8G8B8A8_UNORM_SRGB:
+            return nvrhi::Format::SRGBA8_UNORM;
+
+        case DDSDxgiFormat_R8G8B8A8_SNORM:
+            return nvrhi::Format::RGBA8_SNORM;
+
+        case DDSDxgiFormat_R16G16_FLOAT:
+            return nvrhi::Format::RG16_FLOAT;
+
+        case DDSDxgiFormat_R16G16_UNORM:
+            return nvrhi::Format::RG16_UNORM;
+
+        case DDSDxgiFormat_R16G16_SNORM:
+            return nvrhi::Format::RG16_SNORM;
+
+        case DDSDxgiFormat_R32_FLOAT:
+            return nvrhi::Format::R32_FLOAT;
+
+        case DDSDxgiFormat_R8G8_UNORM:
+            return nvrhi::Format::RG8_UNORM;
+
+        case DDSDxgiFormat_R8G8_SNORM:
+            return nvrhi::Format::RG8_SNORM;
+
+        case DDSDxgiFormat_R16_FLOAT:
+            return nvrhi::Format::R16_FLOAT;
+
+        case DDSDxgiFormat_R16_UNORM:
+            return nvrhi::Format::R16_UNORM;
+
+        case DDSDxgiFormat_R16_SNORM:
+            return nvrhi::Format::R16_SNORM;
+
+        case DDSDxgiFormat_R8_UNORM:
+        case DDSDxgiFormat_A8_UNORM:
+            return nvrhi::Format::R8_UNORM;
+
+        case DDSDxgiFormat_R8_SNORM:
+            return nvrhi::Format::R8_SNORM;
+
+        case DDSDxgiFormat_BC1_UNORM:
             return nvrhi::Format::BC1_UNORM;
 
-        case DXGI_FORMAT_BC1_UNORM_SRGB:
+        case DDSDxgiFormat_BC1_UNORM_SRGB:
             return nvrhi::Format::BC1_UNORM_SRGB;
 
-        case DXGI_FORMAT_BC2_UNORM:
+        case DDSDxgiFormat_BC2_UNORM:
             return nvrhi::Format::BC2_UNORM;
 
-        case DXGI_FORMAT_BC2_UNORM_SRGB:
+        case DDSDxgiFormat_BC2_UNORM_SRGB:
             return nvrhi::Format::BC2_UNORM_SRGB;
 
-        case DXGI_FORMAT_BC3_UNORM:
+        case DDSDxgiFormat_BC3_UNORM:
             return nvrhi::Format::BC3_UNORM;
 
-        case DXGI_FORMAT_BC3_UNORM_SRGB:
+        case DDSDxgiFormat_BC3_UNORM_SRGB:
             return nvrhi::Format::BC3_UNORM_SRGB;
 
-        case DXGI_FORMAT_BC4_UNORM:
+        case DDSDxgiFormat_BC4_UNORM:
             return nvrhi::Format::BC4_UNORM;
 
-        case DXGI_FORMAT_BC4_SNORM:
+        case DDSDxgiFormat_BC4_SNORM:
             return nvrhi::Format::BC4_SNORM;
 
-        case DXGI_FORMAT_BC5_UNORM:
+        case DDSDxgiFormat_BC5_UNORM:
             return nvrhi::Format::BC5_UNORM;
 
-        case DXGI_FORMAT_BC5_SNORM:
+        case DDSDxgiFormat_BC5_SNORM:
             return nvrhi::Format::BC5_SNORM;
 
-        case DXGI_FORMAT_BC6H_UF16:
+        case DDSDxgiFormat_B8G8R8A8_UNORM:
+        case DDSDxgiFormat_B8G8R8X8_UNORM:
+            return nvrhi::Format::BGRA8_UNORM;
+
+        case DDSDxgiFormat_B8G8R8A8_UNORM_SRGB:
+        case DDSDxgiFormat_B8G8R8X8_UNORM_SRGB:
+            return nvrhi::Format::SBGRA8_UNORM;
+
+        case DDSDxgiFormat_BC6H_UF16:
             return nvrhi::Format::BC6H_UFLOAT;
 
-        case DXGI_FORMAT_BC6H_SF16:
+        case DDSDxgiFormat_BC6H_SF16:
             return nvrhi::Format::BC6H_SFLOAT;
 
-        case DXGI_FORMAT_BC7_UNORM:
+        case DDSDxgiFormat_BC7_UNORM:
             return nvrhi::Format::BC7_UNORM;
 
-        case DXGI_FORMAT_BC7_UNORM_SRGB:
+        case DDSDxgiFormat_BC7_UNORM_SRGB:
             return nvrhi::Format::BC7_UNORM_SRGB;
-
-        case DXGI_FORMAT_R32_FLOAT:
-            return nvrhi::Format::R32_FLOAT;
 
         default:
             Msg("! [DDSLoader] Unknown DXGI format: %u", (u32)dxgiFormat);
@@ -407,6 +647,11 @@ u32 DDSLoader::CalculateMipSize(u32 width, u32 height, u32 depth, nvrhi::Format 
         case nvrhi::Format::SRGBA8_UNORM:
         case nvrhi::Format::BGRA8_UNORM:
         case nvrhi::Format::SBGRA8_UNORM:
+        case nvrhi::Format::R10G10B10A2_UNORM:
+        case nvrhi::Format::R11G11B10_FLOAT:
+        case nvrhi::Format::RG16_FLOAT:
+        case nvrhi::Format::RG16_UNORM:
+        case nvrhi::Format::RG16_SNORM:
         case nvrhi::Format::R32_FLOAT:
             mipSize = w * h * 4;
             break;
@@ -414,6 +659,7 @@ u32 DDSLoader::CalculateMipSize(u32 width, u32 height, u32 depth, nvrhi::Format 
         case nvrhi::Format::RGBA16_FLOAT:
         case nvrhi::Format::RGBA16_UNORM:
         case nvrhi::Format::RGBA16_SNORM:
+        case nvrhi::Format::RG32_FLOAT:
             mipSize = w * h * 8;
             break;
 
@@ -422,10 +668,12 @@ u32 DDSLoader::CalculateMipSize(u32 width, u32 height, u32 depth, nvrhi::Format 
             break;
 
         case nvrhi::Format::R8_UNORM:
+        case nvrhi::Format::R8_SNORM:
             mipSize = w * h;
             break;
 
         case nvrhi::Format::RG8_UNORM:
+        case nvrhi::Format::RG8_SNORM:
             mipSize = w * h * 2;
             break;
 
@@ -634,32 +882,41 @@ bool DDSLoader::LoadMipRange(
         return false;
     }
 
-    TextureDesc& desc = outData.desc;
-    desc.width = header.dwWidth;
-    desc.height = header.dwHeight;
-    desc.mipLevels = (header.dwFlags & DDSD_MIPMAPCOUNT) ? header.dwMipMapCount : 1;
-
-    if (header.dwCaps2 & DDSCAPS2_CUBEMAP) {
-        desc.type = TextureDesc::TextureCube;
-        desc.arraySize = 6;
-        desc.depth = 1;
-    } else if (header.dwCaps2 & DDSCAPS2_VOLUME) {
-        desc.type = TextureDesc::Texture3D;
-        desc.arraySize = 1;
-        desc.depth = header.dwDepth > 0 ? header.dwDepth : 1;
-    } else {
-        desc.type = TextureDesc::Texture2D;
-        desc.arraySize = 1;
-        desc.depth = 1;
+    DDS_HEADER_DX10 headerDX10{};
+    const bool hasDX10 = (header.ddspf.dwFlags & DDPF_FOURCC) && header.ddspf.dwFourCC == FOURCC_DX10;
+    u64 fileOffset = sizeof(u32) + sizeof(DDS_HEADER);
+    if (hasDX10) {
+        if (fileSize < fileOffset + sizeof(DDS_HEADER_DX10)) {
+            FS.r_close(reader);
+            outData.isValid = false;
+            return false;
+        }
+        reader->r(&headerDX10, sizeof(DDS_HEADER_DX10));
+        fileOffset += sizeof(DDS_HEADER_DX10);
     }
 
+    TextureDesc& desc = outData.desc;
+    ApplyHeaderLayout(header, hasDX10 ? &headerDX10 : nullptr, desc);
+
     if (header.ddspf.dwFlags & DDPF_FOURCC) {
-        desc.format = GetFormatFromFourCC(header.ddspf.dwFourCC);
+        desc.format = hasDX10
+            ? GetFormatFromDXGI(headerDX10.dxgiFormat)
+            : GetFormatFromFourCC(header.ddspf.dwFourCC);
+    } else if (header.ddspf.dwRGBBitCount == 32 &&
+               header.ddspf.dwRBitMask == 0x00ff0000 &&
+               header.ddspf.dwGBitMask == 0x0000ff00 &&
+               header.ddspf.dwBBitMask == 0x000000ff &&
+               header.ddspf.dwABitMask == 0xff000000) {
+        desc.format = nvrhi::Format::BGRA8_UNORM;
     } else {
         desc.format = nvrhi::Format::RGBA8_UNORM;
     }
 
-    u64 fileOffset = sizeof(u32) + sizeof(DDS_HEADER);
+    if (desc.format == nvrhi::Format::UNKNOWN) {
+        FS.r_close(reader);
+        outData.isValid = false;
+        return false;
+    }
     u32 width = desc.width;
     u32 height = desc.height;
     u32 depth = desc.depth;
