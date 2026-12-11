@@ -27,6 +27,7 @@
 #include "xrPhysics/IPHWorld.h"
 #include "autosave_manager.h"
 #include "ai_space.h"
+#include "xrAICore/Navigation/ai_object_location.h"
 #include "ai/monsters/basemonster/base_monster.h"
 #include "date_time.h"
 #include "mt_config.h"
@@ -525,7 +526,15 @@ public:
 
     void Execute(pcstr args) override
     {
-        if (!g_pGameLevel)
+#ifdef MASTER_GOLD
+        extern int g_debug_utils;
+        if (!g_debug_utils)
+        {
+            Log("Spawn command requires g_debug_utils 1.");
+            return;
+        }
+#endif
+        if (!g_pGameLevel || !Actor())
             return;
 
         if (!IsGameTypeSingle())
@@ -534,9 +543,9 @@ public:
             return;
         }
 
-        if (!pSettings->section_exist(args))
+        if (!pSettings->section_exist(args) || !pSettings->line_exist(args, "class"))
         {
-            Msg("! Section [%s] doesn't exist...", args);
+            Msg("! Section [%s] doesn't exist or cannot be spawned...", args);
             return;
         }
 
@@ -557,7 +566,15 @@ public:
 
     void Execute(pcstr args) override
     {
-        if (!g_pGameLevel)
+#ifdef MASTER_GOLD
+        extern int g_debug_utils;
+        if (!g_debug_utils)
+        {
+            Log("Spawn command requires g_debug_utils 1.");
+            return;
+        }
+#endif
+        if (!g_pGameLevel || !Actor())
             return;
 
         if (!IsGameTypeSingle())
@@ -566,13 +583,13 @@ public:
             return;
         }
 
-        if (!pSettings->section_exist(args))
+        if (!pSettings->section_exist(args) || !pSettings->line_exist(args, "class"))
         {
-            Msg("! Section [%s] doesn't exist...", args);
+            Msg("! Section [%s] doesn't exist or cannot be spawned...", args);
             return;
         }
 
-        Level().spawn_item(args, Actor()->Position(), false, Actor()->ID());
+        Level().spawn_item(args, Actor()->Position(), Actor()->ai_location().level_vertex_id(), Actor()->ID());
     }
 
     void Info(TInfo& I) override
@@ -2354,12 +2371,13 @@ void CCC_RegisterCommands()
     CMD3(CCC_Mask, "g_god", &psActorFlags, AF_GODMODE);
     CMD1(CCC_ToggleNoClip, "g_no_clip");
     CMD3(CCC_Mask, "g_unlimitedammo", &psActorFlags, AF_UNLIMITEDAMMO);
-    CMD1(CCC_Spawn, "g_spawn");
-    CMD1(CCC_SpawnToInventory, "g_spawn_to_inventory");
     CMD1(CCC_Script, "run_script");
     CMD1(CCC_ScriptCommand, "run_string");
     CMD1(CCC_TimeFactor, "time_factor");
 #endif // MASTER_GOLD
+
+    CMD1(CCC_Spawn, "g_spawn");
+    CMD1(CCC_SpawnToInventory, "g_spawn_to_inventory");
 
     CMD3(CCC_Mask, "g_autopickup", &psActorFlags, AF_AUTOPICKUP);
     CMD3(CCC_Mask, "g_dynamic_music", &psActorFlags, AF_DYNAMIC_MUSIC);

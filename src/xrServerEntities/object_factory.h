@@ -13,10 +13,7 @@
 #include "object_item_abstract.h"
 #include "object_factory_spawner.h"
 
-class CObjectFactory
-#ifndef MASTER_GOLD
-    : public xray::editor::ide_tool
-#endif
+class CObjectFactory : public xray::editor::ide_tool
 {
 public:
     using ClientObjectBaseClass = ObjectFactory::ClientObjectBaseClass;
@@ -84,18 +81,25 @@ public:
     void register_script_class(LPCSTR unknown_class, LPCSTR clsid, LPCSTR script_clsid);
     void register_script_classes();
 
-#ifndef MASTER_GOLD
 public:
     void on_tool_frame() override;
     void init_spawn_data();
 
 private:
     pcstr tool_name() const override { return "Spawner"; }
+    void resolve_spawn_display_names();
 
     static constexpr auto CATEGORIES_COUNT = static_cast<size_t>(xray::SpawnCategory::CategoriesCount);
 
-    std::array<CInifile::Root, CATEGORIES_COUNT> m_spawner_sections;
-#endif
+    struct SpawnEntry
+    {
+        const CInifile::Sect* section = nullptr;
+        xr_string display_name;
+        xr_string search_key;
+    };
+
+    std::array<xr_vector<SpawnEntry>, CATEGORIES_COUNT> m_spawner_sections;
+    bool m_spawner_names_resolved = false;
 
 private:
     DECLARE_SCRIPT_REGISTER_FUNCTION();

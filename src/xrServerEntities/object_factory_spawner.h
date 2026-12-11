@@ -1,6 +1,5 @@
 #pragma once
 
-#ifndef MASTER_GOLD
 #include "clsid_game.h"
 
 namespace xray
@@ -256,6 +255,7 @@ constexpr SpawnCategory clsid_to_spawn_category(CLASS_ID clsid)
     case CLSID_OBJECT_W_USP45:
     case make_clsid("WP_HPSA "):
     case make_clsid("WP_PM   "):
+    case make_clsid("WP_FORT "):
     case make_clsid("WP_USP45"):
     case make_clsid("WP_WALTH"):
         return SpawnCategory::WeaponsPistols;
@@ -268,6 +268,7 @@ constexpr SpawnCategory clsid_to_spawn_category(CLASS_ID clsid)
     case make_clsid("WP_BM16 "):
         return SpawnCategory::WeaponsShotguns;
 
+    case CLSID_OBJECT_W_M134:
     case CLSID_OBJECT_W_FN2000:
     case CLSID_OBJECT_W_AK74:
     case CLSID_OBJECT_W_LR300:
@@ -280,6 +281,7 @@ constexpr SpawnCategory clsid_to_spawn_category(CLASS_ID clsid)
     case make_clsid("WP_AK74 "):
     case make_clsid("WP_LR300"):
     case make_clsid("WP_MAGAZ"):
+    case make_clsid("WP_MAGGL"):
     case make_clsid("WP_VAL  "):
     case make_clsid("WP_VINT "):
         return SpawnCategory::WeaponsRifles;
@@ -443,4 +445,3 @@ constexpr SpawnCategory try_detect_spawn_category(pcstr kind, pcstr wpclass, CLA
     return category;
 }
 } // namespace xray
-#endif // MASTER_GOLD
