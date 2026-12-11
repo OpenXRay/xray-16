@@ -2,6 +2,8 @@
 
 #include "_vector2.h"
 
+#include <cstring>
+
 struct Fbox2
 {
     union
@@ -266,7 +268,12 @@ struct Fbox2
         return false;
     }
 
-    u32& IR(float& x) { return (u32&)x; }
+    static u32 IR(const float& x)
+    {
+        u32 bits;
+        std::memcpy(&bits, &x, sizeof(bits));
+        return bits;
+    }
 
     BOOL Pick2(const Fvector2& origin, const Fvector2& dir, Fvector2& coord)
     {

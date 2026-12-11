@@ -2,6 +2,8 @@
 
 #include "_vector3d.h"
 
+#include <cstring>
+
 struct Fbox3
 {
 public:
@@ -381,7 +383,12 @@ public:
         return false;
     };
 
-    u32& IntRref(float& x) { return (u32&)x; }
+    static u32 IntRref(const float& x)
+    {
+        u32 bits;
+        std::memcpy(&bits, &x, sizeof(bits));
+        return bits;
+    }
 
     enum ERP_Result : u32
     {
