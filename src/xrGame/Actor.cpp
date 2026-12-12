@@ -1083,7 +1083,7 @@ void CActor::UpdateCL()
             {
                 auto shcps = sh->character_physics_support();
                 if (shcps)
-                    shcps->movement()->UpdateObjectBox(shcps->movement()->PHCharacter());
+                    shcps->movement()->UpdateObjectBox(character_physics_support()->movement()->PHCharacter());
             }
         }
     }
