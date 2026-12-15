@@ -262,6 +262,7 @@ public:
     nvrhi::BindingLayoutHandle perlin4dBindingLayout;
     nvrhi::ComputePipelineHandle perlin4dPipeline;
     fg::BufferHandle perlin4dCB;
+    float perlin4dLastTime = -1.0f;
 
     static constexpr u32 INTERACTION_TEXTURE_SIZE = 1024;
     static constexpr float INTERACTION_TEXEL_SIZE = 0.0625f;
@@ -476,6 +477,11 @@ public:
     bool CreatePerlin4DTexture(nvrhi::IDevice* device);
     bool LoadPerlin4DComputeShader(class framegraph::ShaderLoader* shaderLoader);
     bool CreatePerlin4DPipeline(nvrhi::IDevice* device);
+    bool ShouldDispatchPerlin4D(float time) const
+    {
+        return perlin4dPipeline && perlin4dTexture && perlin4dCB.IsValid()
+            && (perlin4dLastTime < 0.0f || fabsf(time - perlin4dLastTime) >= 0.05f);
+    }
     void DispatchPerlin4DCompute(nvrhi::ICommandList* cmdList, nvrhi::IDevice* device, float time);
 
     bool CreateInteractionResources(nvrhi::IDevice* device);

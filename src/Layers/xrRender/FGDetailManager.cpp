@@ -979,6 +979,7 @@ void FGDetailManager::DestroyGPUBuffers()
     perlin4dBindingLayout = nullptr;
     perlin4dPipeline = nullptr;
     perlin4dCB = fg::BufferHandle();
+    perlin4dLastTime = -1.0f;
 
     interactionTexture[0] = nullptr;
     interactionTexture[1] = nullptr;
@@ -1047,6 +1048,7 @@ void FGDetailManager::InvalidateShadersAndPipelines()
     perlin4dComputeShader = nullptr;
     perlin4dBindingLayout = nullptr;
     perlin4dPipeline = nullptr;
+    perlin4dLastTime = -1.0f;
 
     interactionComputeShader = nullptr;
     interactionBindingLayout = nullptr;
@@ -1146,6 +1148,7 @@ void FGDetailManager::DispatchPerlin4DCompute(nvrhi::ICommandList* cmdList, nvrh
 {
     if (!perlin4dPipeline || !perlin4dTexture || !perlin4dCB.IsValid())
         return;
+    perlin4dLastTime = time;
 
     struct Perlin4DGenParams
     {
