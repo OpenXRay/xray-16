@@ -217,10 +217,11 @@ float3 shade_pbr(
 		skyVisibility = SkyProbeSample(worldPos, dot(skyNormal, skyNormal) > 0.25 ? skyNormal : N, V);
 	float3 sssColor = foliage ? albedo * foliage_sss.rgb * transmission * (1.0 - F_Schlick(saturate(dot(N, V)), DIELECTRIC_F0)) : 0.0;
 	float3 finalColor;
+	bool sunLit = sun.x > 0.0 && dot(N, L) > 0.0;
 	if (foliage)
 	{
 		float sunTransmit = sun.x + (1.0 - sun.x) * FoliageTransmittance(sun.y, foliage_sss.w);
-		float3 sunLight = PBRDirectLighting(albedo, N, V, L, L_sun_color, 0.0, roughness, 1u) * sun.x
+		float3 sunLight = (sunLit ? PBRDirectLighting(albedo, N, V, L, L_sun_color, 0.0, roughness, 1u) * sun.x : 0.0)
 			+ FoliageTransmission(N, V, L, foliage_params2.x) * sunTransmit * sssColor * L_sun_color;
 		float3 ambient = SkyLightingEnabled()
 			? SkyAmbient(albedo, N, V, 0.0, roughness, ao, skyVisibility)
@@ -232,11 +233,9 @@ float3 shade_pbr(
 	}
 	else
 	{
-		float3 sunLight = PBRDirectLighting(
-			albedo, N, V, L,
-			L_sun_color,
-			metallic, roughness, (uint)pbr_diffuse_mode
-		) * sun.x;
+		float3 sunLight = sunLit
+			? PBRDirectLighting(albedo, N, V, L, L_sun_color, metallic, roughness, (uint)pbr_diffuse_mode) * sun.x
+			: 0.0;
 		float3 ambient = SkyLightingEnabled()
 			? SkyAmbient(albedo, N, V, metallic, roughness, ao, skyVisibility)
 			: PBRAmbient(albedo, N, V, metallic, roughness, ao, ambientColor);

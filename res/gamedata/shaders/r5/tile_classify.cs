@@ -22,17 +22,18 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint gi : SV_Gr
     uint2 p = gid.xy * TILE_SIZE + gtid.xy;
     uint width, height;
     g_GBufferDepth.GetDimensions(width, height);
+    uint bits = 0u;
     if (p.x < width && p.y < height)
     {
         float4 n = g_GBufferNormal[p];
-        float depth = g_GBufferDepth[p];
         if (dot(n.xyz, n.xyz) >= 0.25)
         {
-            uint bits = TILE_BIT_GEOMETRY;
+            bits = TILE_BIT_GEOMETRY;
             if (forceMixed != 0 || (cascade_splits.x > 0.5 && g_SunShadowMask.Load(int3(int2(p), 0)).r < 1.0))
                 bits |= TILE_BIT_SUN_MIXED;
             if (cluster_params.w > 0.0)
             {
+                float depth = g_GBufferDepth[p];
                 float2 pixel = float2(p) + 0.5;
                 float3 worldPos = reconstruct_world_pos(pixel, depth);
                 float linearDepth = mul(m_V, float4(worldPos, 1.0)).z;
@@ -40,9 +41,11 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint gi : SV_Gr
                 if (g_ClusterGrid[clusterIdx].y > 0)
                     bits |= TILE_BIT_LIGHTS;
             }
-            InterlockedOr(s_flags, bits);
         }
     }
+    uint waveBits = WaveActiveBitOr(bits);
+    if (WaveIsFirstLane() && waveBits != 0u)
+        InterlockedOr(s_flags, waveBits);
     GroupMemoryBarrierWithGroupSync();
 
     if (gi == 0 && (s_flags & TILE_BIT_GEOMETRY) != 0)
