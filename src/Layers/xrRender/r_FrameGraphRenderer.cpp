@@ -2860,16 +2860,18 @@ void FrameGraphRenderer::CollectVisibleGeometry() {
             return;
         if (L->flags.bStatic && !ps_r2_ls_flags.test(R2FLAG_R1LIGHTS))
             return;
-        if (L->GetSpatialData().type & STYPEFLAG_INVALIDSECTOR)
-            L->spatial_updatesector(fg::Scene.detect_sector(L->position));
-        if (L->GetSpatialData().sector_id == IRender_Sector::INVALID_SECTOR_ID) {
-            ++m_lightsInvalidSector;
-            cullLight(L);
-            return;
+        if (!L->flags.bHudMode) {
+            if (L->GetSpatialData().type & STYPEFLAG_INVALIDSECTOR)
+                L->spatial_updatesector(fg::Scene.detect_sector(L->position));
+            if (L->GetSpatialData().sector_id == IRender_Sector::INVALID_SECTOR_ID) {
+                ++m_lightsInvalidSector;
+                cullLight(L);
+                return;
+            }
         }
         if (o.noshadows)
             L->flags.bShadow = false;
-        if (!touchesCamera && !rayTracingLighting) {
+        if (!touchesCamera && !rayTracingLighting && !L->flags.bHudMode) {
             if (L->get_LOD() <= EPS_L) {
                 ++m_lightsLodCulled;
                 cullLight(L);

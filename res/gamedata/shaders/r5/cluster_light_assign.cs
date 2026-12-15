@@ -52,13 +52,40 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
         float zFar = cb_depthParams.y;
         float logRatio = cb_depthParams.z;
 
-        float sliceNear = zNear * exp2((float)slice / logRatio);
+        float sliceNear = slice == 0 ? 0.0 : zNear * exp2((float)slice / logRatio);
         float sliceFar = zNear * exp2((float)(slice + 1) / logRatio);
         sliceFar = min(sliceFar, zFar);
 
         float2 tileMin = float2(tileX * tileSize, tileY * tileSize);
         float2 tileMax = float2(min((tileX + 1) * tileSize, cb_screenSize.x),
                                  min((tileY + 1) * tileSize, cb_screenSize.y));
+
+        float left = tileMin.x / cb_screenSize.x * 2.0 - 1.0;
+        float right = tileMax.x / cb_screenSize.x * 2.0 - 1.0;
+        float top = 1.0 - tileMin.y / cb_screenSize.y * 2.0;
+        float bottom = 1.0 - tileMax.y / cb_screenSize.y * 2.0;
+        float4 planes[4] = {
+            m_VP[0] - left * m_VP[3], right * m_VP[3] - m_VP[0],
+            top * m_VP[3] - m_VP[1], m_VP[1] - bottom * m_VP[3]
+        };
+        [unroll] for (uint p = 0; p < 4; ++p)
+            planes[p] /= max(length(planes[p].xyz), 1e-12);
+
+        const bool testHudFrustum = sliceNear < 2.0;
+        float4 hudPlanes[4] = {
+            float4(0, 0, 0, 0), float4(0, 0, 0, 0),
+            float4(0, 0, 0, 0), float4(0, 0, 0, 0)
+        };
+        if (testHudFrustum)
+        {
+            float4x4 hudVP = mul(m_VP, m_HudWarp);
+            hudPlanes[0] = hudVP[0] - left * hudVP[3];
+            hudPlanes[1] = right * hudVP[3] - hudVP[0];
+            hudPlanes[2] = top * hudVP[3] - hudVP[1];
+            hudPlanes[3] = hudVP[1] - bottom * hudVP[3];
+            [unroll] for (uint p = 0; p < 4; ++p)
+                hudPlanes[p] /= max(length(hudPlanes[p].xyz), 1e-12);
+        }
 
         uint numVisible = min(g_VisibleLightCount.Load(0), (uint)cb_gridDims.w);
 
@@ -81,17 +108,17 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
             if (lightDepth + range <= 0)
                 continue;
 
-            float left = tileMin.x / cb_screenSize.x * 2.0 - 1.0;
-            float right = tileMax.x / cb_screenSize.x * 2.0 - 1.0;
-            float top = 1.0 - tileMin.y / cb_screenSize.y * 2.0;
-            float bottom = 1.0 - tileMax.y / cb_screenSize.y * 2.0;
-            float4 planes[4] = {
-                m_VP[0] - left * m_VP[3], right * m_VP[3] - m_VP[0],
-                top * m_VP[3] - m_VP[1], m_VP[1] - bottom * m_VP[3]
-            };
+            float4 sphereCenter = float4(lightPos, 1.0);
             bool outside = false;
             [unroll] for (uint p = 0; p < 4; ++p)
-                outside = outside || dot(planes[p], float4(lightPos, 1.0)) < -range * length(planes[p].xyz);
+                outside = outside || dot(planes[p], sphereCenter) < -range;
+            if (outside && testHudFrustum && !IsHudSpotLight(ld))
+            {
+                bool outsideHud = false;
+                [unroll] for (uint p = 0; p < 4; ++p)
+                    outsideHud = outsideHud || dot(hudPlanes[p], sphereCenter) < -range;
+                outside = outsideHud;
+            }
             if (outside)
                 continue;
 
