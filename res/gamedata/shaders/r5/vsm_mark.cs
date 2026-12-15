@@ -9,7 +9,7 @@ cbuffer VsmMarkParams
     float4 g_Screen;
     uint g_MarkStep;
     uint g_LodBias;
-    uint2 g_MarkPad;
+    uint2 g_SampleOffset;
 };
 
 Texture2D<float> g_Depth;
@@ -19,9 +19,10 @@ RWStructuredBuffer<uint> g_Needed;
 [numthreads(8, 8, 1)]
 void main(uint3 dtID : SV_DispatchThreadID)
 {
-    int2 px = int2(dtID.xy) * int(g_MarkStep);
-    if (px.x >= int(g_Screen.x) || px.y >= int(g_Screen.y))
+    int2 basePx = int2(dtID.xy) * int(g_MarkStep);
+    if (basePx.x >= int(g_Screen.x) || basePx.y >= int(g_Screen.y))
         return;
+    int2 px = min(basePx + int2(g_SampleOffset), int2(g_Screen.xy) - int2(1, 1));
 
     float zndc = g_Depth.Load(int3(px, 0));
     if (zndc <= 0.0)

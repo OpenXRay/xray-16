@@ -205,6 +205,17 @@ void main(uint3 group_id : SV_GroupID, uint3 thread_id : SV_GroupThreadID)
         }
         else
         {
+            float2 to_cam_xz = inst.pos.xz - g_camera_pos.xz;
+            float dist_xz_sqr = dot(to_cam_xz, to_cam_xz);
+            if (dist_xz_sqr >= g_fade_distance_sqr)
+                continue;
+            if (dist_xz_sqr > g_fade_distance_sqr * (0.72 * 0.72))
+            {
+                float t = saturate((sqrt(dist_xz_sqr / max(g_fade_distance_sqr, 1e-4)) - 0.72) * (1.0 / 0.28));
+                if (float(MembershipFingerprint0(0u, address) & 0xFFFFu) * (1.0 / 65536.0) < t)
+                    continue;
+            }
+
             if (!FrustumTestSphere(bounds_center, bounds_radius, g_frustum_planes))
                 continue;
 

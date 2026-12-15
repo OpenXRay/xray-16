@@ -6,6 +6,11 @@
 #include "Layers/xrRender/RenderContext/RenderContext.h"
 #include "Layers/xrRender/Profiler/GPUProfiler.h"
 
+namespace xray::render::fg
+{
+extern float dm_current_fade;
+}
+
 namespace xray::render::fg::passes
 {
 using namespace framegraph;
@@ -269,7 +274,7 @@ DetailPassResources setupDetailCullPass(
                 data.detailState->detailDataUploaded = true;
             }
             dm->UploadGrassTints(cmdList);
-            if (dm->perlin4dPipeline)
+            if (dm->perlin4dPipeline && dm->ShouldDispatchPerlin4D(Device.fTimeGlobal))
             {
                 if (data.gpuProfiler)
                     data.gpuProfiler->BeginPass(cmdList, "DetailCull.Perlin");
@@ -296,14 +301,15 @@ DetailPassResources setupDetailCullPass(
                 hiZHeight = 1;
                 hiZMipLevels = 0;
             }
-            const float fadeDistance = g_pGamePersistent->Environment().CurrentEnv.far_plane;
+            const float farPlane = g_pGamePersistent->Environment().CurrentEnv.far_plane;
+            const float fadeDistance = std::min(farPlane, std::max(dm_current_fade, 8.0f));
             dm->DispatchCulling(cmdList, nvDevice, hiZTexture, *data.frame, data.generation,
                 data.prevViewProj, fadeDistance, hiZWidth, hiZHeight, hiZMipLevels, data.gpuProfiler);
             dm->ScheduleStatsReadback(cmdList, nvDevice, *data.frame);
             if (data.rayFrame)
             {
                 dm->DispatchCulling(cmdList, nvDevice, hiZTexture, *data.rayFrame, nullptr,
-                    data.prevViewProj, fadeDistance, 0, 1, 0, data.gpuProfiler);
+                    data.prevViewProj, farPlane, 0, 1, 0, data.gpuProfiler);
                 dm->ScheduleStatsReadback(cmdList, nvDevice, *data.rayFrame);
             }
         });

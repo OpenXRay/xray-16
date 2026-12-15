@@ -271,7 +271,7 @@ bool vsmPageAt(float2 lxy, int L, out float2 pl, out uint slotS, out uint slotD)
     return slotS < uint(VSM_MAX_PHYS_S);
 }
 
-float sampleVSMSoft(float3 wp, float3 nrm, float tanT, float rot,
+float sampleVSMSoft(float3 wp, float3 nrm, float tanT, float rot, float dist,
                     out float dynOcc, out float dynHit, out float statLit, out float thick, out bool noPage)
 {
     dynOcc = 0.0;
@@ -327,7 +327,7 @@ float sampleVSMSoft(float3 wp, float3 nrm, float tanT, float rot,
     float biasC = (g_Params2.w > 0.0) ? g_Params2.w : vsm_zparams.z;
     float biasD = vsm_zparams.w;
 
-    int ns = max(int(g_Params3.y), 1);
+    int ns = min(max(int(g_Params3.y), 1), dist > 60.0 ? 2 : (dist > 25.0 ? 3 : 32));
     float sumD = 0.0;
     float cntD = 0.0;
     for (int s = 0; s < ns; ++s)
@@ -372,7 +372,7 @@ float sampleVSMSoft(float3 wp, float3 nrm, float tanT, float rot,
     float3 lpF = mul(vsm_view, float4(wpF, 1.0)).xyz;
     float zFD = 1.0 - (lpF.z - vsm_zparams.x) * zScale;
 
-    int nf = max(int(g_Params3.x), 1);
+    int nf = min(max(int(g_Params3.x), 1), dist > 60.0 ? 2 : (dist > 25.0 ? 4 : 32));
     float lit = 0.0;
     float litS = 0.0;
     float taken = 0.0;
@@ -443,19 +443,22 @@ void main(uint3 dtID : SV_DispatchThreadID)
     float zndc = g_Depth.Load(int3(px, 0));
     if (zndc <= 0.0)
     {
-        g_Mask[px] = float4(1.0, 1e6, 0.0, 0.0);
+        g_Mask[px] = float4(1.0, 6.0e4, 0.0, 0.0);
         return;
     }
 
+    float4 matVal = g_Material.Load(int3(px, 0));
+    bool hud = GBufferIsHud(matVal);
+    float3 sunTravel = normalize(vsm_view[2].xyz);
+
     float2 uv = (float2(px) + 0.5) * g_Screen.zw;
     float4 clip = float4(uv.x * 2.0 - 1.0, 1.0 - 2.0 * uv.y, zndc, 1.0);
-    bool hud = GBufferIsHud(g_Material.Load(int3(px, 0)));
     float3 wp = vsmReconstructPos(g_InvViewProj, clip, hud);
+    float dist = length(wp - g_CurCamPos.xyz);
 
     float tanT = 0.0;
     float3 nrm = float3(0.0, 0.0, 0.0);
     bool softOn = g_Params3.x >= 1.0;
-    float3 sunTravel = normalize(vsm_view[2].xyz);
     if (g_Params2.w > 0.0 || softOn)
     {
         float3 wxp, wxn, wyp, wyn;
@@ -472,6 +475,12 @@ void main(uint3 dtID : SV_DispatchThreadID)
             nrm = n / nl;
             if (dot(nrm, g_CurCamPos.xyz - wp) < 0.0)
                 nrm = -nrm;
+            if (!hud && g_Params4.z < 0.5 && GBufferShadingClass(matVal) != SHADING_CLASS_FOLIAGE
+                && dot(nrm, -sunTravel) < -0.15)
+            {
+                g_Mask[px] = float4(1.0, 6.0e4, 0.0, 0.0);
+                return;
+            }
             float c = abs(dot(nrm, sunTravel));
             tanT = min(sqrt(max(1.0 - c * c, 0.0)) / max(c, 0.05), 12.0);
         }
@@ -487,7 +496,7 @@ void main(uint3 dtID : SV_DispatchThreadID)
     float thick;
     bool noPage;
     float rot = vsmIGN(float2(px), g_Params4.x);
-    float cur = softOn ? sampleVSMSoft(wp, nrm, tanT, rot, dynOcc, dynHit, statLit, thick, noPage)
+    float cur = softOn ? sampleVSMSoft(wp, nrm, tanT, rot, dist, dynOcc, dynHit, statLit, thick, noPage)
                        : sampleVSM(wp, nrm, tanT, dynOcc, dynHit, statLit, thick, noPage);
 
     if (dynOcc > 0.0 && g_PrevCamPos.w < 1.5 && dot(nrm, nrm) > 0.5)
@@ -495,7 +504,6 @@ void main(uint3 dtID : SV_DispatchThreadID)
         if (dot(nrm, -sunTravel) < 0.05)
             dynOcc = 0.0;
     }
-    float dist = length(wp - g_CurCamPos.xyz);
 
     float4 hist = float4(0.0, 0.0, 0.0, 0.0);
     bool histOK = false;

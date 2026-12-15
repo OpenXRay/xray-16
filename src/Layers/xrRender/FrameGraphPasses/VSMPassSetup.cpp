@@ -75,7 +75,7 @@ struct VsmMarkParams {
     Fvector4 screen;
     u32 markStep;
     u32 lodBias;
-    u32 pad[2];
+    u32 sampleOffset[2];
 };
 
 struct VsmBinParams {
@@ -1011,12 +1011,22 @@ void ExecuteMark(fg::RenderContext* ctx, const FrameGraph& fg, const VSMMarkData
 
     auto vsmCB = VsmParamsCB(cmdList, data.device, state);
 
-    const u32 markStep = ps_r_vsm_mark_half ? 2u : 1u;
+    const u32 markStep = ps_r_vsm_mark_half ? ((data.width >= 2560u || data.height >= 1440u) ? 4u : 2u) : 1u;
+    static constexpr u8 kQuadJitter[16][2] = {
+        {0,0},{2,2},{2,0},{0,2}, {1,1},{3,3},{3,1},{1,3},
+        {1,0},{3,2},{3,0},{1,2}, {0,1},{2,3},{2,1},{0,3},
+    };
     VsmMarkParams mp = {};
     mp.invViewProj = Device.mInvFullTransform;
     mp.screen.set(float(data.width), float(data.height), 1.0f / float(data.width), 1.0f / float(data.height));
     mp.markStep = markStep;
     mp.lodBias = state.lodBias;
+    if (markStep > 1u) {
+        const u32 idx = state.frame & (markStep == 4u ? 15u : 3u);
+        const u32 shift = markStep == 4u ? 0u : 1u;
+        mp.sampleOffset[0] = kQuadJitter[idx][0] >> shift;
+        mp.sampleOffset[1] = kQuadJitter[idx][1] >> shift;
+    }
     auto markCB = cache.GetOrCreateVolatileCB("VSM", "MarkParams", sizeof(VsmMarkParams), data.device);
     cmdList->writeBuffer(markCB, &mp, sizeof(mp));
 
