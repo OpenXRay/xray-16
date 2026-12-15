@@ -37,6 +37,7 @@ struct GpuParticleManager::Impl {
         xr_vector<GpuPapiCommand> commands;
         xr_vector<u32> childPrograms;
         u32 submittedSerial = 0;
+        u64 submittedFrame = 0;
     };
     struct Migration { nvrhi::BufferHandle destination,source; bool clear; };
     struct Readback {
@@ -56,6 +57,7 @@ struct GpuParticleManager::Impl {
         xr_vector<std::array<u32,2>> ranges;
         xr_vector<u32> visible;
         u32 rootCount = 0,collisionFlags = 0,drawBucketMask = 0;
+        bool needReadback = false;
         std::atomic<bool> leased{false};
     };
     struct FrameReleaser {
@@ -80,9 +82,9 @@ struct GpuParticleManager::Impl {
     Kernel initialize,simulate,compact;
     Readback readbacks[3];
     GpuParticleCollision collision;
-    u64 collisionBindingVersion = 0;
+    u64 collisionBindingVersion = 0,frameIndex = 0;
     u32 emitterCapacity = 0,stateCapacity = 0;
-    bool initialized = false,definitionsDirty = true,noiseUploaded = false;
+    bool initialized = false,definitionsDirty = true,noiseUploaded = false,retryUnacknowledged = false;
     FrameData* AcquireFrame() {
         FrameData* frame = nullptr;
         for (const auto& candidate : frames)
@@ -96,6 +98,7 @@ struct GpuParticleManager::Impl {
         frame->visible.clear();
         frame->collisionFlags = 0;
         frame->drawBucketMask = 0;
+        frame->needReadback = false;
         frame->rootCount = u32(roots.size());
         frame->leased.store(true,std::memory_order_relaxed);
         return frame;
@@ -206,6 +209,8 @@ struct GpuParticleManager::Impl {
             readback.recorded = false;
             if (error & ~7u)
                 xrDebug::Fatal(DEBUG_INFO,"GPU PAPI invalid state or unsupported allocation size (mask %u; particles %u, emitters %u, action states %u)",error,readback.particleCapacity,readback.emitterCapacity,readback.stateCapacity);
+            if (error & 7u)
+                retryUnacknowledged = true;
             if ((error & 1u) && draw.particleCapacity <= readback.particleCapacity)
                 draw.particleCapacity = CapacityFor(u64(readback.particleCapacity) * 2);
             if ((error & 2u) && emitterCapacity <= readback.emitterCapacity)
@@ -368,8 +373,10 @@ struct GpuParticleManager::Impl {
             for (const auto& range : ranges) {
                 const auto& command = batch[range[0] + range[1] - 1];
                 auto& root = roots[command.emitter / 2];
-                if (root.generation == command.generation)
+                if (root.generation == command.generation) {
                     root.submittedSerial = std::max(root.submittedSerial,command.serial);
+                    root.submittedFrame = frameIndex;
+                }
             }
         }
         if (frame.drawBucketMask != 0) {
@@ -393,7 +400,7 @@ struct GpuParticleManager::Impl {
                 Dispatch(commandList,compact,params,std::min(65535u,params.rootCapacity - first));
             }
         }
-        if (ranges.empty()) return;
+        if (ranges.empty() && !frame.needReadback) return;
         ZoneScopedN("GpuPapiSimulation.Readback");
         xray::profiler::GPUPassScope scope(profiler,commandList,"GpuPapiSimulation.Readback");
         for (auto& readback : readbacks) {
@@ -630,18 +637,33 @@ void GpuParticleManager::SetupSimulationPasses(framegraph::FrameGraph& graph,nvr
         R_ASSERT2(m_impl->device == device,"GPU PAPI device changed without renderer teardown");
         m_impl->Poll();
     }
+    const u64 currentFrame = ++m_impl->frameIndex;
+    const bool forceReplay = m_impl->retryUnacknowledged;
+    m_impl->retryUnacknowledged = false;
+    auto firstToSend = [&](const Impl::Root& root,bool& replay,xr_vector<GpuPapiCommand>::const_iterator& submitted) {
+        replay = forceReplay || (root.submittedFrame != 0 && currentFrame - root.submittedFrame >= 8u);
+        submitted = std::upper_bound(root.commands.begin(),root.commands.end(),root.submittedSerial,
+            [](u32 serial,const GpuPapiCommand& command) { return serial < command.serial; });
+        return replay ? root.commands.begin() : submitted;
+    };
     size_t commandCount = 0,pendingRoots = 0,visibleCount = 0;
-    bool retiring = false;
+    bool retiring = false,hasUnacknowledged = false;
     for (const auto& root : m_impl->roots) {
         R_ASSERT2(root.commands.size() <= std::numeric_limits<u32>::max() - commandCount,"GPU PAPI command table overflow");
-        commandCount += root.commands.size();
-        pendingRoots += !root.commands.empty();
         visibleCount += root.live;
         retiring |= root.retiring;
+        if (root.commands.empty()) continue;
+        hasUnacknowledged = true;
+        bool replay;
+        xr_vector<GpuPapiCommand>::const_iterator submitted;
+        const size_t sendCount = size_t(root.commands.end() - firstToSend(root,replay,submitted));
+        commandCount += sendCount;
+        pendingRoots += sendCount != 0;
     }
-    if (commandCount == 0 && visibleCount == 0 && !retiring) return;
+    if (commandCount == 0 && visibleCount == 0 && !retiring && !hasUnacknowledged) return;
     m_impl->Ensure(device);
     Impl::FrameLease frame(m_impl->AcquireFrame(),Impl::FrameReleaser{m_impl});
+    frame->needReadback = hasUnacknowledged;
     auto& batch = frame->commands;
     auto& ranges = frame->ranges;
     auto& visible = frame->visible;
@@ -680,13 +702,15 @@ void GpuParticleManager::SetupSimulationPasses(framegraph::FrameGraph& graph,nvr
             stats.childRoots += root.childPrograms.empty() ? 0u : 1u;
         }
         if (root.commands.empty()) continue;
-        ranges.push_back({u32(batch.size()),u32(root.commands.size())});
-        batch.insert(batch.end(),root.commands.begin(),root.commands.end());
-        auto submitted = std::upper_bound(root.commands.begin(),root.commands.end(),root.submittedSerial,
-            [](u32 serial,const GpuPapiCommand& command) { return serial < command.serial; });
-        stats.replayedCommands += u32(submitted - root.commands.begin());
-        for (const auto& command : root.commands)
-            if (command.type == 6) { frame->collisionFlags |= root.collisionFlags; break; }
+        bool replay;
+        xr_vector<GpuPapiCommand>::const_iterator submitted;
+        auto first = firstToSend(root,replay,submitted);
+        if (first == root.commands.end()) continue;
+        ranges.push_back({u32(batch.size()),u32(root.commands.end() - first)});
+        batch.insert(batch.end(),first,root.commands.end());
+        if (replay) stats.replayedCommands += u32(submitted - root.commands.begin());
+        for (auto it = first; it != root.commands.end(); ++it)
+            if (it->type == 6) { frame->collisionFlags |= root.collisionFlags; break; }
     }
     m_impl->draw.drawBucketMask = frame->drawBucketMask;
     stats.drawBuckets = 0;

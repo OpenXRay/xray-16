@@ -60,30 +60,58 @@ bool GpuParticleVisible(GpuPapiParticle particle,GpuPapiEmitter emitter,GpuPapiP
     }
     return true;
 }
+uint GpuEmitterFrustumClass(GpuPapiEmitter emitter) {
+    // Returns 0 = fully outside, 1 = intersecting, 2 = fully inside.
+    float3 center = (emitter.boundsMin + emitter.boundsMax) * 0.5;
+    float3 extents = (emitter.boundsMax - emitter.boundsMin) * 0.5;
+    bool allInside = true;
+    for (uint plane = 0; plane < 6; ++plane) {
+        float4 p = g_FrustumPlanes[plane];
+        float dist = dot(p.xyz, center) + p.w;
+        float radius = dot(abs(p.xyz), extents);
+        float tol = 0.0001 * (dot(abs(p.xyz), abs(center)) + abs(p.w) + radius + 1.0);
+        if (dist > radius + tol) return 0u;
+        if (dist > -(radius + tol)) allInside = false;
+    }
+    return allInside ? 2u : 1u;
+}
 void GpuCompactEmitter(GpuPapiEmitter emitter,uint lane) {
     if (emitter.active != 1 || emitter.count == 0) return;
     GpuPapiProgram program = g_Programs[emitter.program];
     if ((program.flags & 1u) == 0) return;
+    bool hud = (emitter.flags & GPU_PAPI_HUD) != 0;
+    bool trivialVisible = hud;
+    if (!hud && emitter.parent == GPU_PAPI_INVALID && emitter.pad0 == GPU_PAPI_INVALID &&
+        (program.flags & ((1u << 18u) | (1u << 15u))) == 0 && all(emitter.boundsMin <= emitter.boundsMax)) {
+        uint cls = GpuEmitterFrustumClass(emitter);
+        if (cls == 0u) return;
+        if (cls == 2u) trivialVisible = true;
+    }
     uint bucket = GpuDrawBucket(emitter,program);
     uint laneSize = emitter.count / 64;
     uint remainder = emitter.count % 64;
     uint begin = lane * laneSize + min(lane,remainder);
     uint end = begin + laneSize + (lane < remainder ? 1u : 0u);
-    bool hud = (emitter.flags & GPU_PAPI_HUD) != 0;
-    uint visibleCount = end - begin;
-    if (!hud) {
+    uint count = end - begin;
+    uint visibleCount = count;
+    uint visMask = 0u;
+    if (!trivialVisible) {
         visibleCount = 0;
-        for (uint ordinal = begin; ordinal < end; ++ordinal)
-            if (GpuParticleVisible(g_Particles[emitter.particleFirst + ordinal],emitter,program)) ++visibleCount;
+        for (uint i = 0; i < count; ++i) {
+            if (GpuParticleVisible(g_Particles[emitter.particleFirst + begin + i],emitter,program)) {
+                ++visibleCount;
+                if (i < 32u) visMask |= (1u << i);
+            }
+        }
     }
     g_LaneOffsets[lane] = visibleCount;
     GroupMemoryBarrierWithGroupSync();
     if (lane == 0) {
         uint total = 0;
         for (uint i = 0; i < 64; ++i) {
-            uint count = g_LaneOffsets[i];
+            uint c = g_LaneOffsets[i];
             if (g_Papi.phase != 0) g_LaneOffsets[i] = total;
-            total += count;
+            total += c;
         }
         g_EmitterFirst = 0;
         if (total != 0) {
@@ -96,10 +124,10 @@ void GpuCompactEmitter(GpuPapiEmitter emitter,uint lane) {
         uint first = g_EmitterFirst + g_LaneOffsets[lane];
         uint bucketOffset = g_BucketOffsets[bucket];
         uint bucketCount = g_DrawArgs[bucket].y;
-        for (uint ordinal = begin; ordinal < end; ++ordinal) {
-            uint particleIndex = emitter.particleFirst + ordinal;
-            bool visible = true;
-            if (!hud) visible = GpuParticleVisible(g_Particles[particleIndex],emitter,program);
+        for (uint i = 0; i < count; ++i) {
+            uint particleIndex = emitter.particleFirst + begin + i;
+            bool visible = trivialVisible ? true :
+                (i < 32u ? ((visMask & (1u << i)) != 0u) : GpuParticleVisible(g_Particles[particleIndex],emitter,program));
             if (visible) {
                 if (first < bucketCount && bucketOffset + first < g_Papi.particleCapacity)
                     g_Indices[bucketOffset + first] = particleIndex;

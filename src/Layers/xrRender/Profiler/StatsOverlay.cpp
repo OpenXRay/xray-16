@@ -1433,6 +1433,14 @@ void StatsOverlay::WriteProfileDump(u32 intervalSeconds)
             rs.lighting.rayStaticDetailInstances, rs.lighting.recorded ? "recorded scene" : "not recorded");
         text += line;
     }
+    {
+        const auto particles = xray::render::fg::GetGpuParticleManager().GetStats();
+        xr_sprintf(line, sizeof(line), "GPU particles: roots %u live / %u pending | cmds %u (%u replayed) | coll %u (dyn %u) | hud %u | children %u | BVH %u nodes / %u tris | dyn %u obj / %u shapes / %u tris\n",
+            particles.liveRoots, particles.pendingRoots, particles.commands, particles.replayedCommands,
+            particles.collisionRoots, particles.dynamicCollisionRoots, particles.hudRoots, particles.childRoots,
+            particles.bvhNodes, particles.staticTriangles, particles.dynamicObjects, particles.dynamicShapes, particles.dynamicTriangles);
+        text += line;
+    }
     if (rs.lighting.requested == render::fg::LightingMode::RTGI)
     {
         xr_sprintf(line, sizeof(line), "RTGI: implementation=%s | budgets samples=%u bounces=%u ray distance=%.0f m (%s) | reuse requested=%s available=%s reservoirs=%s | raw guides=%s\n",
