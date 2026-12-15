@@ -89,6 +89,7 @@ public:
     u32 GetEmitCount() const { return m_emitParams.emitCount; }
 
     bool IsReady() const { return m_initialized; }
+    bool PrepareFrame(u32 frame, float dt);
 
     static constexpr u32 MAX_POINTS = 256;
     static constexpr u32 GROUP_SIZE = 64;
@@ -103,6 +104,8 @@ private:
     bool    m_hasPrevMuzzle = false;
 
     float m_emitAccum = 0.f;
+    float m_remainingLifetime = 0.f;
+    u32   m_lastUpdateFrame = 0;
 
     SmokeEmitParams    m_emitParams    = {};
     SmokeSimParams     m_simParams     = {};

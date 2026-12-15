@@ -38,6 +38,7 @@ MaterialResolveOutput setupDetailResolvePass(
     fg::FGDetailManager* detailManager,
     const DetailPassResources& details,
     const ViewFrame& view,
-    DetailResolvePassState* state);
+    DetailResolvePassState* state,
+    bool writeMotionOutputs = true);
 
 }

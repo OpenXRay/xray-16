@@ -95,7 +95,30 @@ void SmokeTrailManager::Shutdown()
     m_drawArgsBuffer = nullptr;
 
     m_hasPrevMuzzle = false;
+    m_emitAccum = 0.f;
+    m_remainingLifetime = 0.f;
+    m_lastUpdateFrame = 0;
+    m_emitParams.emitCount = 0;
     m_initialized   = false;
+}
+
+bool SmokeTrailManager::PrepareFrame(u32 frame, float dt)
+{
+    if (!m_initialized || !xray::render::fg::ps_r_smoke_trail_enabled)
+    {
+        m_emitParams.emitCount = 0;
+        m_remainingLifetime = 0.f;
+        return false;
+    }
+    if (m_lastUpdateFrame != frame)
+    {
+        m_emitParams.emitCount = 0;
+        m_simParams.dt = dt;
+        m_simParams.time = Device.fTimeGlobal;
+        m_compactParams.turbEvolution = Device.fTimeGlobal * 0.5f;
+        m_remainingLifetime = std::max(0.f, m_remainingLifetime - dt);
+    }
+    return m_emitParams.emitCount > 0 || m_remainingLifetime > 0.f;
 }
 
 void SmokeTrailManager::Update(float dt, const Fvector& muzzlePos, const Fvector& muzzleDir)
@@ -104,6 +127,8 @@ void SmokeTrailManager::Update(float dt, const Fvector& muzzlePos, const Fvector
 
     if (!m_initialized || !ps_r_smoke_trail_enabled)
         return;
+
+    m_lastUpdateFrame = Device.dwFrame;
 
     if (!m_hasPrevMuzzle)
     {
@@ -114,6 +139,9 @@ void SmokeTrailManager::Update(float dt, const Fvector& muzzlePos, const Fvector
     m_emitAccum += ps_r_smoke_max_emit_rate * dt;
     u32 emitCount = static_cast<u32>(m_emitAccum);
     m_emitAccum -= static_cast<float>(emitCount);
+    m_remainingLifetime = emitCount > 0
+        ? std::max(m_remainingLifetime, ps_r_smoke_point_lifetime)
+        : std::max(0.f, m_remainingLifetime - dt);
 
     m_emitParams.prevPosX        = m_prevMuzzlePos.x;
     m_emitParams.prevPosY        = m_prevMuzzlePos.y;

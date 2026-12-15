@@ -184,8 +184,9 @@ BloomOutput setupBloomPass(
     if (!sceneColor.is_valid() || !exposure.is_valid() || width < 2 || height < 2 || !EnsureBloomPipelines(device, state))
         return output;
 
-    const u32 bloomWidth = width / 2;
-    const u32 bloomHeight = height / 2;
+    const u32 shift = (width > 2560 || height > 1440) ? 2u : 1u;
+    const u32 bloomWidth = std::max(1u, width >> shift);
+    const u32 bloomHeight = std::max(1u, height >> shift);
     const u32 levels = CalculateBloomLevels(bloomWidth, bloomHeight);
 
     ResourceDesc desc;
