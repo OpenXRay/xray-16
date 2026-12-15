@@ -2337,7 +2337,7 @@ framegraph::VirtualResourceHandle GPUCullingManager::SetupDebugVisualizationPass
                .Texture("g_HiZPyramid", hizTexture)
                .BufferUAV("g_DebugOutput", mgr->m_debugBuffer);
 
-            nvrhi::BindingSetHandle bindingSet = nvDevice->createBindingSet(bsb.Build(), mgr->m_debugComputeLayout);
+            nvrhi::BindingSetHandle bindingSet = framegraph::GetPassResourceCache().GetOrCreateBindingSet(bsb.Build(), mgr->m_debugComputeLayout, nvDevice);
             R_ASSERT2(bindingSet, "Particle debug binding set creation failed");
 
             nvrhi::ComputeState state;
@@ -2364,7 +2364,7 @@ framegraph::VirtualResourceHandle GPUCullingManager::SetupDebugVisualizationPass
             drawBsb.ConstantBuffer("CullDebugVSParams", mgr->m_device->GetNativeBuffer(mgr->m_debugGraphicsParamsCB))
                    .BufferSRV("g_DebugData", mgr->m_debugBuffer);
 
-            nvrhi::BindingSetHandle drawBindingSet = nvDevice->createBindingSet(drawBsb.Build(), mgr->m_debugGraphicsLayout);
+            nvrhi::BindingSetHandle drawBindingSet = framegraph::GetPassResourceCache().GetOrCreateBindingSet(drawBsb.Build(), mgr->m_debugGraphicsLayout, nvDevice);
 
             nvrhi::FramebufferDesc fbDesc;
             fbDesc.addColorAttachment(colorTexture);
@@ -4030,7 +4030,7 @@ void GPUCullingManager::DispatchClusterArgs(nvrhi::ICommandList* cmdList, nvrhi:
            .BufferUAV("g_SwArgs", swArgs)
            .BufferUAV("g_RetestArgs", retestDispatchArgs);
 
-    nvrhi::BindingSetHandle argsBindingSet = nvDevice->createBindingSet(argsBsb.Build(), m_clusterArgsLayout);
+    nvrhi::BindingSetHandle argsBindingSet = framegraph::GetPassResourceCache().GetOrCreateBindingSet(argsBsb.Build(), m_clusterArgsLayout, nvDevice);
     if (!argsBindingSet)
         FATAL("[GPUCulling] cluster draw-argument binding set creation failed during frame execution");
 
@@ -4067,7 +4067,7 @@ void GPUCullingManager::DispatchQueueArgs(nvrhi::ICommandList* cmdList, nvrhi::I
        .BufferUAV("g_Count", m_clusterSet.countBuffer)
        .BufferUAV("g_QueueArgs", m_clusterQueueArgsBuffer);
 
-    nvrhi::BindingSetHandle bindingSet = nvDevice->createBindingSet(bsb.Build(), m_clusterQueueArgsLayout);
+    nvrhi::BindingSetHandle bindingSet = framegraph::GetPassResourceCache().GetOrCreateBindingSet(bsb.Build(), m_clusterQueueArgsLayout, nvDevice);
     if (!bindingSet)
         FATAL("[GPUCulling] cluster queue-argument binding set creation failed during frame execution");
 
@@ -4157,7 +4157,7 @@ void GPUCullingManager::DispatchClusterLeaves(nvrhi::ICommandList* cmdList, nvrh
        .BufferSRV("g_ClusterGroups", m_residency.GetClusterGroupBuffer())
        .BufferSRV("g_ClusterGroupState", m_residency.GetGroupBitsBuffer());
 
-    nvrhi::BindingSetHandle bindingSet = nvDevice->createBindingSet(bsb.Build(), m_clusterLeafLayout);
+    nvrhi::BindingSetHandle bindingSet = framegraph::GetPassResourceCache().GetOrCreateBindingSet(bsb.Build(), m_clusterLeafLayout, nvDevice);
     if (!bindingSet)
         FATAL("[GPUCulling] cluster leaf binding set creation failed during frame execution");
 
@@ -4211,7 +4211,7 @@ void GPUCullingManager::DispatchClusterTraversal(nvrhi::ICommandList* cmdList, n
            .BufferUAV("g_OutNodes", rootQueue)
            .BufferUAV("g_OutDeferredInstances", late ? set.u32SinkBuffer.Get() : set.deferredInstanceBuffer.Get());
 
-        nvrhi::BindingSetHandle bindingSet = nvDevice->createBindingSet(bsb.Build(), m_clusterInstanceLayout);
+        nvrhi::BindingSetHandle bindingSet = framegraph::GetPassResourceCache().GetOrCreateBindingSet(bsb.Build(), m_clusterInstanceLayout, nvDevice);
         if (!bindingSet)
             FATAL("[GPUCulling] cluster instance binding set creation failed during frame execution");
 
@@ -4262,7 +4262,7 @@ void GPUCullingManager::DispatchClusterTraversal(nvrhi::ICommandList* cmdList, n
            .BufferUAV("g_OutDeferredNodes", deferSink)
            .BufferUAV("g_OutLeaves", set.leafQueueBuffer);
 
-        nvrhi::BindingSetHandle bindingSet = nvDevice->createBindingSet(bsb.Build(), m_clusterNodeLayout);
+        nvrhi::BindingSetHandle bindingSet = framegraph::GetPassResourceCache().GetOrCreateBindingSet(bsb.Build(), m_clusterNodeLayout, nvDevice);
         if (!bindingSet)
             FATAL("[GPUCulling] cluster node binding set creation failed during frame execution");
 
@@ -4369,7 +4369,7 @@ void GPUCullingManager::DispatchClusterRetest(nvrhi::ICommandList* cmdList, nvrh
            .BufferSRV("g_ClusterGroups", m_residency.GetClusterGroupBuffer())
            .BufferSRV("g_ClusterGroupState", m_residency.GetGroupBitsBuffer());
 
-        nvrhi::BindingSetHandle bindingSet = nvDevice->createBindingSet(bsb.Build(), m_clusterLeafLayout);
+        nvrhi::BindingSetHandle bindingSet = framegraph::GetPassResourceCache().GetOrCreateBindingSet(bsb.Build(), m_clusterLeafLayout, nvDevice);
         if (!bindingSet)
             FATAL("[GPUCulling] cluster candidate binding set creation failed during frame execution");
 

@@ -158,34 +158,43 @@ void BindingSetBuilder::AcquireBindingStorage()
         + m_lists->cbs.size() + m_lists->samplerItems.size());
 }
 
+static const BindingSetBuilder::ReflectedResource* FindReflected(
+    const xr_vector<BindingSetBuilder::ReflectedResource>& list, const char* name, const char* kind, char reg)
+{
+    for (const auto& r : list)
+        if (NameMatches(r.name, name)) return &r;
+    Msg("! [BindingSetBuilder] %s '%s' not found in reflection (have %u %ss)", kind, name, list.size(), kind);
+    for (const auto& r : list)
+        Msg("    %s: '%s' @ %c%u", kind, r.name ? r.name : "(null)", reg, r.slot);
+    return nullptr;
+}
+
+const BindingSetBuilder::ReflectedResource* BindingSetBuilder::FindSRV(const char* name) const
+{
+    return FindReflected(m_lists->srvs, name, "SRV", 't');
+}
+
+const BindingSetBuilder::ReflectedResource* BindingSetBuilder::FindUAV(const char* name) const
+{
+    return FindReflected(m_lists->uavs, name, "UAV", 'u');
+}
+
 int BindingSetBuilder::FindSRVSlot(const char* name) const
 {
-    for (const auto& r : m_lists->srvs)
-        if (NameMatches(r.name, name)) return static_cast<int>(r.slot);
-    Msg("! [BindingSetBuilder] SRV '%s' not found in reflection (have %u SRVs)", name, m_lists->srvs.size());
-    for (const auto& r : m_lists->srvs)
-        Msg("    SRV: '%s' @ t%u", r.name ? r.name : "(null)", r.slot);
-    return -1;
+    const auto* r = FindSRV(name);
+    return r ? static_cast<int>(r->slot) : -1;
 }
 
 int BindingSetBuilder::FindUAVSlot(const char* name) const
 {
-    for (const auto& r : m_lists->uavs)
-        if (NameMatches(r.name, name)) return static_cast<int>(r.slot);
-    Msg("! [BindingSetBuilder] UAV '%s' not found in reflection (have %u UAVs)", name, m_lists->uavs.size());
-    for (const auto& r : m_lists->uavs)
-        Msg("    UAV: '%s' @ u%u", r.name ? r.name : "(null)", r.slot);
-    return -1;
+    const auto* r = FindUAV(name);
+    return r ? static_cast<int>(r->slot) : -1;
 }
 
 int BindingSetBuilder::FindCBSlot(const char* name) const
 {
-    for (const auto& r : m_lists->cbs)
-        if (NameMatches(r.name, name)) return static_cast<int>(r.slot);
-    Msg("! [BindingSetBuilder] CB '%s' not found in reflection (have %u CBs)", name, m_lists->cbs.size());
-    for (const auto& r : m_lists->cbs)
-        Msg("    CB: '%s' @ b%u", r.name ? r.name : "(null)", r.slot);
-    return -1;
+    const auto* r = FindReflected(m_lists->cbs, name, "CB", 'b');
+    return r ? static_cast<int>(r->slot) : -1;
 }
 
 BindingSetBuilder& BindingSetBuilder::Texture(const char* name, nvrhi::ITexture* texture,
@@ -208,34 +217,22 @@ BindingSetBuilder& BindingSetBuilder::TextureUAV(const char* name, nvrhi::ITextu
 
 BindingSetBuilder& BindingSetBuilder::BufferSRV(const char* name, nvrhi::IBuffer* buffer)
 {
-    int slot = FindSRVSlot(name);
-    if (slot >= 0) {
-        for (const auto& r : m_lists->srvs) {
-            if (NameMatches(r.name, name)) {
-                if (r.layoutType == nvrhi::ResourceType::RawBuffer_SRV)
-                    m_desc.bindings.push_back(nvrhi::BindingSetItem::RawBuffer_SRV(slot, BufferOrDummy(buffer, false)));
-                else
-                    m_desc.bindings.push_back(nvrhi::BindingSetItem::StructuredBuffer_SRV(slot, BufferOrDummy(buffer, false)));
-                break;
-            }
-        }
+    if (const auto* r = FindSRV(name)) {
+        if (r->layoutType == nvrhi::ResourceType::RawBuffer_SRV)
+            m_desc.bindings.push_back(nvrhi::BindingSetItem::RawBuffer_SRV(r->slot, BufferOrDummy(buffer, false)));
+        else
+            m_desc.bindings.push_back(nvrhi::BindingSetItem::StructuredBuffer_SRV(r->slot, BufferOrDummy(buffer, false)));
     }
     return *this;
 }
 
 BindingSetBuilder& BindingSetBuilder::BufferUAV(const char* name, nvrhi::IBuffer* buffer)
 {
-    int slot = FindUAVSlot(name);
-    if (slot >= 0) {
-        for (const auto& r : m_lists->uavs) {
-            if (NameMatches(r.name, name)) {
-                if (r.layoutType == nvrhi::ResourceType::RawBuffer_UAV)
-                    m_desc.bindings.push_back(nvrhi::BindingSetItem::RawBuffer_UAV(slot, BufferOrDummy(buffer, true)));
-                else
-                    m_desc.bindings.push_back(nvrhi::BindingSetItem::StructuredBuffer_UAV(slot, BufferOrDummy(buffer, true)));
-                break;
-            }
-        }
+    if (const auto* r = FindUAV(name)) {
+        if (r->layoutType == nvrhi::ResourceType::RawBuffer_UAV)
+            m_desc.bindings.push_back(nvrhi::BindingSetItem::RawBuffer_UAV(r->slot, BufferOrDummy(buffer, true)));
+        else
+            m_desc.bindings.push_back(nvrhi::BindingSetItem::StructuredBuffer_UAV(r->slot, BufferOrDummy(buffer, true)));
     }
     return *this;
 }

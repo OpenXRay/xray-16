@@ -2292,7 +2292,7 @@ void FrameGraphRenderer::SetupInspectorStage(FrameSetup& frame) {
                         bsb.ConstantBuffer("DebugPreviewParams", s_cb)
                            .Texture("t_source", srcTex)
                            .TextureUAV("u_output", dstTex);
-                        auto bindings = nvDevice->createBindingSet(bsb.Build(), s_layout);
+                        auto bindings = framegraph::GetPassResourceCache().GetOrCreateBindingSet(bsb.Build(), s_layout, nvDevice);
                         if (!bindings) return;
 
                         ctx->SetComputePipeline(s_pipeline.Get());
@@ -2922,6 +2922,9 @@ void FrameGraphRenderer::CollectVisibleGeometry() {
                 return false;
             IRenderable* renderable = spatial->dcast_Renderable();
             if (!renderable || renderable->renderable_HUD())
+                return false;
+            IRenderVisual* visual = renderable->GetRenderData().visual;
+            if (visual && (visual->getType() == MT_PARTICLE_EFFECT || visual->getType() == MT_PARTICLE_GROUP))
                 return false;
             sd.collect_stamp = collectStamp;
             renderable->renderable_Render(0, nullptr);
