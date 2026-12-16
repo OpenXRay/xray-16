@@ -10,6 +10,7 @@
 #include "../../../Externals/bc7enc_rdo/bc7decomp.h"
 #include <atomic>
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <thread>
 #include <mutex>
@@ -595,32 +596,33 @@ static const char* const NON_METALLIC_KEYWORDS[] = {
     "floor", "roof", "tile", "wall",
 };
 
-static bool IsNonMetallic(const xr_string& name) {
-    xr_string lower = name;
-    std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
-    for (const char* keyword : METALLIC_WHITELIST) {
-        if (lower.find(keyword) != xr_string::npos)
-            return false;
-    }
-    for (const char* keyword : NON_METALLIC_KEYWORDS) {
-        if (lower.find(keyword) != xr_string::npos)
+template <size_t N>
+static bool ContainsAny(const xr_string& s, const char* const (&keywords)[N]) {
+    for (const char* keyword : keywords) {
+        if (s.find(keyword) != xr_string::npos)
             return true;
     }
     return false;
 }
 
+static bool IsInFolder(const xr_string& path, const char* folder) {
+    const xr_string f(folder);
+    return path.find(f + "\\") == 0 || path.find(f + "/") == 0
+        || path.find("\\" + f + "\\") != xr_string::npos
+        || path.find("/" + f + "/") != xr_string::npos;
+}
+
+static xr_string ToLowerString(const xr_string& name) {
+    xr_string lower = name;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return lower;
+}
+
 static bool IsInBlacklistedFolder(const xr_string& path) {
     for (const char* folder : FOLDER_BLACKLIST) {
-        xr_string prefix1 = xr_string(folder) + "\\";
-        xr_string prefix2 = xr_string(folder) + "/";
-        if (path.find(prefix1) == 0 || path.find(prefix2) == 0) {
+        if (IsInFolder(path, folder))
             return true;
-        }
-        xr_string infix1 = xr_string("\\") + folder + "\\";
-        xr_string infix2 = xr_string("/") + folder + "/";
-        if (path.find(infix1) != xr_string::npos || path.find(infix2) != xr_string::npos) {
-            return true;
-        }
     }
     return false;
 }
@@ -850,10 +852,51 @@ struct ConvertedPBRTextures {
     bool success = false;
 };
 
-static void ZeroMetallicIfBlacklisted(ConvertedPBRTextures& converted, const xr_string& name) {
-    if (!converted.success || converted.metallicData.empty())
+static void CalibrateAIMaps(ConvertedPBRTextures& converted, const xr_string& name) {
+    if (!converted.success)
         return;
-    if (IsNonMetallic(name)) {
+
+    const xr_string lower = ToLowerString(name);
+    if (IsInFolder(lower, "act") || lower.find("act_") == 0) {
+        static const char* const ACT_SKIP_KEYWORDS[] = { "glass", "teeth", "grill", "exo" };
+        if (ContainsAny(lower, ACT_SKIP_KEYWORDS))
+            return;
+
+        static const char* const ACT_KEEP_METALLIC_KEYWORDS[] = { "armor", "antigas", "gasmask" };
+        const bool keepMetallic = ContainsAny(lower, METALLIC_WHITELIST)
+            || ContainsAny(lower, ACT_KEEP_METALLIC_KEYWORDS);
+        const bool isFace = lower.find("face") != xr_string::npos
+            || (lower.find("head") != xr_string::npos && !keepMetallic && lower.find("mask") == xr_string::npos);
+
+        if (!converted.metallicData.empty() && (isFace || !keepMetallic))
+            std::memset(converted.metallicData.data(), 0, converted.metallicData.size());
+
+        const size_t pixelCount = converted.roughnessData.size();
+        const bool hasAlbedo = converted.albedoData.size() >= pixelCount * 4;
+        for (size_t i = 0; i < pixelCount; ++i) {
+            float r = converted.roughnessData[i] / 255.0f;
+            if (isFace) {
+                r = 0.65f + 0.25f * r;
+                if (hasAlbedo) {
+                    const float lum = (0.2126f * converted.albedoData[i * 4 + 0]
+                        + 0.7152f * converted.albedoData[i * 4 + 1]
+                        + 0.0722f * converted.albedoData[i * 4 + 2]) / 255.0f;
+                    const float t = std::clamp((0.24f - lum) / 0.08f, 0.0f, 1.0f);
+                    r = std::max(r, 0.76f + 0.22f * t);
+                }
+            } else {
+                r = 0.72f + 0.24f * r;
+            }
+            converted.roughnessData[i] = static_cast<u8>(std::clamp(r * 255.0f + 0.5f, 0.0f, 255.0f));
+        }
+
+        Msg("~ [PBRTextureConverter] Calibrated character PBR (%s): %s", isFace ? "face" : "actor", name.c_str());
+        return;
+    }
+
+    if (!converted.metallicData.empty()
+        && !ContainsAny(lower, METALLIC_WHITELIST)
+        && ContainsAny(lower, NON_METALLIC_KEYWORDS)) {
         std::memset(converted.metallicData.data(), 0, converted.metallicData.size());
         Msg("~ [PBRTextureConverter] Forced metallic=0 for non-metallic material: %s", name.c_str());
     }
@@ -1438,7 +1481,7 @@ bool ConvertTexturesToPBR(
             Msg("~ [PBRTextureConverter] AI inference done: %s (%ux%u) [%lldms]",
                 inter.base_name.c_str(), converted.width, converted.height, infer_ms);
 
-            ZeroMetallicIfBlacklisted(converted, inter.base_name);
+            CalibrateAIMaps(converted, inter.base_name);
             ai_conversions++;
 
             ConvertedOutput output;
