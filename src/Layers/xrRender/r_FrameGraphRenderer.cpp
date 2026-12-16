@@ -1440,20 +1440,31 @@ void FrameGraphRenderer::SetupGeometryStage(FrameSetup& frame) {
             m_detailManager->CreateComputePipeline(m_device);
             m_detailManager->CreateInstanceGenPipeline(m_device);
 
-            if (!m_detailManager->perlin4dTexture) {
-                m_detailManager->CreatePerlin4DTexture(m_device->GetNVRHIDevice());
-            }
-            m_detailManager->LoadPerlin4DComputeShader(shaderLoader);
-            if (m_detailManager->perlin4dComputeShader) {
-                m_detailManager->CreatePerlin4DPipeline(m_device->GetNVRHIDevice());
-            }
-
             if (!m_detailManager->interactionTexture[0]) {
                 m_detailManager->CreateInteractionResources(m_device->GetNVRHIDevice());
             }
             m_detailManager->LoadInteractionComputeShader(shaderLoader);
             if (m_detailManager->interactionComputeShader) {
                 m_detailManager->CreateInteractionPipeline(m_device->GetNVRHIDevice());
+            }
+        }
+
+        if (m_detailManager && (!m_detailManager->perlin4dTexture[0] || !m_detailManager->perlin4dTexture[1] || !m_detailManager->perlin4dPipeline)) {
+            auto* shaderLoader = GEnv.Render->GetShaderLoader();
+            if (!m_detailManager->perlin4dTexture[0] || !m_detailManager->perlin4dTexture[1]) {
+                m_detailManager->CreatePerlin4DTexture(m_device->GetNVRHIDevice());
+            }
+            if (!m_detailManager->perlin4dComputeShader) {
+                m_detailManager->LoadPerlin4DComputeShader(shaderLoader);
+            }
+            if (m_detailManager->perlin4dComputeShader && !m_detailManager->perlin4dPipeline) {
+                m_detailManager->CreatePerlin4DPipeline(m_device->GetNVRHIDevice());
+            }
+        }
+        if (m_detailManager) {
+            m_detailManager->PreparePerlin4DFrame();
+            if (!m_detailManager->perlin4dInitialized && m_detailManager->CanDispatchPerlin4D()) {
+                passes::setupPerlin4DPass(*m_framegraph, m_device, m_detailManager.get(), Device.fTimeGlobal, m_gpuProfiler.get());
             }
         }
 
@@ -1932,6 +1943,12 @@ void FrameGraphRenderer::SetupLightingStage(FrameSetup& frame) {
         }
     }
 
+    if (m_detailManager && m_detailManager->perlin4dInitialized && m_detailManager->CanDispatchPerlin4D())
+    {
+        const float nextTime = Device.fTimeGlobal + std::clamp(Device.fTimeDelta, 0.0f, 0.05f);
+        passes::setupPerlin4DPass(*m_framegraph, m_device, m_detailManager.get(), nextTime, m_gpuProfiler.get());
+    }
+
     if (vsmPassesActive)
     {
         auto& vsmState = m_blackboard->get_or_add<passes::VSMState>();
@@ -2030,7 +2047,7 @@ void FrameGraphRenderer::SetupForwardStage(FrameSetup& frame) {
             height,
             m_blackboard->get_or_add<passes::SmokeTrailPassState>(),
             &m_lightingState,
-            m_detailManager ? m_detailManager->perlin4dTexture.Get() : nullptr
+            m_detailManager ? m_detailManager->GetPerlin4DReadTexture() : nullptr
         );
     }
 

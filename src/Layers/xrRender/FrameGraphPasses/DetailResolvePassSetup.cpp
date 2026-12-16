@@ -211,7 +211,7 @@ MaterialResolveOutput setupDetailResolvePass(
             bsb.BufferSRV("pulled_vertices", source.pulledVertices);
             bsb.BufferSRV("grass_object_tints", dm->cachedGrassTintsBuffer);
             bsb.BufferSRV("g_DetailPackets", frame.packets);
-            bsb.Texture("g_Perlin4D", dm->perlin4dTexture);
+            bsb.Texture("g_Perlin4D", dm->GetPerlin4DReadTexture());
             bsb.Texture("g_Interaction", dm->interactionTexture[dm->interactionCurrent]);
             bsb.Texture("g_InteractionPrev", dm->interactionTexture[dm->interactionCurrent ^ 1u]);
             bsb.Texture("g_VisID", visRT);

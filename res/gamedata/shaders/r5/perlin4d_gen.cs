@@ -10,7 +10,7 @@ cbuffer Perlin4DGenParams
 
 RWTexture3D<float4> g_output;
 
-[numthreads(8, 8, 8)]
+[numthreads(4, 4, 4)]
 void main(uint3 dtid : SV_DispatchThreadID)
 {
     if (any(dtid >= g_textureSize))
@@ -19,12 +19,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
     float3 uvw = float3(dtid) / float(g_textureSize);
     float4 p = float4(uvw * g_tileScale, g_time);
 
-    float dx = fbm4D(p);
-    float dy = fbm4D(p + float4(31.416, -47.853, 12.679, 0.0));
-    float dz = fbm4D(p + float4(-17.236, 53.147, -28.912, 0.0));
+    float3 d = fbm4D3Tileable(p, max(uint(g_tileScale), 1u));
 
-    g_output[dtid] = float4(dx * 0.5 + 0.5,
-                             dy * 0.5 + 0.5,
-                             dz * 0.5 + 0.5,
-                             1.0);
+    g_output[dtid] = float4(d * 0.5 + 0.5, 1.0);
 }

@@ -422,7 +422,7 @@ void renderSwGrass(fg::RenderContext* ctx, const SwGrassPassData& data)
         bsb.BufferSRV("g_DetailPackets", frame.packets);
         bsb.BufferSRV("prepared_blades", frame.prepared[lod]);
         bsb.BufferSRV("g_DrawArgs", frame.drawArgs[lod]);
-        bsb.Texture("g_Perlin4D", dm->perlin4dTexture);
+        bsb.Texture("g_Perlin4D", dm->GetPerlin4DReadTexture());
         bsb.Texture("g_Interaction", dm->interactionTexture[dm->interactionCurrent]);
         bsb.BufferUAV("g_VisBuffer", state.swVisBuffer);
         auto bindingSet = cache.GetOrCreateBindingSet(bsb.Build(), state.swGrassLayout, nvDevice);
@@ -697,7 +697,7 @@ void renderVisibilityRaster(
                 bsb.BufferSRV("pulled_vertices", source.pulledVertices);
                 bsb.BufferSRV("g_DetailPackets", frame.packets);
                 bsb.BufferSRV("prepared_blades", prepared ? prepared : frame.prepared[0].Get());
-                bsb.Texture("g_Perlin4D", detailManager->perlin4dTexture);
+                bsb.Texture("g_Perlin4D", detailManager->GetPerlin4DReadTexture());
                 bsb.Texture("g_Interaction", detailManager->interactionTexture[detailManager->interactionCurrent]);
                 auto bindingSet = cache.GetOrCreateBindingSet(bsb.Build(), layout, nvDevice);
                 if (bindingSet)

@@ -974,12 +974,16 @@ void FGDetailManager::DestroyGPUBuffers()
     pulledVertexBuffer = nullptr;
     ReleaseBuildDetailsTextures();
 
-    perlin4dTexture = nullptr;
+    perlin4dTexture[0] = nullptr;
+    perlin4dTexture[1] = nullptr;
     perlin4dComputeShader = nullptr;
     perlin4dBindingLayout = nullptr;
     perlin4dPipeline = nullptr;
     perlin4dCB = fg::BufferHandle();
-    perlin4dLastTime = -1.0f;
+    perlin4dReadIndex = 0;
+    perlin4dWriteIndex = 0;
+    perlin4dLastWrittenIndex = 0;
+    perlin4dInitialized = false;
 
     interactionTexture[0] = nullptr;
     interactionTexture[1] = nullptr;
@@ -1048,7 +1052,7 @@ void FGDetailManager::InvalidateShadersAndPipelines()
     perlin4dComputeShader = nullptr;
     perlin4dBindingLayout = nullptr;
     perlin4dPipeline = nullptr;
-    perlin4dLastTime = -1.0f;
+    perlin4dInitialized = false;
 
     interactionComputeShader = nullptr;
     interactionBindingLayout = nullptr;
@@ -1063,26 +1067,34 @@ bool FGDetailManager::CreatePerlin4DTexture(nvrhi::IDevice* device)
     if (!device)
         return false;
 
-    nvrhi::TextureDesc desc;
-    desc.width            = PERLIN4D_TEXTURE_SIZE;
-    desc.height           = PERLIN4D_TEXTURE_SIZE;
-    desc.depth            = PERLIN4D_TEXTURE_SIZE;
-    desc.dimension        = nvrhi::TextureDimension::Texture3D;
-    desc.format           = nvrhi::Format::RGBA16_FLOAT;
-    desc.isUAV            = true;
-    desc.initialState     = nvrhi::ResourceStates::NonPixelShaderResource;
-    desc.keepInitialState = true;
-    desc.debugName        = "Perlin4DVolume";
-
-    perlin4dTexture = device->createTexture(desc);
-    if (!perlin4dTexture)
+    for (u32 i = 0; i < 2; ++i)
     {
-        Msg("! [FGDetailManager] Failed to create Perlin4D volume texture");
-        return false;
+        nvrhi::TextureDesc desc;
+        desc.width            = PERLIN4D_TEXTURE_SIZE;
+        desc.height           = PERLIN4D_TEXTURE_SIZE;
+        desc.depth            = PERLIN4D_TEXTURE_SIZE;
+        desc.dimension        = nvrhi::TextureDimension::Texture3D;
+        desc.format           = nvrhi::Format::RGBA16_FLOAT;
+        desc.isUAV            = true;
+        desc.initialState     = nvrhi::ResourceStates::NonPixelShaderResource;
+        desc.keepInitialState = true;
+        desc.debugName        = i == 0 ? "Perlin4DVolume0" : "Perlin4DVolume1";
+
+        perlin4dTexture[i] = device->createTexture(desc);
+        if (!perlin4dTexture[i])
+        {
+            Msg("! [FGDetailManager] Failed to create Perlin4D volume texture %u", i);
+            return false;
+        }
     }
 
-    Msg("* [FGDetailManager] Perlin4D volume texture created (%u^3 RGBA16F, %u KB)",
-        PERLIN4D_TEXTURE_SIZE, PERLIN4D_TEXTURE_SIZE * PERLIN4D_TEXTURE_SIZE * PERLIN4D_TEXTURE_SIZE * 8 / 1024);
+    perlin4dReadIndex = 0;
+    perlin4dWriteIndex = 0;
+    perlin4dLastWrittenIndex = 0;
+    perlin4dInitialized = false;
+
+    Msg("* [FGDetailManager] Perlin4D volume textures created (2x %u^3 RGBA16F, %u KB)",
+        PERLIN4D_TEXTURE_SIZE, 2 * PERLIN4D_TEXTURE_SIZE * PERLIN4D_TEXTURE_SIZE * PERLIN4D_TEXTURE_SIZE * 8 / 1024);
 
     return true;
 }
@@ -1144,11 +1156,23 @@ bool FGDetailManager::CreatePerlin4DPipeline(nvrhi::IDevice* device)
     return true;
 }
 
+void FGDetailManager::PreparePerlin4DFrame()
+{
+    if (!perlin4dInitialized)
+    {
+        perlin4dReadIndex = 0;
+        perlin4dWriteIndex = 0;
+        return;
+    }
+    perlin4dReadIndex = perlin4dLastWrittenIndex;
+    perlin4dWriteIndex = perlin4dReadIndex ^ 1u;
+}
+
 void FGDetailManager::DispatchPerlin4DCompute(nvrhi::ICommandList* cmdList, nvrhi::IDevice* device, float time)
 {
-    if (!perlin4dPipeline || !perlin4dTexture || !perlin4dCB.IsValid())
+    nvrhi::ITexture* outputTex = GetPerlin4DWriteTexture();
+    if (!perlin4dPipeline || !outputTex || !perlin4dCB.IsValid())
         return;
-    perlin4dLastTime = time;
 
     struct Perlin4DGenParams
     {
@@ -1172,15 +1196,20 @@ void FGDetailManager::DispatchPerlin4DCompute(nvrhi::ICommandList* cmdList, nvrh
         return;
     framegraph::BindingSetBuilder bsb(*perlin4dRefl, device, "Detail.Perlin4D");
     bsb.ConstantBuffer("Perlin4DGenParams", renderDevice->GetNativeBuffer(perlin4dCB))
-       .TextureUAV("g_output", perlin4dTexture);
+       .TextureUAV("g_output", outputTex);
     auto bindSet = framegraph::GetPassResourceCache().GetOrCreateBindingSet(bsb.Build(), perlin4dBindingLayout, device);
+    if (!bindSet)
+        return;
 
     nvrhi::ComputeState cs;
     cs.pipeline = perlin4dPipeline;
     cs.bindings = { bindSet };
     cmdList->setComputeState(cs);
 
-    cmdList->dispatch(PERLIN4D_TEXTURE_SIZE / 8, PERLIN4D_TEXTURE_SIZE / 8, PERLIN4D_TEXTURE_SIZE / 8);
+    cmdList->dispatch(PERLIN4D_TEXTURE_SIZE / 4, PERLIN4D_TEXTURE_SIZE / 4, PERLIN4D_TEXTURE_SIZE / 4);
+
+    perlin4dLastWrittenIndex = perlin4dWriteIndex;
+    perlin4dInitialized = true;
 }
 
 bool FGDetailManager::CreateInteractionResources(nvrhi::IDevice* device)
@@ -1572,7 +1601,7 @@ void FGDetailManager::DispatchCulling(
     if (!frame.source || frame.source->chunks.empty())
         return;
     R_ASSERT2(computePipeline && slotCullPipeline && slotArgsPipeline && visibilityArgsPipeline &&
-        perlin4dTexture && interactionTexture[interactionCurrent], "[DetailManager] culling resources unavailable");
+        GetPerlin4DReadTexture() && interactionTexture[interactionCurrent], "[DetailManager] culling resources unavailable");
     R_ASSERT2(m_cullSourceLayout == frame.source->bindingLayout, "[DetailManager] culling source layout mismatch");
     auto* renderDevice = GEnv.Render->GetRenderDevice();
     auto& params = frame.cullParams;
@@ -1642,7 +1671,7 @@ void FGDetailManager::DispatchCulling(
             .BufferSRV("g_slot_aabbs", frame.source->slots)
             .Texture("g_hiz_pyramid", hiZPyramid)
             .BufferSRV("g_detail_models", frame.source->models)
-            .Texture("g_Perlin4D", perlin4dTexture)
+            .Texture("g_Perlin4D", GetPerlin4DReadTexture())
             .Texture("g_Interaction", interactionTexture[interactionCurrent])
             .BufferUAV("g_visible_lod0", frame.visible[0])
             .BufferUAV("g_indirect_args_lod0", frame.drawArgs[0])

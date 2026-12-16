@@ -1621,7 +1621,7 @@ bool RTAccelStructManager::EnsureBuildResources(FGDetailManager* detail, bool ne
         (stats.visibleLOD0Count || stats.visibleLOD1Count || stats.visibleLOD2Count);
     if (waved || staticDetail || procedural)
     {
-        if (!detail->visibilityFrame || !detail->perlin4dTexture ||
+        if (!detail->visibilityFrame || !detail->GetPerlin4DReadTexture() ||
             !detail->interactionTexture[0] || !detail->interactionTexture[1])
             return false;
     }
@@ -1653,7 +1653,7 @@ bool RTAccelStructManager::EnsureBuildResources(FGDetailManager* detail, bool ne
     const u32 counts[] = { stats.visibleLOD0Count, stats.visibleLOD1Count, stats.visibleLOD2Count };
     if (!counts[0] && !counts[1] && !counts[2])
         return true;
-    if (!source.bindingLayout || !source.descriptorTable || !detail->perlin4dTexture)
+    if (!source.bindingLayout || !source.descriptorTable || !detail->GetPerlin4DReadTexture())
         return false;
     for (u32 i = 0; i < 3; ++i)
     {
@@ -1703,7 +1703,7 @@ void RTAccelStructManager::PrepareGrass(RTSceneGeneration& scene, FGDetailManage
     const bool pulled = waved || staticDetail;
     if (!procedural && !pulled)
         return;
-    scene.grassWind = detail->perlin4dTexture;
+    scene.grassWind = detail->GetPerlin4DReadTextureHandle();
     for (u32 i = 0; i < 2; ++i)
         scene.grassInteraction[i] = detail->interactionTexture[i];
     if (pulled && maximum == 0)
@@ -2271,7 +2271,7 @@ bool RTAccelStructManager::RefreshPose(GPUCullingManager* gpu, FGDetailManager* 
         if (!pulledStable(scene.detailMeshJobs, FGDetailManager::VIS_KIND_MESH, stats.visibleBillboardCount) ||
             !pulledStable(scene.staticDetailJobs, FGDetailManager::VIS_KIND_DECAL, stats.visibleDecalCount))
             return false;
-        scene.grassWind = detail->perlin4dTexture;
+        scene.grassWind = detail->GetPerlin4DReadTextureHandle();
         for (u32 i = 0; i < 2; ++i)
             scene.grassInteraction[i] = detail->interactionTexture[i];
         if (!scene.grassWind || !scene.grassInteraction[0] || !scene.grassInteraction[1])

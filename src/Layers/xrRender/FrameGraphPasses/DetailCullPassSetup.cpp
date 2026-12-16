@@ -79,6 +79,71 @@ void DetailPassResources::Refresh(const FrameGraph& fg)
         latest(*handle);
 }
 
+struct Perlin4DPassData
+{
+    fg::RenderDevice* device;
+    fg::FGDetailManager* detailManager;
+    float time;
+    xray::profiler::GPUProfiler* gpuProfiler;
+    VirtualResourceHandle output;
+};
+
+VirtualResourceHandle setupPerlin4DPass(
+    FrameGraph& fg,
+    fg::RenderDevice* device,
+    fg::FGDetailManager* detailManager,
+    float time,
+    xray::profiler::GPUProfiler* gpuProfiler)
+{
+    if (!device || !detailManager || !detailManager->CanDispatchPerlin4D())
+        return VirtualResourceHandle();
+
+    nvrhi::ITexture* writeTex = detailManager->GetPerlin4DWriteTexture();
+    if (!writeTex)
+        return VirtualResourceHandle();
+
+    const auto& native = writeTex->getDesc();
+    ResourceDesc desc;
+    desc.type = ResourceDesc::Type::Texture3D;
+    desc.width = native.width;
+    desc.height = native.height;
+    desc.depth = native.depth;
+    desc.mipLevels = native.mipLevels;
+    desc.arraySize = native.arraySize;
+    desc.format = native.format;
+    desc.isUAV = native.isUAV;
+    desc.isTransient = false;
+    desc.debugName = native.debugName.c_str();
+    VirtualResourceHandle perlinHandle = fg.ImportTexture(native.debugName.c_str(), writeTex, desc);
+
+    VirtualResourceHandle result;
+    fg.addCallbackPass<Perlin4DPassData>(
+        "Perlin4DGen",
+        [&](FrameGraph& builder, PassHandle passHandle, Perlin4DPassData& data)
+        {
+            RenderPassBuilder passBuilder(builder, passHandle);
+            passBuilder.asyncCompute();
+            passBuilder.sideEffects();
+            data.device = device;
+            data.detailManager = detailManager;
+            data.time = time;
+            data.gpuProfiler = gpuProfiler;
+            data.output = passBuilder.write(perlinHandle, ResourceState::UnorderedAccess);
+            result = data.output;
+        },
+        [](const Perlin4DPassData& data, const FrameGraph& fg, fg::RenderContext* ctx)
+        {
+            ZoneScoped;
+            ZoneName("Perlin4DGen", 11);
+            auto* cmdList = ctx->GetCommandList();
+            auto* nvDevice = data.device ? data.device->GetNVRHIDevice() : nullptr;
+            if (!cmdList || !nvDevice || !data.detailManager)
+                return;
+            data.detailManager->DispatchPerlin4DCompute(cmdList, nvDevice, data.time);
+        });
+    return result;
+}
+
 DetailPassResources setupDetailCullPass(
     FrameGraph& fg,
     fg::RenderDevice* device,
@@ -151,7 +216,7 @@ DetailPassResources setupDetailCullPass(
     result.packets = importBuffer(frame.packets);
     result.swDispatch = importBuffer(frame.swDispatch);
     result.tints = importBuffer(detailManager->cachedGrassTintsBuffer);
-    result.perlin = importTexture(detailManager->perlin4dTexture);
+    result.perlin = importTexture(detailManager->GetPerlin4DReadTexture());
     for (u32 i = 0; i < 2; ++i)
         result.interaction[i] = importTexture(detailManager->interactionTexture[i]);
 
@@ -209,7 +274,7 @@ DetailPassResources setupDetailCullPass(
             if (result.tints.is_valid())
                 result.tints = passBuilder.write(result.tints, ResourceState::CopyDest);
             if (result.perlin.is_valid())
-                result.perlin = passBuilder.readWrite(result.perlin, ResourceState::UnorderedAccess);
+                passBuilder.read(result.perlin, ResourceState::ShaderResource);
             for (auto& handle : result.interaction)
                 if (handle.is_valid())
                     handle = passBuilder.readWrite(handle, ResourceState::UnorderedAccess);
@@ -274,14 +339,6 @@ DetailPassResources setupDetailCullPass(
                 data.detailState->detailDataUploaded = true;
             }
             dm->UploadGrassTints(cmdList);
-            if (dm->perlin4dPipeline && dm->ShouldDispatchPerlin4D(Device.fTimeGlobal))
-            {
-                if (data.gpuProfiler)
-                    data.gpuProfiler->BeginPass(cmdList, "DetailCull.Perlin");
-                dm->DispatchPerlin4DCompute(cmdList, nvDevice, Device.fTimeGlobal);
-                if (data.gpuProfiler)
-                    data.gpuProfiler->EndPass(cmdList, "DetailCull.Perlin");
-            }
             if (dm->interactionPipeline)
             {
                 if (data.gpuProfiler)

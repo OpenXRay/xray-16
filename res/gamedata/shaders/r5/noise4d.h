@@ -102,4 +102,95 @@ float3 turbulenceDisplace(float3 worldPos, float evolution,
     return disp * amount * falloff;
 }
 
+float _grad4Dot(uint h, float4 d)
+{
+    uint4 bits = uint4(h, h >> 1u, h >> 2u, h >> 3u) & 1u;
+    float4 sd = asfloat(asuint(d) ^ (bits << 31u));
+    return (sd.x + sd.y) + (sd.z + sd.w);
+}
+
+float3 _grad4Dot3(uint h, float4 d)
+{
+    return float3(
+        _grad4Dot(h, d),
+        _grad4Dot(h >> 8u, d),
+        _grad4Dot(h >> 16u, d)
+    );
+}
+
+float3 _perlin4DSlice3(
+    uint h000, uint h100, uint h010, uint h110,
+    uint h001, uint h101, uint h011, uint h111,
+    uint wHash, float4 f, float3 u)
+{
+    float3 nx00 = lerp(_grad4Dot3(_pcg(h000 ^ wHash), f - float4(0, 0, 0, 0)),
+                       _grad4Dot3(_pcg(h100 ^ wHash), f - float4(1, 0, 0, 0)), u.x);
+    float3 nx10 = lerp(_grad4Dot3(_pcg(h010 ^ wHash), f - float4(0, 1, 0, 0)),
+                       _grad4Dot3(_pcg(h110 ^ wHash), f - float4(1, 1, 0, 0)), u.x);
+    float3 nxy0 = lerp(nx00, nx10, u.y);
+
+    float3 nx01 = lerp(_grad4Dot3(_pcg(h001 ^ wHash), f - float4(0, 0, 1, 0)),
+                       _grad4Dot3(_pcg(h101 ^ wHash), f - float4(1, 0, 1, 0)), u.x);
+    float3 nx11 = lerp(_grad4Dot3(_pcg(h011 ^ wHash), f - float4(0, 1, 1, 0)),
+                       _grad4Dot3(_pcg(h111 ^ wHash), f - float4(1, 1, 1, 0)), u.x);
+    float3 nxy1 = lerp(nx01, nx11, u.y);
+
+    return lerp(nxy0, nxy1, u.z);
+}
+
+float3 perlin4D3Tileable(float4 p, uint period)
+{
+    int4 i = int4(floor(p));
+    float4 f = p - floor(p);
+    float4 u = _quintic(f);
+
+    uint mask = period - 1u;
+    uint x0 = uint(i.x) & mask;
+    uint x1 = (x0 + 1u) & mask;
+    uint y0 = uint(i.y) & mask;
+    uint y1 = (y0 + 1u) & mask;
+    uint z0 = uint(i.z) & mask;
+    uint z1 = (z0 + 1u) & mask;
+    uint w0 = asuint(i.w);
+    uint w1 = asuint(i.w + 1);
+
+    uint hx0 = _pcg(x0);
+    uint hx1 = _pcg(x1);
+
+    uint hxy00 = _pcg(hx0 ^ y0);
+    uint hxy10 = _pcg(hx1 ^ y0);
+    uint hxy01 = _pcg(hx0 ^ y1);
+    uint hxy11 = _pcg(hx1 ^ y1);
+
+    uint h000 = _pcg(hxy00 ^ z0);
+    uint h100 = _pcg(hxy10 ^ z0);
+    uint h010 = _pcg(hxy01 ^ z0);
+    uint h110 = _pcg(hxy11 ^ z0);
+    uint h001 = _pcg(hxy00 ^ z1);
+    uint h101 = _pcg(hxy10 ^ z1);
+    uint h011 = _pcg(hxy01 ^ z1);
+    uint h111 = _pcg(hxy11 ^ z1);
+
+    float3 nxyz_w0 = _perlin4DSlice3(h000, h100, h010, h110, h001, h101, h011, h111, w0, f, u.xyz);
+    float3 nxyz_w1 = _perlin4DSlice3(h000, h100, h010, h110, h001, h101, h011, h111, w1, float4(f.xyz, f.w - 1.0f), u.xyz);
+
+    return lerp(nxyz_w0, nxyz_w1, u.w) * 0.5f;
+}
+
+float3 fbm4D3Tileable(float4 p, uint basePeriod)
+{
+    float3 sum = 0.0f;
+    float amp = 1.0f;
+    float freq = 1.0f;
+    uint period = basePeriod;
+    for (int i = 0; i < 3; i++)
+    {
+        sum += amp * perlin4D3Tileable(p * freq, period);
+        freq *= 2.0f;
+        period <<= 1u;
+        amp *= 0.5f;
+    }
+    return sum;
+}
+
 #endif

@@ -45,6 +45,13 @@ public:
     void Refresh(const framegraph::FrameGraph& fg);
 };
 
+framegraph::VirtualResourceHandle setupPerlin4DPass(
+    framegraph::FrameGraph& fg,
+    fg::RenderDevice* device,
+    fg::FGDetailManager* detailManager,
+    float time,
+    xray::profiler::GPUProfiler* gpuProfiler);
+
 DetailPassResources setupDetailCullPass(
     framegraph::FrameGraph& fg,
     fg::RenderDevice* device,

@@ -255,14 +255,17 @@ public:
     nvrhi::BindingLayoutHandle visibilityArgsBindingLayout;
     nvrhi::ComputePipelineHandle visibilityArgsPipeline;
 
-    nvrhi::TextureHandle perlin4dTexture;
+    nvrhi::TextureHandle perlin4dTexture[2];
     static constexpr u32 PERLIN4D_TEXTURE_SIZE = 32;
 
     nvrhi::ShaderHandle perlin4dComputeShader;
     nvrhi::BindingLayoutHandle perlin4dBindingLayout;
     nvrhi::ComputePipelineHandle perlin4dPipeline;
     fg::BufferHandle perlin4dCB;
-    float perlin4dLastTime = -1.0f;
+    u32 perlin4dReadIndex = 0;
+    u32 perlin4dWriteIndex = 0;
+    u32 perlin4dLastWrittenIndex = 0;
+    bool perlin4dInitialized = false;
 
     static constexpr u32 INTERACTION_TEXTURE_SIZE = 1024;
     static constexpr float INTERACTION_TEXEL_SIZE = 0.0625f;
@@ -477,10 +480,13 @@ public:
     bool CreatePerlin4DTexture(nvrhi::IDevice* device);
     bool LoadPerlin4DComputeShader(class framegraph::ShaderLoader* shaderLoader);
     bool CreatePerlin4DPipeline(nvrhi::IDevice* device);
-    bool ShouldDispatchPerlin4D(float time) const
+    void PreparePerlin4DFrame();
+    nvrhi::ITexture* GetPerlin4DReadTexture() const { return perlin4dTexture[perlin4dReadIndex].Get(); }
+    nvrhi::ITexture* GetPerlin4DWriteTexture() const { return perlin4dTexture[perlin4dWriteIndex].Get(); }
+    nvrhi::TextureHandle GetPerlin4DReadTextureHandle() const { return perlin4dTexture[perlin4dReadIndex]; }
+    bool CanDispatchPerlin4D() const
     {
-        return perlin4dPipeline && perlin4dTexture && perlin4dCB.IsValid()
-            && (perlin4dLastTime < 0.0f || fabsf(time - perlin4dLastTime) >= 0.05f);
+        return perlin4dPipeline && perlin4dTexture[0] && perlin4dTexture[1] && perlin4dCB.IsValid();
     }
     void DispatchPerlin4DCompute(nvrhi::ICommandList* cmdList, nvrhi::IDevice* device, float time);
 
