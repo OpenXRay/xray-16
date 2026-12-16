@@ -102,19 +102,23 @@ float DisneyDiffuse(float NdotV, float NdotL, float LdotH, float roughness)
 
 float DirectionalAlbedo(float NdotV, float roughness)
 {
-    float a = roughness;
-    float r = 1.0f - a;
-    return 1.0f - (1.0f - NdotV) * pow(1.0f - r, 5.0f)
-         - a * (0.1f + 0.9f * pow(1.0f - NdotV, 2.0f));
+    float mu = saturate(NdotV), r = saturate(roughness), om = 1.0f - mu;
+    float loss = r * r * (1.0953f - 0.9411f * mu + r * (-0.4450f + 1.0261f * mu) - 0.3005f * om * om);
+    return clamp(1.0f - loss, 0.05f, 1.0f);
 }
 
 float3 MultiscatterCompensation(float3 F0, float NdotV, float NdotL, float roughness)
 {
-    float Eo = DirectionalAlbedo(NdotV, roughness);
-    float Ei = DirectionalAlbedo(NdotL, roughness);
-    float Eavg = F0.r * 0.2126f + F0.g * 0.7152f + F0.b * 0.0722f;
-    float denom = 1.0f - Eavg * (1.0f - Eo);
-    return (1.0f - Eo) * (1.0f - Ei) / max(denom, 0.001f) * F0;
+    float Eo = DirectionalAlbedo(NdotV, roughness), Ei = DirectionalAlbedo(NdotL, roughness);
+    float r = saturate(roughness);
+    // Exact cosine-weighted hemisphere integral 2 * int_0^1 mu * DirectionalAlbedo(mu, r) dmu.
+    float Eavg = clamp(1.0f - r * r * (0.4178f + 0.2391f * r), 0.05f, 1.0f);
+    float oneMinusEavg = 1.0f - Eavg;
+    if (oneMinusEavg <= 1e-5f)
+        return 0.0f;
+    float fms = (1.0f - Eo) * (1.0f - Ei) / (PI * oneMinusEavg);
+    float3 Favg = F0 + (1.0f - F0) * (1.0f / 21.0f);
+    return fms * (Favg * Favg * Eavg) / max(1.0f - Favg * oneMinusEavg, 1e-4f);
 }
 
 struct PBRDirectTerms
@@ -152,9 +156,8 @@ PBRDirectTerms PBRDirectLightingTerms(
         ? LambertianDiffuse()
         : DisneyDiffuse(NdotV, NdotL, LdotH, roughness);
 
-    float3 F_in = F_Schlick(NdotL, F0);
-    float3 F_out = F_Schlick(NdotV, F0);
-    float3 kD = (1.0f - F_in) * (1.0f - F_out) * (1.0f - metallic);
+    float3 F = F_Schlick(HdotV, F0);
+    float3 kD = (1.0f - F) * (1.0f - metallic);
     float3 diffuse = kD * albedo * fd;
 
     PBRDirectTerms terms;
