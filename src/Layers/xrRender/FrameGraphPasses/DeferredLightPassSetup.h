@@ -76,6 +76,8 @@ public:
     framegraph::VirtualResourceHandle skySpecular;
     framegraph::VirtualResourceHandle skyDFG;
     framegraph::VirtualResourceHandle skyProbes;
+    framegraph::VirtualResourceHandle skyProbeBricks;
+    framegraph::VirtualResourceHandle skyFineProbes;
     LocalShadowOutput localShadow;
     RenderDevice* device = nullptr;
     DeferredLightPassState* state = nullptr;

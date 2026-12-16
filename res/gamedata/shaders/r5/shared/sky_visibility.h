@@ -8,12 +8,17 @@
 #define SKY_PROBE_FAIL_SHIFT 1u
 #define SKY_PROBE_FAIL_UNREACHABLE 1u
 #define SKY_PROBE_FAIL_STUCK 2u
+#define SKY_PROBE_FLAG_STRUCTURE 8u
 #define SKY_PROBE_DEPTH_RES 4
 #define SKY_PROBE_DEPTH_TEXELS 16
-#define SKY_PROBE_DEPTH_RANGE 3.0
-#define SKY_PROBE_DEPTH_SHARPNESS 6.0
+#define SKY_PROBE_FINE_DEPTH_RES 8
+#define SKY_PROBE_FINE_DEPTH_TEXELS 64
+#define SKY_PROBE_FINE_SUBDIV 4u
+#define SKY_PROBE_FINE_BRICK_SIDE 5u
+#define SKY_PROBE_FINE_BRICK_PROBES 125u
+#define SKY_PROBE_BRICK_NONE 0xFFFFFFFFu
+#define SKY_PROBE_DEPTH_SCALE 0.35
 #define SKY_PROBE_DEPTH_BACKFACE_SCALE 0.2
-#define SKY_PROBE_VISIBILITY_FLOOR 0.05
 
 struct SkyProbeRecord
 {
@@ -22,6 +27,19 @@ struct SkyProbeRecord
     uint4 depthSigma;
 };
 
+struct SkyFineProbeRecord
+{
+    uint visibility[4];
+    uint depthMean[16];
+    uint depthSigma[16];
+};
+
+float SkyProbeWarpDepth(float distance, float spacing)
+{
+    float c = SKY_PROBE_DEPTH_SCALE * spacing;
+    return distance / (distance + c);
+}
+
 float2 SkyProbeSignNotZero(float2 v)
 {
     return float2(v.x >= 0.0 ? 1.0 : -1.0, v.y >= 0.0 ? 1.0 : -1.0);
@@ -29,7 +47,10 @@ float2 SkyProbeSignNotZero(float2 v)
 
 float2 SkyProbeOctEncode(float3 direction)
 {
-    float2 p = direction.xz / (abs(direction.x) + abs(direction.y) + abs(direction.z));
+    float denom = abs(direction.x) + abs(direction.y) + abs(direction.z);
+    if (denom < 1e-6)
+        return float2(0.0, 0.0);
+    float2 p = direction.xz / denom;
     if (direction.y < 0.0)
         p = (1.0 - abs(p.yx)) * SkyProbeSignNotZero(p);
     return p;
@@ -43,10 +64,10 @@ float3 SkyProbeOctDecode(float2 e)
     return normalize(v);
 }
 
-float3 SkyProbeDepthTexelDirection(uint texel)
+float3 SkyProbeDepthTexelDirectionRes(uint texel, uint res)
 {
-    float2 t = float2(texel % SKY_PROBE_DEPTH_RES, texel / SKY_PROBE_DEPTH_RES);
-    return SkyProbeOctDecode((t + 0.5) * (2.0 / SKY_PROBE_DEPTH_RES) - 1.0);
+    float2 t = float2(texel % res, texel / res);
+    return SkyProbeOctDecode((t + 0.5) * (2.0 / float(res)) - 1.0);
 }
 
 uint SkyProbePackUnorm4(float4 v)
@@ -55,14 +76,14 @@ uint SkyProbePackUnorm4(float4 v)
     return q.x | (q.y << 8) | (q.z << 16) | (q.w << 24);
 }
 
-float SkyProbeUnpackUnorm(uint4 packed, uint texel)
+float SkyProbeUnpackByte(uint word, uint texel)
 {
-    return float((packed[texel >> 2] >> ((texel & 3u) * 8u)) & 0xFFu) * (1.0 / 255.0);
+    return float((word >> ((texel & 3u) * 8u)) & 0xFFu) * (1.0 / 255.0);
 }
 
-int2 SkyProbeOctWrap(int2 t)
+int2 SkyProbeOctWrapRes(int2 t, int res)
 {
-    int last = SKY_PROBE_DEPTH_RES - 1;
+    int last = res - 1;
     if (t.x < 0)
         t = int2(0, last - t.y);
     else if (t.x > last)
@@ -76,11 +97,20 @@ int2 SkyProbeOctWrap(int2 t)
 
 float2 SkyProbeDepthTexel(SkyProbeRecord record, int2 t)
 {
-    int2 w = SkyProbeOctWrap(t);
+    int2 w = SkyProbeOctWrapRes(t, SKY_PROBE_DEPTH_RES);
     uint texel = uint(w.x + w.y * SKY_PROBE_DEPTH_RES);
-    float mean = SkyProbeUnpackUnorm(record.depthMean, texel);
-    float sigma = SkyProbeUnpackUnorm(record.depthSigma, texel) * 0.5;
-    return float2(mean, sigma * sigma + mean * mean);
+    float mean = SkyProbeUnpackByte(record.depthMean[texel >> 2], texel);
+    float sigma = SkyProbeUnpackByte(record.depthSigma[texel >> 2], texel) * 0.5;
+    return float2(mean, sigma);
+}
+
+float2 SkyFineProbeDepthTexel(SkyFineProbeRecord record, int2 t)
+{
+    int2 w = SkyProbeOctWrapRes(t, SKY_PROBE_FINE_DEPTH_RES);
+    uint texel = uint(w.x + w.y * SKY_PROBE_FINE_DEPTH_RES);
+    float mean = SkyProbeUnpackByte(record.depthMean[texel >> 2], texel);
+    float sigma = SkyProbeUnpackByte(record.depthSigma[texel >> 2], texel) * 0.5;
+    return float2(mean, sigma);
 }
 
 float2 SkyProbeDepthMoments(SkyProbeRecord record, float3 direction)
@@ -88,37 +118,51 @@ float2 SkyProbeDepthMoments(SkyProbeRecord record, float3 direction)
     float2 coord = (SkyProbeOctEncode(direction) * 0.5 + 0.5) * SKY_PROBE_DEPTH_RES - 0.5;
     int2 base = int2(floor(coord));
     float2 f = coord - float2(base);
-    float2 m00 = SkyProbeDepthTexel(record, base);
-    float2 m10 = SkyProbeDepthTexel(record, base + int2(1, 0));
-    float2 m01 = SkyProbeDepthTexel(record, base + int2(0, 1));
-    float2 m11 = SkyProbeDepthTexel(record, base + int2(1, 1));
-    return lerp(lerp(m00, m10, f.x), lerp(m01, m11, f.x), f.y);
+    return lerp(lerp(SkyProbeDepthTexel(record, base), SkyProbeDepthTexel(record, base + int2(1, 0)), f.x),
+        lerp(SkyProbeDepthTexel(record, base + int2(0, 1)), SkyProbeDepthTexel(record, base + int2(1, 1)), f.x), f.y);
 }
 
-float SkyProbeChebyshevDetailed(SkyProbeRecord record, float3 probePosition, float3 samplePosition, float spacing,
+float2 SkyFineProbeDepthMoments(SkyFineProbeRecord record, float3 direction)
+{
+    float2 coord = (SkyProbeOctEncode(direction) * 0.5 + 0.5) * SKY_PROBE_FINE_DEPTH_RES - 0.5;
+    int2 base = int2(floor(coord));
+    float2 f = coord - float2(base);
+    return lerp(lerp(SkyFineProbeDepthTexel(record, base), SkyFineProbeDepthTexel(record, base + int2(1, 0)), f.x),
+        lerp(SkyFineProbeDepthTexel(record, base + int2(0, 1)), SkyFineProbeDepthTexel(record, base + int2(1, 1)), f.x), f.y);
+}
+
+float SkyProbeChebyshevFromMoments(float2 moments, float pointDistance, float spacing, out float4 detail)
+{
+    float c = SKY_PROBE_DEPTH_SCALE * spacing;
+    float warpedDist = pointDistance / (pointDistance + c);
+    float tolWarp = (c / ((pointDistance + c) * (pointDistance + c))) * (0.04 * spacing);
+    float variance = moments.y * moments.y + tolWarp * tolWarp;
+    float meanWorld = moments.x < 0.995 ? (moments.x / (1.0 - moments.x)) * c : 1e4;
+    detail = float4(pointDistance, meanWorld, variance, 1.0);
+    if (moments.x >= 0.995 || warpedDist <= moments.x)
+        return 1.0;
+    float delta = warpedDist - moments.x;
+    float chebyshev = variance / (variance + delta * delta);
+    detail.w = chebyshev * chebyshev * chebyshev;
+    return detail.w;
+}
+
+float SkyProbeChebyshev(SkyProbeRecord record, float3 probePosition, float3 samplePosition, float spacing,
     out float4 detail)
 {
-    float3 probeToPoint = samplePosition - probePosition;
-    float pointDistance = length(probeToPoint);
-    float range = SKY_PROBE_DEPTH_RANGE * spacing;
-    float2 moments = SkyProbeDepthMoments(record, probeToPoint / max(pointDistance, 1e-4));
-    float mean = moments.x * range;
-    float tolerance = 0.03 * spacing;
-    float variance = abs(moments.y - moments.x * moments.x) * range * range + tolerance * tolerance;
-    detail = float4(pointDistance, mean, variance, 1.0);
-    if (pointDistance <= mean)
-        return 1.0;
-    float delta = pointDistance - mean;
-    float chebyshev = variance / (variance + delta * delta);
-    float visibility = chebyshev * chebyshev * chebyshev;
-    detail.w = visibility;
-    return visibility;
+    float3 delta = samplePosition - probePosition;
+    float dist = length(delta);
+    if (dist < 1e-4) { detail = float4(dist, 0.0, 0.0, 1.0); return 1.0; }
+    return SkyProbeChebyshevFromMoments(SkyProbeDepthMoments(record, delta / dist), dist, spacing, detail);
 }
 
-float SkyProbeChebyshev(SkyProbeRecord record, float3 probePosition, float3 samplePosition, float spacing)
+float SkyFineProbeChebyshev(SkyFineProbeRecord record, float3 probePosition, float3 samplePosition, float spacing,
+    out float4 detail)
 {
-    float4 detail;
-    return SkyProbeChebyshevDetailed(record, probePosition, samplePosition, spacing, detail);
+    float3 delta = samplePosition - probePosition;
+    float dist = length(delta);
+    if (dist < 1e-4) { detail = float4(dist, 0.0, 0.0, 1.0); return 1.0; }
+    return SkyProbeChebyshevFromMoments(SkyFineProbeDepthMoments(record, delta / dist), dist, spacing, detail);
 }
 
 uint SkyProbePackOffset(float3 offset, float spacing)

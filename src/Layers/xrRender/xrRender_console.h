@@ -264,6 +264,7 @@ extern ECORE_API float ps_r_sky_probe_spacing;
 extern ECORE_API int   ps_r_sky_probe_rays;
 extern ECORE_API int   ps_r_sky_probe_budget;
 extern ECORE_API int   ps_r_sky_probe_max;
+extern ECORE_API int   ps_r_sky_probe_fine_max;
 extern ECORE_API float ps_r_sky_probe_ray_distance;
 extern ECORE_API float ps_r_sky_probe_backface;
 extern ECORE_API int   ps_r_sky_static_probes;

@@ -1,10 +1,12 @@
 #include "stdafx.h"
 #include "SkyVisibilityGrid.h"
+#include "Layers/xrRender/FrameGraph/PassResourceCache.h"
 #include "Layers/xrRender/RenderContext/RenderDevice.h"
 #include "Layers/xrRender/xrRender_console.h"
 #include "xrEngine/IRenderBackend.h"
 #include "xrEngine/device.h"
 #include <imgui.h>
+#include <algorithm>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
@@ -15,10 +17,58 @@ namespace xray::render::fg
 namespace
 {
 constexpr u32 kCacheMagic = 0x56594B53u;
-constexpr u32 kCacheVersion = 8;
+constexpr u32 kCacheVersion = 12;
 constexpr u64 kUploadSlice = 4ull << 20;
 constexpr u32 kDebugFailureLimit = 3;
 constexpr u32 kDebugCaptureWaitFrames = 240;
+constexpr u32 kProbeFlagStructure = 8u;
+
+template <class T>
+void FreeVector(xr_vector<T>& vec)
+{
+    vec.clear();
+    vec.shrink_to_fit();
+}
+
+nvrhi::BufferHandle CreateStructuredBuffer(nvrhi::IDevice* device, const char* name, u64 bytes, u32 stride,
+    nvrhi::ResourceStates state, bool uav = false)
+{
+    nvrhi::BufferDesc desc;
+    desc.debugName = name;
+    desc.byteSize = bytes;
+    desc.structStride = stride;
+    desc.canHaveUAVs = uav;
+    desc.initialState = state;
+    desc.keepInitialState = true;
+    return device->createBuffer(desc);
+}
+
+void ReleaseBuffer(nvrhi::BufferHandle& handle)
+{
+    if (handle)
+    {
+        framegraph::GetPassResourceCache().InvalidateBuffer(handle.Get());
+        handle = nullptr;
+    }
+}
+
+float HalfToFloat(u16 h)
+{
+    const u32 sign = u32(h & 0x8000u) << 16, exp = (h >> 10) & 0x1Fu, mant = h & 0x03FFu;
+    u32 bits = sign;
+    if (exp == 0 && mant != 0)
+    {
+        u32 m = mant;
+        int e = -14;
+        while ((m & 0x0400u) == 0) { m <<= 1; --e; }
+        bits |= (u32(e + 127) << 23) | ((m & 0x03FFu) << 13);
+    }
+    else if (exp != 0)
+        bits |= (exp == 31 ? 0x7F800000u : ((exp + 112u) << 23)) | (mant << 13);
+    float f = 0.0f;
+    std::memcpy(&f, &bits, sizeof(f));
+    return f;
+}
 
 struct SkyVisibilityCacheHeader
 {
@@ -32,6 +82,10 @@ struct SkyVisibilityCacheHeader
     u32 rays;
     float rayDistance;
     float backfaceLimit;
+    u32 fineBrickCount;
+    u32 fineMaxBricks;
+    u32 fineSubdiv;
+    u32 fineBrickSide;
 };
 }
 
@@ -39,18 +93,57 @@ bool SkyVisibilityLayout::Matches(const SkyVisibilityLayout& other) const
 {
     return origin.similar(other.origin, EPS_L) && spacing == other.spacing && dims[0] == other.dims[0] &&
         dims[1] == other.dims[1] && dims[2] == other.dims[2] && count == other.count && rays == other.rays &&
-        rayDistance == other.rayDistance && backfaceLimit == other.backfaceLimit;
+        rayDistance == other.rayDistance && backfaceLimit == other.backfaceLimit &&
+        fineMaxBricks == other.fineMaxBricks;
 }
 
 void SkyVisibilityGrid::Initialize(RenderDevice* device)
 {
     m_device = device;
+    EnsureEmptyFineBuffers();
 }
 
 void SkyVisibilityGrid::Shutdown()
 {
     EndLevel();
+    ReleaseBuffer(m_emptyBricks);
+    ReleaseBuffer(m_emptyFine);
+    m_emptyInitPending = false;
     m_device = nullptr;
+}
+
+void SkyVisibilityGrid::EnsureEmptyFineBuffers()
+{
+    nvrhi::IDevice* nvDevice = m_device ? m_device->GetNVRHIDevice() : nullptr;
+    if (!nvDevice)
+        return;
+    if (!m_emptyBricks)
+    {
+        m_emptyBricks = CreateStructuredBuffer(nvDevice, "SkyVisibility_EmptyBricks", sizeof(u32), sizeof(u32),
+            nvrhi::ResourceStates::ShaderResource);
+        m_emptyInitPending = true;
+    }
+    if (!m_emptyFine)
+    {
+        m_emptyFine = CreateStructuredBuffer(nvDevice, "SkyVisibility_EmptyFine", kFineProbeBytes, kFineProbeBytes,
+            nvrhi::ResourceStates::ShaderResource);
+        m_emptyInitPending = true;
+    }
+}
+
+void SkyVisibilityGrid::ResetFineState()
+{
+    ReleaseBuffer(m_bricksBuffer);
+    ReleaseBuffer(m_fineBuffer);
+    ReleaseBuffer(m_fineCoordsBuffer);
+    FreeVector(m_bricksUpload);
+    FreeVector(m_fineCoordsUpload);
+    FreeVector(m_fineUpload);
+    FreeVector(m_coarseCache);
+    FreeVector(m_bricksCache);
+    m_fineClearPending = false;
+    m_fineMetaUploadPending = false;
+    m_fineReady = false;
 }
 
 void SkyVisibilityGrid::BeginLevel(const Fbox& bounds, u64 geometryStamp)
@@ -58,20 +151,27 @@ void SkyVisibilityGrid::BeginLevel(const Fbox& bounds, u64 geometryStamp)
     EndLevel();
     if (!m_device || !bounds.is_valid())
         return;
+    EnsureEmptyFineBuffers();
     m_bounds = bounds;
     m_geometryStamp = geometryStamp;
     m_levelActive = true;
     FS.update_path(m_cachePath, "$level$", "level.skyv");
 
-    const SkyVisibilityLayout layout = BuildLayout();
-    if (layout.count && LoadCache(layout) && Allocate(layout))
+    SkyVisibilityLayout layout = BuildLayout();
+    if (layout.count && LoadCache(layout) && Allocate(layout) &&
+        (layout.fineBrickCount == 0 || AllocateFine(layout.CellCount(), layout.fineBrickCount)))
     {
+        m_layout = layout;
+        m_fineReady = layout.fineBrickCount > 0;
         m_state = SkyVisibilityState::Uploading;
-        Msg("* [SkyVisibility] cache hit: %u x %u x %u probes at %.2f m (%s)", layout.dims[0], layout.dims[1],
-            layout.dims[2], layout.spacing, m_cachePath);
+        Msg("* [SkyVisibility] cache hit: %u x %u x %u coarse (%.2f m) + %u fine bricks (%.2f m) (%s)",
+            layout.dims[0], layout.dims[1], layout.dims[2], layout.spacing, layout.fineBrickCount,
+            layout.spacing / float(kFineSubdiv), m_cachePath);
         return;
     }
     m_upload.clear();
+    m_bricksUpload.clear();
+    m_fineUpload.clear();
     StartBake();
 }
 
@@ -79,12 +179,13 @@ void SkyVisibilityGrid::EndLevel()
 {
     ResetDebugSnapshots();
     ReleaseReadback();
-    m_buffer = nullptr;
-    m_upload.clear();
-    m_upload.shrink_to_fit();
+    ReleaseBuffer(m_buffer);
+    FreeVector(m_upload);
+    ResetFineState();
     m_layout = {};
     m_state = SkyVisibilityState::Empty;
     m_bakeNext = 0;
+    m_fineBakeNext = 0;
     m_progressStep = 0;
     m_clearPending = false;
     m_rebakeRequested = false;
@@ -105,6 +206,20 @@ void SkyVisibilityGrid::Update()
         ResetDebugSnapshots();
         StartBake();
     }
+    if (m_state == SkyVisibilityState::Baking || m_state == SkyVisibilityState::BakingFine)
+    {
+        const bool fine = m_state == SkyVisibilityState::BakingFine;
+        u32& budget = fine ? m_adaptiveFineBudget : m_adaptiveCoarseBudget;
+        const u32 minBudget = fine ? 128u : 256u;
+        const u32 maxBudget = u32(std::clamp(ps_r_sky_probe_budget, 256, 1 << 20));
+        const u32 limit = fine ? std::max(maxBudget / 2u, 128u) : maxBudget;
+        const float dt = Device.fTimeDeltaReal;
+        if (dt > 0.120f)
+            budget = std::max(minBudget, (budget * 3u) / 4u);
+        else if (dt > 0.0f && dt < 0.055f)
+            budget = std::min(limit, std::max(budget + 64u, (budget * 5u) / 4u));
+        budget = std::clamp(budget, minBudget, limit);
+    }
     PollReadback();
     ConsumeDebugControls();
     PollDebugReadback();
@@ -112,12 +227,21 @@ void SkyVisibilityGrid::Update()
 
 bool SkyVisibilityGrid::NeedsScene() const
 {
-    return m_state == SkyVisibilityState::Baking;
+    return m_state == SkyVisibilityState::Baking || m_state == SkyVisibilityState::BakingFine;
 }
 
 bool SkyVisibilityGrid::HasPendingWork() const
 {
-    return m_buffer && (m_clearPending || m_state == SkyVisibilityState::Uploading);
+    return m_buffer && (m_clearPending || m_fineClearPending || m_fineMetaUploadPending || m_emptyInitPending ||
+        m_state == SkyVisibilityState::Uploading);
+}
+
+u32 SkyVisibilityGrid::GetAdaptiveBakeBudget(bool fine, u32 maxBudget) const
+{
+    const u32 minBudget = fine ? 128u : 256u;
+    const u32 limit = fine ? std::max(maxBudget / 2u, 128u) : std::max(maxBudget, minBudget);
+    const u32 current = fine ? m_adaptiveFineBudget : m_adaptiveCoarseBudget;
+    return std::clamp(current, minBudget, limit);
 }
 
 bool SkyVisibilityGrid::TakeBakeSlice(u32 budget, u32& first, u32& count) const
@@ -129,50 +253,87 @@ bool SkyVisibilityGrid::TakeBakeSlice(u32 budget, u32& first, u32& count) const
     return count != 0;
 }
 
+bool SkyVisibilityGrid::TakeFineBakeSlice(u32 budget, u32& first, u32& count) const
+{
+    const u32 totalFine = m_layout.fineBrickCount * kFineBrickProbes;
+    if (m_state != SkyVisibilityState::BakingFine || !m_fineBuffer || !m_fineCoordsBuffer || m_fineBakeNext >= totalFine)
+        return false;
+    first = m_fineBakeNext;
+    count = std::min(budget, totalFine - m_fineBakeNext);
+    return count != 0;
+}
+
 void SkyVisibilityGrid::RecordPending(nvrhi::ICommandList* commandList)
 {
-    if (!commandList || !m_buffer)
+    if (!commandList)
+        return;
+    if (m_emptyInitPending)
+    {
+        if (m_emptyBricks)
+        {
+            const u32 none = kBrickNone;
+            commandList->writeBuffer(m_emptyBricks, &none, sizeof(none), 0);
+        }
+        if (m_emptyFine)
+        {
+            u8 zeros[kFineProbeBytes] = {};
+            commandList->writeBuffer(m_emptyFine, zeros, sizeof(zeros), 0);
+        }
+        m_emptyInitPending = false;
+    }
+    if (!m_buffer)
         return;
     if (m_clearPending)
     {
         commandList->clearBufferUInt(m_buffer, 0xFFFFFFFFu);
         m_clearPending = false;
     }
+    if (m_fineClearPending && m_fineBuffer)
+    {
+        commandList->clearBufferUInt(m_fineBuffer, 0xFFFFFFFFu);
+        m_fineClearPending = false;
+    }
+    auto uploadChunked = [&](nvrhi::IBuffer* dst, const void* src, u64 bytes)
+    {
+        const u8* ptr = static_cast<const u8*>(src);
+        for (u64 offset = 0; offset < bytes; offset += kUploadSlice)
+            commandList->writeBuffer(dst, ptr + offset, size_t(std::min(kUploadSlice, bytes - offset)), offset);
+    };
+    if (m_fineMetaUploadPending)
+    {
+        if (m_bricksBuffer && !m_bricksUpload.empty())
+            uploadChunked(m_bricksBuffer, m_bricksUpload.data(), u64(m_bricksUpload.size()) * sizeof(u32));
+        if (m_fineCoordsBuffer && !m_fineCoordsUpload.empty())
+            uploadChunked(m_fineCoordsBuffer, m_fineCoordsUpload.data(), u64(m_fineCoordsUpload.size()) * sizeof(u32));
+        FreeVector(m_bricksUpload);
+        FreeVector(m_fineCoordsUpload);
+        m_fineMetaUploadPending = false;
+    }
     if (m_state != SkyVisibilityState::Uploading)
         return;
-    const u64 bytes = u64(m_upload.size());
-    for (u64 offset = 0; offset < bytes; offset += kUploadSlice)
-        commandList->writeBuffer(m_buffer, m_upload.data() + offset, size_t(std::min(kUploadSlice, bytes - offset)), offset);
-    m_upload.clear();
-    m_upload.shrink_to_fit();
+    if (!m_upload.empty())
+        uploadChunked(m_buffer, m_upload.data(), u64(m_upload.size()));
+    if (m_bricksBuffer && !m_bricksUpload.empty())
+        uploadChunked(m_bricksBuffer, m_bricksUpload.data(), u64(m_bricksUpload.size()) * sizeof(u32));
+    if (m_fineBuffer && !m_fineUpload.empty())
+        uploadChunked(m_fineBuffer, m_fineUpload.data(), u64(m_fineUpload.size()));
+    FreeVector(m_upload);
+    FreeVector(m_bricksUpload);
+    FreeVector(m_fineUpload);
     m_state = SkyVisibilityState::Ready;
 }
 
-void SkyVisibilityGrid::CommitBakeSlice(nvrhi::ICommandList* commandList, u32 first, u32 count)
+void SkyVisibilityGrid::StartReadback(nvrhi::ICommandList* commandList, nvrhi::IBuffer* source, u64 bytes,
+    const char* debugName, SkyVisibilityState nextState)
 {
-    if (m_state != SkyVisibilityState::Baking || first != m_bakeNext || !commandList)
-        return;
-    m_bakeNext = first + count;
-    const u32 step = u32(u64(m_bakeNext) * 10 / std::max(m_layout.count, 1u));
-    if (step != m_progressStep)
-    {
-        m_progressStep = step;
-        Msg("* [SkyVisibility] bake %u%% (%u / %u probes)", step * 10, m_bakeNext, m_layout.count);
-    }
-    if (m_bakeNext < m_layout.count)
-        return;
-
-    Msg("* [SkyVisibility] bake finished: %u probes x %u rays in %.1f s", m_layout.count, m_layout.rays,
-        m_bakeTimer.GetElapsed_sec());
     m_state = SkyVisibilityState::Ready;
     IRenderBackend* backend = GEnv.Backend;
     nvrhi::IDevice* nvDevice = m_device ? m_device->GetNVRHIDevice() : nullptr;
     if (!backend || !nvDevice || !backend->SupportsSubmissionLeases())
         return;
-    const u64 bytes = u64(m_layout.count) * kProbeBytes;
     nvrhi::BufferDesc desc;
     desc.byteSize = bytes;
-    desc.debugName = "SkyVisibility_Readback";
+    desc.debugName = debugName;
     desc.cpuAccess = nvrhi::CpuAccessMode::Read;
     desc.initialState = nvrhi::ResourceStates::CopyDest;
     desc.keepInitialState = true;
@@ -185,8 +346,59 @@ void SkyVisibilityGrid::CommitBakeSlice(nvrhi::ICommandList* commandList, u32 fi
         m_readback = nullptr;
         return;
     }
-    commandList->copyBuffer(m_readback, 0, m_buffer, 0, bytes);
-    m_state = SkyVisibilityState::Saving;
+    commandList->copyBuffer(m_readback, 0, source, 0, bytes);
+    m_state = nextState;
+}
+
+void SkyVisibilityGrid::CommitBakeSlice(nvrhi::ICommandList* commandList, u32 first, u32 count)
+{
+    if (m_state != SkyVisibilityState::Baking || first != m_bakeNext || !commandList)
+        return;
+    m_bakeNext = first + count;
+    const u32 step = u32(u64(m_bakeNext) * 10 / std::max(m_layout.count, 1u));
+    if (step != m_progressStep)
+    {
+        m_progressStep = step;
+        Msg("* [SkyVisibility] coarse bake %u%% (%u / %u probes)", step * 10, m_bakeNext, m_layout.count);
+    }
+    if (m_bakeNext < m_layout.count)
+        return;
+    Msg("* [SkyVisibility] coarse bake finished: %u probes x %u rays in %.1f s", m_layout.count, m_layout.rays,
+        m_bakeTimer.GetElapsed_sec());
+    StartReadback(commandList, m_buffer, u64(m_layout.count) * kProbeBytes, "SkyVisibility_Readback",
+        SkyVisibilityState::ReadingCoarse);
+}
+
+void SkyVisibilityGrid::CommitFineBakeSlice(nvrhi::ICommandList* commandList, u32 first, u32 count)
+{
+    const u32 totalFine = m_layout.fineBrickCount * kFineBrickProbes;
+    if (m_state != SkyVisibilityState::BakingFine || first != m_fineBakeNext || !commandList)
+        return;
+    m_fineBakeNext = first + count;
+    const u32 step = u32(u64(m_fineBakeNext) * 10 / std::max(totalFine, 1u));
+    if (step != m_progressStep)
+    {
+        m_progressStep = step;
+        Msg("* [SkyVisibility] fine bake %u%% (%u / %u probes)", step * 10, m_fineBakeNext, totalFine);
+    }
+    if (m_fineBakeNext < totalFine)
+        return;
+    Msg("* [SkyVisibility] bake finished: %u coarse + %u fine probes (%u bricks) in %.1f s",
+        m_layout.count, totalFine, m_layout.fineBrickCount, m_bakeTimer.GetElapsed_sec());
+    m_fineReady = true;
+    ReleaseBuffer(m_fineCoordsBuffer);
+    StartReadback(commandList, m_fineBuffer, u64(totalFine) * kFineProbeBytes, "SkyVisibility_FineReadback",
+        SkyVisibilityState::Saving);
+}
+
+void SkyVisibilityGrid::AbortFineBake(const char* reason)
+{
+    if (m_state != SkyVisibilityState::BakingFine)
+        return;
+    Msg("! [SkyVisibility] aborting fine bake (%s); falling back to coarse grid", reason ? reason : "unknown");
+    ResetFineState();
+    m_layout.fineBrickCount = 0;
+    m_state = SkyVisibilityState::Ready;
 }
 
 const SkyVisibilityLayout& SkyVisibilityGrid::GetLayout() const
@@ -197,6 +409,33 @@ const SkyVisibilityLayout& SkyVisibilityGrid::GetLayout() const
 nvrhi::IBuffer* SkyVisibilityGrid::GetBuffer() const
 {
     return m_buffer;
+}
+
+nvrhi::IBuffer* SkyVisibilityGrid::GetBricksBuffer() const
+{
+    return m_bricksBuffer ? m_bricksBuffer.Get() : m_emptyBricks.Get();
+}
+
+nvrhi::IBuffer* SkyVisibilityGrid::GetFineBuffer() const
+{
+    return m_fineBuffer ? m_fineBuffer.Get() : m_emptyFine.Get();
+}
+
+nvrhi::IBuffer* SkyVisibilityGrid::GetFineCoordsBuffer() const
+{
+    return m_fineCoordsBuffer;
+}
+
+bool SkyVisibilityGrid::IsReadyForSampling() const
+{
+    return m_buffer && (m_state == SkyVisibilityState::Ready || m_state == SkyVisibilityState::Uploading ||
+        m_state == SkyVisibilityState::ReadingCoarse || m_state == SkyVisibilityState::BakingFine ||
+        m_state == SkyVisibilityState::Saving);
+}
+
+bool SkyVisibilityGrid::IsFineReady() const
+{
+    return m_fineReady && m_bricksBuffer && m_fineBuffer && m_layout.fineBrickCount > 0;
 }
 
 SkyVisibilityState SkyVisibilityGrid::GetState() const
@@ -210,22 +449,43 @@ SkyVisibilityLayout SkyVisibilityGrid::BuildLayout() const
     layout.rays = u32(std::clamp(ps_r_sky_probe_rays, 16, 1024));
     layout.rayDistance = std::clamp(ps_r_sky_probe_ray_distance, 10.0f, 10000.0f);
     layout.backfaceLimit = std::clamp(ps_r_sky_probe_backface, 0.0f, 1.0f);
+    layout.fineMaxBricks = u32(std::clamp(ps_r_sky_probe_fine_max, 0, 65536));
     if (!m_bounds.is_valid())
         return layout;
 
     Fvector size;
     m_bounds.getsize(size);
     const u64 maxProbes = u64(std::clamp(ps_r_sky_probe_max, 65536, 33554432));
+    const u64 maxCombinedBytes = layout.fineMaxBricks > 0
+        ? std::max((maxProbes * kProbeBytes) / 2ull + (32ull << 20), 224ull << 20)
+        : (maxProbes * kProbeBytes);
+    const u64 fineBrickBytes = u64(kFineBrickProbes) * kFineProbeBytes;
+    const u64 targetFineBricks = std::min<u64>(layout.fineMaxBricks, 6144u);
     float spacing = std::clamp(ps_r_sky_probe_spacing, 0.5f, 16.0f);
-    const auto fit = [&](float cell, u32* dims)
+    const auto fit = [&](float cell, u32* dims, u64& coarseAndIndexBytes, u64& cellsOut)
     {
         dims[0] = u32(std::floor(size.x / cell)) + 1;
         dims[1] = u32(std::floor(size.y / cell)) + 1;
         dims[2] = u32(std::floor(size.z / cell)) + 1;
-        return u64(dims[0]) * dims[1] * dims[2];
+        const u64 probes = u64(dims[0]) * dims[1] * dims[2];
+        cellsOut = (dims[0] > 1 && dims[1] > 1 && dims[2] > 1)
+            ? u64(dims[0] - 1) * (dims[1] - 1) * (dims[2] - 1)
+            : 0;
+        coarseAndIndexBytes = probes * kProbeBytes + (layout.fineMaxBricks > 0 ? cellsOut * sizeof(u32) : 0);
+        return probes;
     };
-    while (fit(spacing, layout.dims) > maxProbes)
+    u64 coarseAndIndexBytes = 0;
+    u64 cellCount = 0;
+    while (fit(spacing, layout.dims, coarseAndIndexBytes, cellCount) > maxProbes ||
+        (layout.fineMaxBricks > 0 && spacing * 1.25f <= 16.0f &&
+            coarseAndIndexBytes + std::min(targetFineBricks, cellCount) * fineBrickBytes > maxCombinedBytes))
         spacing *= 1.25f;
+    if (layout.fineMaxBricks > 0)
+    {
+        const u64 remainingBytes = maxCombinedBytes > coarseAndIndexBytes ? (maxCombinedBytes - coarseAndIndexBytes) : 0;
+        const u64 fitBricks = std::min(remainingBytes / fineBrickBytes, cellCount);
+        layout.fineMaxBricks = u32(std::min<u64>(layout.fineMaxBricks, fitBricks));
+    }
 
     layout.spacing = spacing;
     layout.count = layout.dims[0] * layout.dims[1] * layout.dims[2];
@@ -245,14 +505,9 @@ bool SkyVisibilityGrid::Allocate(const SkyVisibilityLayout& layout)
     const u64 bytes = u64(layout.count) * kProbeBytes;
     if (!m_buffer || m_buffer->getDesc().byteSize != bytes)
     {
-        nvrhi::BufferDesc desc;
-        desc.debugName = "SkyVisibility_Probes";
-        desc.byteSize = bytes;
-        desc.structStride = kProbeBytes;
-        desc.canHaveUAVs = true;
-        desc.initialState = nvrhi::ResourceStates::UnorderedAccess;
-        desc.keepInitialState = true;
-        m_buffer = nvDevice->createBuffer(desc);
+        ReleaseBuffer(m_buffer);
+        m_buffer = CreateStructuredBuffer(nvDevice, "SkyVisibility_Probes", bytes, kProbeBytes,
+            nvrhi::ResourceStates::UnorderedAccess, true);
         if (!m_buffer)
         {
             Msg("! [SkyVisibility] failed to allocate %u probes (%.1f MB)", layout.count, float(bytes) / (1024.0f * 1024.0f));
@@ -263,9 +518,40 @@ bool SkyVisibilityGrid::Allocate(const SkyVisibilityLayout& layout)
     return true;
 }
 
+bool SkyVisibilityGrid::AllocateFine(u32 cellCount, u32 fineBrickCount)
+{
+    nvrhi::IDevice* nvDevice = m_device ? m_device->GetNVRHIDevice() : nullptr;
+    if (!nvDevice || !cellCount || !fineBrickCount)
+        return false;
+    const u64 bricksBytes = u64(cellCount) * sizeof(u32);
+    if (!m_bricksBuffer || m_bricksBuffer->getDesc().byteSize != bricksBytes)
+    {
+        ReleaseBuffer(m_bricksBuffer);
+        m_bricksBuffer = CreateStructuredBuffer(nvDevice, "SkyVisibility_ProbeBricks", bricksBytes, sizeof(u32),
+            nvrhi::ResourceStates::ShaderResource);
+        if (!m_bricksBuffer)
+            return false;
+    }
+    const u64 fineBytes = u64(fineBrickCount) * kFineBrickProbes * kFineProbeBytes;
+    if (!m_fineBuffer || m_fineBuffer->getDesc().byteSize != fineBytes)
+    {
+        ReleaseBuffer(m_fineBuffer);
+        m_fineBuffer = CreateStructuredBuffer(nvDevice, "SkyVisibility_FineProbes", fineBytes, kFineProbeBytes,
+            nvrhi::ResourceStates::UnorderedAccess, true);
+        if (!m_fineBuffer)
+        {
+            ReleaseBuffer(m_bricksBuffer);
+            return false;
+        }
+    }
+    return true;
+}
+
 void SkyVisibilityGrid::StartBake()
 {
     const SkyVisibilityLayout layout = BuildLayout();
+    FreeVector(m_upload);
+    ResetFineState();
     if (!layout.count || !Allocate(layout))
     {
         m_state = SkyVisibilityState::Empty;
@@ -273,14 +559,135 @@ void SkyVisibilityGrid::StartBake()
     }
     m_clearPending = true;
     m_bakeNext = 0;
+    m_fineBakeNext = 0;
     m_progressStep = 0;
+    m_adaptiveCoarseBudget = 512;
+    m_adaptiveFineBudget = 256;
     m_state = SkyVisibilityState::Baking;
     m_bakeTimer.Start();
-    Msg("* [SkyVisibility] baking %u x %u x %u probes at %.2f m, %u rays (%.1f MB)", layout.dims[0], layout.dims[1],
+    Msg("* [SkyVisibility] baking %u x %u x %u coarse probes at %.2f m, %u rays (%.1f MB)", layout.dims[0], layout.dims[1],
         layout.dims[2], layout.spacing, layout.rays, float(u64(layout.count) * kProbeBytes) / (1024.0f * 1024.0f));
 }
 
-bool SkyVisibilityGrid::LoadCache(const SkyVisibilityLayout& layout)
+void SkyVisibilityGrid::BuildFineBricksFromCoarse(const u8* coarseData)
+{
+    const u32 dx = m_layout.dims[0], dy = m_layout.dims[1], dz = m_layout.dims[2];
+    const u32 cellCount = m_layout.CellCount();
+    m_coarseCache.assign(coarseData, coarseData + u64(m_layout.count) * kProbeBytes);
+    m_bricksCache.assign(cellCount, kBrickNone);
+
+    auto finishCoarseOnly = [&](bool saveCoarse)
+    {
+        m_layout.fineBrickCount = 0;
+        if (saveCoarse)
+            SaveCache(m_coarseCache.data(), m_coarseCache.size(), nullptr, 0, nullptr, 0);
+        ResetFineState();
+        m_state = SkyVisibilityState::Ready;
+    };
+
+    if (m_layout.fineMaxBricks == 0 || cellCount == 0)
+        return finishCoarseOnly(true);
+
+    const u32 cxDim = dx - 1, cyDim = dy - 1, czDim = dz - 1;
+    const u32* words = reinterpret_cast<const u32*>(coarseData);
+    auto probeIndex = [&](u32 x, u32 y, u32 z) { return x + dx * (y + dy * z); };
+    auto cellIndex = [&](u32 x, u32 y, u32 z) { return x + cxDim * (y + cyDim * z); };
+
+    struct Candidate { u32 cell; float priority; };
+    xr_vector<Candidate> candidates;
+    candidates.reserve(std::min(cellCount, 65536u));
+
+    for (u32 z = 0; z < czDim; ++z)
+        for (u32 y = 0; y < cyDim; ++y)
+            for (u32 x = 0; x < cxDim; ++x)
+            {
+                u32 structCount = 0, validCount = 0;
+                float minVis = 1.0f, maxVis = 0.0f;
+                for (u32 oz = 0; oz < 2; ++oz)
+                    for (u32 oy = 0; oy < 2; ++oy)
+                        for (u32 ox = 0; ox < 2; ++ox)
+                        {
+                            const u32* rec = words + u64(probeIndex(x + ox, y + oy, z + oz)) * (kProbeBytes / sizeof(u32));
+                            if (rec[3] & kProbeFlagStructure)
+                                ++structCount;
+                            const float c0 = HalfToFloat(u16(rec[0] & 0xFFFFu));
+                            if (std::isfinite(c0) && c0 >= 0.0f)
+                            {
+                                const float vis = std::clamp(c0 * 0.282094792f, 0.0f, 1.0f);
+                                minVis = std::min(minVis, vis);
+                                maxVis = std::max(maxVis, vis);
+                                ++validCount;
+                            }
+                        }
+                if (structCount == 0 || validCount == 0 || maxVis < 0.005f)
+                    continue;
+                const float contrast = maxVis - minVis;
+                if ((validCount == 8 && minVis > 0.70f && contrast < 0.15f) || (y == 0 && contrast < 0.15f))
+                    continue;
+                const float indoorBoost = minVis < 0.02f ? 1.0f : (minVis < 0.05f ? 0.5f : 0.0f);
+                const float priority = indoorBoost + 2.0f * contrast + float(structCount) * (0.125f * 0.45f) +
+                    (maxVis >= 0.05f ? (1.0f - minVis) * 0.20f : 0.0f) + (validCount < 8 ? 0.08f : 0.0f);
+                candidates.push_back({cellIndex(x, y, z), priority});
+            }
+
+    const u32 seedCount = u32(candidates.size());
+    u32 droppedCount = 0;
+    if (candidates.size() > m_layout.fineMaxBricks)
+    {
+        droppedCount = u32(candidates.size() - m_layout.fineMaxBricks);
+        std::nth_element(candidates.begin(), candidates.begin() + m_layout.fineMaxBricks, candidates.end(),
+            [](const Candidate& a, const Candidate& b)
+            {
+                return a.priority != b.priority ? a.priority > b.priority : a.cell < b.cell;
+            });
+        candidates.resize(m_layout.fineMaxBricks);
+    }
+    std::sort(candidates.begin(), candidates.end(),
+        [](const Candidate& a, const Candidate& b) { return a.cell < b.cell; });
+
+    const u32 fineBrickCount = u32(candidates.size());
+    if (fineBrickCount == 0)
+        return finishCoarseOnly(true);
+
+    if (!AllocateFine(cellCount, fineBrickCount))
+    {
+        Msg("! [SkyVisibility] failed to allocate %u fine bricks; keeping coarse grid in memory without overwriting cache",
+            fineBrickCount);
+        return finishCoarseOnly(false);
+    }
+
+    m_fineCoordsUpload.resize(fineBrickCount);
+    for (u32 b = 0; b < fineBrickCount; ++b)
+    {
+        const u32 ci = candidates[b].cell;
+        m_bricksCache[ci] = b;
+        m_fineCoordsUpload[b] = ci;
+    }
+    m_bricksUpload = m_bricksCache;
+
+    ReleaseBuffer(m_fineCoordsBuffer);
+    m_fineCoordsBuffer = CreateStructuredBuffer(m_device->GetNVRHIDevice(), "SkyVisibility_FineBrickCoords",
+        u64(fineBrickCount) * sizeof(u32), sizeof(u32), nvrhi::ResourceStates::ShaderResource);
+    if (!m_fineCoordsBuffer)
+    {
+        Msg("! [SkyVisibility] failed to allocate fine brick coords buffer; keeping coarse grid without overwriting cache");
+        return finishCoarseOnly(false);
+    }
+
+    m_layout.fineBrickCount = fineBrickCount;
+    m_fineMetaUploadPending = true;
+    m_fineClearPending = true;
+    m_fineBakeNext = 0;
+    m_progressStep = 0;
+    m_state = SkyVisibilityState::BakingFine;
+    const u32 totalFine = fineBrickCount * kFineBrickProbes;
+    Msg("* [SkyVisibility] refining %u fine bricks (%ux%ux%u, seeds %u, dropped %u, %.2f%% of cells) = %u probes at %.2f m (%.1f MB)",
+        fineBrickCount, kFineBrickSide, kFineBrickSide, kFineBrickSide, seedCount, droppedCount,
+        100.0f * float(fineBrickCount) / float(cellCount), totalFine,
+        m_layout.spacing / float(kFineSubdiv), float(u64(totalFine) * kFineProbeBytes) / (1024.0f * 1024.0f));
+}
+
+bool SkyVisibilityGrid::LoadCache(SkyVisibilityLayout& layout)
 {
     if (!FS.exist(m_cachePath))
         return false;
@@ -288,8 +695,7 @@ bool SkyVisibilityGrid::LoadCache(const SkyVisibilityLayout& layout)
     if (!reader)
         return false;
     SkyVisibilityCacheHeader header = {};
-    const u64 bytes = u64(layout.count) * kProbeBytes;
-    bool valid = u64(reader->length()) == sizeof(header) + bytes;
+    bool valid = u64(reader->length()) >= sizeof(header);
     if (valid)
     {
         reader->r(&header, sizeof(header));
@@ -303,13 +709,48 @@ bool SkyVisibilityGrid::LoadCache(const SkyVisibilityLayout& layout)
         cached.rays = header.rays;
         cached.rayDistance = header.rayDistance;
         cached.backfaceLimit = header.backfaceLimit;
+        cached.fineMaxBricks = header.fineMaxBricks;
+        cached.fineBrickCount = header.fineBrickCount;
+        const u32 cellCount = layout.CellCount();
+        const u64 coarseBytes = u64(layout.count) * kProbeBytes;
+        const u64 bricksBytes = header.fineBrickCount ? u64(cellCount) * sizeof(u32) : 0;
+        const u64 fineBytes = u64(header.fineBrickCount) * kFineBrickProbes * kFineProbeBytes;
         valid = header.magic == kCacheMagic && header.version == kCacheVersion &&
-            header.geometryStamp == m_geometryStamp && cached.Matches(layout);
-    }
-    if (valid)
-    {
-        m_upload.resize(size_t(bytes));
-        reader->r(m_upload.data(), size_t(bytes));
+            header.fineSubdiv == kFineSubdiv && header.fineBrickSide == kFineBrickSide &&
+            header.fineBrickCount <= layout.fineMaxBricks && header.fineBrickCount <= cellCount &&
+            header.geometryStamp == m_geometryStamp && cached.Matches(layout) &&
+            u64(reader->length()) == sizeof(header) + coarseBytes + bricksBytes + fineBytes;
+        if (valid)
+        {
+            layout.fineBrickCount = header.fineBrickCount;
+            m_upload.resize(size_t(coarseBytes));
+            reader->r(m_upload.data(), size_t(coarseBytes));
+            if (header.fineBrickCount)
+            {
+                m_bricksUpload.resize(size_t(cellCount));
+                reader->r(m_bricksUpload.data(), size_t(bricksBytes));
+                for (u32 idx : m_bricksUpload)
+                {
+                    if (idx != kBrickNone && idx >= header.fineBrickCount)
+                    {
+                        valid = false;
+                        break;
+                    }
+                }
+                if (valid)
+                {
+                    m_fineUpload.resize(size_t(fineBytes));
+                    reader->r(m_fineUpload.data(), size_t(fineBytes));
+                }
+                else
+                {
+                    m_upload.clear();
+                    m_bricksUpload.clear();
+                    m_fineUpload.clear();
+                    layout.fineBrickCount = 0;
+                }
+            }
+        }
     }
     FS.r_close(reader);
     if (!valid)
@@ -317,7 +758,8 @@ bool SkyVisibilityGrid::LoadCache(const SkyVisibilityLayout& layout)
     return valid;
 }
 
-void SkyVisibilityGrid::SaveCache(const void* data, u64 bytes) const
+void SkyVisibilityGrid::SaveCache(const void* coarseData, u64 coarseBytes, const void* bricksData, u64 bricksBytes,
+    const void* fineData, u64 fineBytes) const
 {
     IWriter* writer = FS.w_open(m_cachePath);
     if (!writer)
@@ -338,10 +780,19 @@ void SkyVisibilityGrid::SaveCache(const void* data, u64 bytes) const
     header.rays = m_layout.rays;
     header.rayDistance = m_layout.rayDistance;
     header.backfaceLimit = m_layout.backfaceLimit;
+    header.fineBrickCount = m_layout.fineBrickCount;
+    header.fineMaxBricks = m_layout.fineMaxBricks;
+    header.fineSubdiv = kFineSubdiv;
+    header.fineBrickSide = kFineBrickSide;
     writer->w(&header, sizeof(header));
-    writer->w(data, size_t(bytes));
+    writer->w(coarseData, size_t(coarseBytes));
+    if (bricksBytes && bricksData)
+        writer->w(bricksData, size_t(bricksBytes));
+    if (fineBytes && fineData)
+        writer->w(fineData, size_t(fineBytes));
     FS.w_close(writer);
-    Msg("* [SkyVisibility] cache saved: %s", m_cachePath);
+    Msg("* [SkyVisibility] cache saved: %s (%.1f MB)", m_cachePath,
+        float(sizeof(header) + coarseBytes + bricksBytes + fineBytes) / (1024.0f * 1024.0f));
 }
 
 void SkyVisibilityGrid::PollReadback()
@@ -353,12 +804,29 @@ void SkyVisibilityGrid::PollReadback()
     const auto state = backend->PollSubmissionLease(m_readbackLease);
     if (state == IRenderBackend::SubmissionLeaseState::Open || state == IRenderBackend::SubmissionLeaseState::Pending)
         return;
+    const SkyVisibilityState prevState = m_state;
     if (state == IRenderBackend::SubmissionLeaseState::Complete && m_readback)
     {
-        const u64 bytes = u64(m_layout.count) * kProbeBytes;
         if (const void* data = nvDevice->mapBuffer(m_readback, nvrhi::CpuAccessMode::Read))
         {
-            SaveCache(data, bytes);
+            if (prevState == SkyVisibilityState::ReadingCoarse)
+            {
+                const u64 coarseBytes = u64(m_layout.count) * kProbeBytes;
+                xr_vector<u8> coarseCopy(coarseBytes);
+                std::memcpy(coarseCopy.data(), data, size_t(coarseBytes));
+                nvDevice->unmapBuffer(m_readback);
+                ReleaseReadback();
+                BuildFineBricksFromCoarse(coarseCopy.data());
+                return;
+            }
+            if (prevState == SkyVisibilityState::Saving)
+            {
+                const u64 fineBytes = u64(m_layout.fineBrickCount) * kFineBrickProbes * kFineProbeBytes;
+                SaveCache(m_coarseCache.data(), m_coarseCache.size(), m_bricksCache.data(),
+                    u64(m_bricksCache.size()) * sizeof(u32), data, fineBytes);
+                FreeVector(m_coarseCache);
+                FreeVector(m_bricksCache);
+            }
             nvDevice->unmapBuffer(m_readback);
         }
     }
@@ -372,7 +840,7 @@ void SkyVisibilityGrid::ReleaseReadback()
         GEnv.Backend->ReleaseSubmissionLease(m_readbackLease);
     m_readbackLease = 0;
     m_readback = nullptr;
-    if (m_state == SkyVisibilityState::Saving)
+    if (m_state == SkyVisibilityState::Saving || m_state == SkyVisibilityState::ReadingCoarse)
         m_state = SkyVisibilityState::Ready;
 }
 
@@ -537,7 +1005,7 @@ void SkyVisibilityGrid::ResetDebugSnapshots()
     const bool active = m_debugBuffer || m_debugReadback || m_debugLease || m_debugDecoded || m_debugGpuValid ||
         m_debugCaptureRequested || !m_debugError.empty();
     ReleaseDebugReadback();
-    m_debugBuffer = nullptr;
+    ReleaseBuffer(m_debugBuffer);
     m_debugReadback = nullptr;
     m_debugPacket = SkyProbeDebugSnapshot();
     m_debugError.clear();
@@ -899,6 +1367,8 @@ const char* SkyProbeDebugReport::GridStateName(SkyVisibilityState state)
     case SkyVisibilityState::Empty: return "Empty";
     case SkyVisibilityState::Uploading: return "Uploading";
     case SkyVisibilityState::Baking: return "Baking";
+    case SkyVisibilityState::ReadingCoarse: return "ReadingCoarse";
+    case SkyVisibilityState::BakingFine: return "BakingFine";
     case SkyVisibilityState::Saving: return "Saving";
     case SkyVisibilityState::Ready: return "Ready";
     default: return "Unknown";
@@ -1059,7 +1529,7 @@ xr_string SkyProbeDebugReport::Build(const SkyProbeDebugSnapshot& p, const SkyPr
     AppendF(out, "production visibility: %s | requires runtime ray tracing: no\n", ProductionSourceName(p.metadata[2]));
     AppendF(out, "scene: revision %llu | diagnostic ray-query TLAS available %u | deferred lighting status %u (%s)\n",
         static_cast<unsigned long long>(sceneRevision), p.scene[2], p.scene[3], SceneStatusName(p.scene[3]));
-    AppendF(out, "moments: 48-byte probe record = visibility uint4 + depthMean uint4 + depthSigma uint4; raw words and decoded interpolation inputs are listed per corner\n");
+    AppendF(out, "moments: 48-byte coarse probe (4x4 depth) / 144-byte fine probe (8x8 depth); raw words and decoded interpolation inputs are listed per corner\n");
 
     AppendF(out, "\n-- Surface --\n");
     AppendF(out, "surface status %u (%s)\n", p.metadata[3], SurfaceStatusName(p.metadata[3]));
@@ -1084,10 +1554,13 @@ xr_string SkyProbeDebugReport::Build(const SkyProbeDebugSnapshot& p, const SkyPr
     AppendF(out, "\n-- Production result --\n");
     AppendF(out, "sample SH after production confidence: c0 %.9g | c1 (%.9g, %.9g, %.9g)\n", p.sampleSH.x, p.sampleSH.y,
         p.sampleSH.z, p.sampleSH.w);
-    AppendF(out, "raw weight sum %.9g | best moment visibility %.9g | confidence %.9g | floor-limited weight share %.9g\n",
+    AppendF(out, "raw weight sum %.9g | best moment visibility %.9g | confidence %.9g | low-vis (<0.05) weight share %.9g\n",
         p.summary.x, p.summary.y, p.summary.z, p.summary.w);
     AppendF(out, "final sky: toward Ns %.9g | toward Ng %.9g | toward -Ns %.9g | toward R %.9g\n", p.sky.x, p.sky.y,
         p.sky.z, p.sky.w);
+    if (p.settings.w >= 0.0f)
+        AppendF(out, "traced opaque-only sky (64 rays): %.9g | probe error (probe - opaqueGt): %+.9g\n", p.settings.w,
+            p.sky.x - p.settings.w);
 
     float rawSum = 0.0f;
     float normSum = 0.0f;
@@ -1121,29 +1594,27 @@ xr_string SkyProbeDebugReport::Build(const SkyProbeDebugSnapshot& p, const SkyPr
         AppendF(out, "%-3u %-22s %-12.6g %-12.6g %-12.6g %-12.6g %-12.6g %-12.6g %-12.6g%s\n", i,
             CornerStateName(k.identity[1]), k.weights.x, k.weights.y, k.weights.z, k.weights.w, k.contribution.x,
             k.contribution.z, k.contribution.w,
-            (k.identity[1] == 4 && k.weights.z < kFloorLimited) ? "  <-- moment visibility below floor, weight clamped" : "");
+            (k.identity[1] == 4 && k.weights.z < kFloorLimited) ? "  <-- low moment visibility (<0.05)" : "");
     }
-    AppendF(out, "sum rawWeight %.9g (summary %.9g) | sum normWeight %.9g | sum floorNorm %.9g (summary floor-limited share %.9g)\n",
+    AppendF(out, "sum rawWeight %.9g (summary %.9g) | sum normWeight %.9g | sum lowVisNorm %.9g (summary low-vis share %.9g)\n",
         rawSum, p.summary.x, normSum, blockedNormSum, p.summary.w);
-    AppendF(out, "valid corners %u of 8 | corners below the visibility floor %u | their raw weight %.9g (%.4f of raw sum)\n",
-        validCorners, retained, retainedRaw, rawSum > 0.0f ? retainedRaw / rawSum : 0.0f);
+    AppendF(out, "valid corners %u of 8 | corners with moment visibility < %.2f: %u | their raw weight %.9g (%.4f of raw sum)\n",
+        validCorners, kFloorLimited, retained, retainedRaw, rawSum > 0.0f ? retainedRaw / rawSum : 0.0f);
     AppendF(out, "sum of weighted SH responses toward Ns (normalized weight * unclamped sky * confidence) %.9g\n", weightedResponse);
-    if (retained != 0)
-        AppendF(out, "NOTE: %u corner(s) have moment visibility below %.2f; production clamps their visibility factor to the floor rather than discarding them.\n",
-            retained, kFloorLimited);
 
     AppendF(out, "\n-- Corners --\n");
     for (u32 i = 0; i < 8; ++i)
     {
         const SkyProbeDebugCorner& k = p.corners[i];
-        AppendF(out, "CORNER %u: index %u | state %u (%s) | cell (%u, %u, %u) | rawFlags 0x%08X | failureReason %u\n", i,
+        const char* levelName = k.cellAndFlags[3] == 1 ? "FINE" : "COARSE";
+        AppendF(out, "CORNER %u: index %u | state %u (%s) | cell (%u, %u, %u) | level %s | rawFlags 0x%08X | failureReason %u\n", i,
             k.identity[0], k.identity[1], CornerStateName(k.identity[1]), k.identity[2], k.identity[3],
-            k.cellAndFlags[0], k.cellAndFlags[1], k.cellAndFlags[2]);
+            k.cellAndFlags[0], levelName, k.cellAndFlags[1], k.cellAndFlags[2]);
         AppendF(out, "  raw visibility uint4: %08X %08X %08X %08X\n", k.rawVisibility[0], k.rawVisibility[1],
             k.rawVisibility[2], k.rawVisibility[3]);
         AppendF(out, "  raw depthMean uint4:  %08X %08X %08X %08X\n", k.rawDepthMean[0], k.rawDepthMean[1],
             k.rawDepthMean[2], k.rawDepthMean[3]);
-        AppendTexels(out, "  depthMean texels (0-255 of 3*spacing)", k.rawDepthMean);
+        AppendTexels(out, "  depthMean texels (0-255 warped)", k.rawDepthMean);
         AppendF(out, "  raw depthSigma uint4: %08X %08X %08X %08X\n", k.rawDepthSigma[0], k.rawDepthSigma[1],
             k.rawDepthSigma[2], k.rawDepthSigma[3]);
         AppendTexels(out, "  depthSigma texels (0-255 of 2*sigma)", k.rawDepthSigma);
@@ -1155,9 +1626,9 @@ xr_string SkyProbeDebugReport::Build(const SkyProbeDebugSnapshot& p, const SkyPr
             k.offset.w);
         AppendF(out, "  SH c0 %.9g | c1 (%.9g, %.9g, %.9g)\n", k.coefficients.x, k.coefficients.y, k.coefficients.z,
             k.coefficients.w);
-        AppendF(out, "  weights: trilinear %.9g | facing(+0.05) %.9g | moment visibility %.9g | final raw (floor+cubic) %.9g\n",
+        AppendF(out, "  weights: trilinear %.9g | facing(+0.05) %.9g | moment visibility %.9g | final raw (cubic) %.9g\n",
             k.weights.x, k.weights.y, k.weights.z, k.weights.w);
-        AppendF(out, "  contribution: normalized weight %.9g | weighted SH response toward Ns (normalized weight * unclamped sky * confidence) %.9g | normalized floor-limited weight %.9g | weight before cubic %.9g\n",
+        AppendF(out, "  contribution: normalized weight %.9g | weighted SH response toward Ns (normalized weight * unclamped sky * confidence) %.9g | normalized low-vis weight %.9g | weight before cubic %.9g\n",
             k.contribution.x, k.contribution.y, k.contribution.z, k.contribution.w);
         AppendF(out, "  sky response: toward Ns unclamped %.9g clamped %.9g | toward Ng unclamped %.9g | toward R clamped %.9g\n",
             k.sky.x, k.sky.y, k.sky.z, k.sky.w);
@@ -1187,7 +1658,7 @@ xr_string SkyProbeDebugReport::Build(const SkyProbeDebugSnapshot& p, const SkyPr
             RayRelation(k.rays[0], k.rays[1]), RayRelation(k.rays[0], k.rays[2]), RayRelation(k.rays[2], k.rays[4]),
             RayRelation(k.rays[1], k.rays[3]), RayRelation(k.rays[3], k.rays[5]));
         if (k.identity[1] == 4 && k.weights.z < kFloorLimited)
-            AppendF(out, "  moment visibility %.9g is below the %.2f floor: the weight is clamped to the floor, so this corner is down-weighted but not removed\n",
+            AppendF(out, "  moment visibility %.9g is below %.2f (unclamped; cubic shaping strongly attenuates this corner)\n",
                 k.weights.z, kFloorLimited);
     }
 
@@ -1207,9 +1678,8 @@ xr_string SkyProbeDebugReport::Build(const SkyProbeDebugSnapshot& p, const SkyPr
     AppendF(out, "Mode 3 viewport: striped or dimmed probe markers are occluded from the camera only. Dashed R->corner lines are x-ray guides to the diagnostic segment endpoint. The scene background is drawn normally; there is no full-surface heatmap.\n");
     AppendF(out, "Hit status: 0 unavailable/not traced, 1 miss, 2 hit, 3 degenerate. IDs 0xFFFFFFFF mean none.\n");
     AppendF(out, "Corner state: 0 unset, 1 zero trilinear weight, 2 unbaked, 3 invalid, 4 valid.\n");
-    AppendF(out, "Weights: trilinear * facing(+0.05) * max(moment visibility, %.2f), then cubic shaping below 0.2 gives the final raw weight; normalized weight = raw / sum(raw). Moment visibility below %.2f is clamped to the floor, not removed.\n",
-        kFloorLimited, kFloorLimited);
-    AppendF(out, "Moment columns: |sample-probe| is the distance from B to the relocated probe; mean depth and variance are the bilinearly interpolated octahedral depth moments in world units (variance includes the 0.03*spacing tolerance); chebyshev^3 is 1 inside the mean depth.\n");
+    AppendF(out, "Weights: trilinear * facing(+0.05) * moment visibility, then cubic shaping below 0.2 gives the final raw weight; normalized weight = raw / sum(raw).\n");
+    AppendF(out, "Moment columns: |sample-probe| is the distance from B to the relocated probe; mean depth and variance are the bilinearly interpolated octahedral depth moments in world units (variance includes the 0.04*spacing tolerance); chebyshev^3 is 1 inside the mean depth or open sky.\n");
     return out;
 }
 
@@ -1387,6 +1857,8 @@ void SkyVisibilityGrid::DrawDebugSurface(const SkyProbeDebugSnapshot& p)
         ImGui::Text("SH after confidence: c0 %.5f | c1 (%.5f, %.5f, %.5f)", p.sampleSH.x, p.sampleSH.y, p.sampleSH.z,
             p.sampleSH.w);
         ImGui::Text("sky: Ns %.5f | Ng %.5f | -Ns %.5f | R %.5f", p.sky.x, p.sky.y, p.sky.z, p.sky.w);
+        if (p.settings.w >= 0.0f)
+            ImGui::Text("traced GT (64 rays): %.5f | error (probe - gt): %+.5f", p.settings.w, p.sky.x - p.settings.w);
     }
 }
 
@@ -1450,16 +1922,16 @@ void SkyVisibilityGrid::DrawDebugCorners(const SkyProbeDebugSnapshot& p)
             RayLetters(k);
             ImGui::TableNextColumn();
             if (floorLimited)
-                ImGui::TextColored(kColorWarn, "moment vis < floor, weight clamped");
+                ImGui::TextColored(kColorWarn, "low moment vis (<0.05)");
             else if (k.identity[1] != 4)
                 ImGui::TextColored(kColorWarn, "%s", SkyProbeDebugReport::CornerStateName(k.identity[1]));
         }
         ImGui::EndTable();
     }
-    ImGui::Text("sum raw %.5f (summary %.5f) | sum norm %.5f | sum floor-limited norm %.5f (summary share %.5f)", rawSum,
+    ImGui::Text("sum raw %.5f (summary %.5f) | sum norm %.5f | sum low-vis norm %.5f (summary share %.5f)", rawSum,
         p.summary.x, normSum, blockedSum, p.summary.w);
     if (retained != 0)
-        ImGui::TextColored(kColorWarn, "%u corner(s) have moment visibility below 0.05: their weight is clamped to the floor", retained);
+        ImGui::TextColored(kColorWarn, "%u corner(s) have moment visibility below 0.05 (unclamped, cubic-attenuated)", retained);
     ImGui::TextDisabled("Rays: H hit, M miss, D degenerate, - not traced. Order R0..R5; binary reference only, not production visibility.");
 
     for (u32 i = 0; i < 8; ++i)
@@ -1534,9 +2006,9 @@ void SkyVisibilityGrid::DrawDebugLegend() const
         return;
     ImGui::TextWrapped("Production sky visibility is the continuous depth-moment (Chebyshev) weight stored per probe. "
                        "The six rays R0-R5 are binary geometric reference segments and do NOT enter production lighting.");
-    ImGui::TextColored(ImVec4(1.0f, 0.2f, 1.0f, 1.0f), "magenta corner: moment visibility at or above the 0.05 weight floor");
+    ImGui::TextColored(ImVec4(1.0f, 0.2f, 1.0f, 1.0f), "magenta corner: moment visibility >= 0.05");
     ImGui::TextColored(ImVec4(1.0f, 0.55f, 0.1f, 1.0f),
-        "orange corner: moment visibility below 0.05 (weight is clamped to the floor, not removed)");
+        "orange corner: moment visibility < 0.05 (strongly attenuated by cubic weight shaping)");
     ImGui::TextColored(kColorBad, "red corner: invalid probe");
     ImGui::TextColored(ImVec4(0.35f, 0.5f, 1.0f, 1.0f), "blue corner: unbaked");
     ImGui::TextColored(ImVec4(0.6f, 0.6f, 0.6f, 1.0f), "gray corner: zero trilinear weight");

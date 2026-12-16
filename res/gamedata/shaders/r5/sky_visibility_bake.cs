@@ -13,7 +13,16 @@ cbuffer SkyVisibilityBakeParams
     uint g_SkyStaticDetailBatchStart, g_SkyDetailPbrIndex, g_SkyDetailBumpIndex, g_SkyBakePad0;
 };
 
+#ifdef SKY_PROBE_BAKE_FINE
+StructuredBuffer<uint> g_SkyFineBrickCoords;
+RWStructuredBuffer<SkyFineProbeRecord> u_SkyFineProbes;
+#define BAKE_DEPTH_RES SKY_PROBE_FINE_DEPTH_RES
+#define BAKE_DEPTH_TEXELS SKY_PROBE_FINE_DEPTH_TEXELS
+#else
 RWStructuredBuffer<SkyProbeRecord> u_SkyProbes;
+#define BAKE_DEPTH_RES SKY_PROBE_DEPTH_RES
+#define BAKE_DEPTH_TEXELS SKY_PROBE_DEPTH_TEXELS
+#endif
 
 RTSceneParams SkyBakeScene()
 {
@@ -37,13 +46,6 @@ float3 SkyBakeDirection(uint index, uint count)
     return float3(r * cos(phi), y, r * sin(phi));
 }
 
-bool SkyBakeSingleSided(RTSceneParams scene, RTSceneTrace trace)
-{
-    if (IsTerrainBatch(scene, trace.batchIdx))
-        return true;
-    return !MaterialHasAlphaCoverage(g_Materials[trace.info.materialID]);
-}
-
 bool SkyBakeBackface(RTSceneParams scene, RTSceneTrace trace, float3 direction)
 {
     RTTriangleVertex v0, v1, v2;
@@ -60,6 +62,7 @@ struct SkyBakeHit
 {
     bool hit;
     bool backface;
+    bool structure;
     float transmittance;
     float t;
 };
@@ -69,6 +72,7 @@ SkyBakeHit SkyBakeTrace(RTSceneParams scene, float3 origin, float3 direction)
     SkyBakeHit result;
     result.hit = false;
     result.backface = false;
+    result.structure = false;
     result.transmittance = 1.0;
     result.t = g_SkyBakeRayDistance;
 
@@ -98,6 +102,9 @@ SkyBakeHit SkyBakeTrace(RTSceneParams scene, float3 origin, float3 direction)
         candidate.barycentrics = q.CandidateTriangleBarycentrics();
         candidate.t = q.CandidateTriangleRayT();
         candidate.objectToWorld = q.CandidateObjectToWorld3x4();
+        if (!IsGrassBatch(scene, candidate.batchIdx) && !IsTerrainBatch(scene, candidate.batchIdx) &&
+            (g_Materials[candidate.info.materialID].flags & MAT_FLAG_WATER) != 0u)
+            continue;
         RTHitClass classification = RTClassifyHit(scene, candidate, direction, true, false);
         if (classification.opaque)
             q.CommitNonOpaqueTriangleHit();
@@ -116,7 +123,10 @@ SkyBakeHit SkyBakeTrace(RTSceneParams scene, float3 origin, float3 direction)
         trace.frontFace = q.CommittedTriangleFrontFace();
         result.hit = true;
         result.t = trace.t;
-        result.backface = SkyBakeSingleSided(scene, trace) && SkyBakeBackface(scene, trace, direction);
+        bool isTerrain = IsTerrainBatch(scene, trace.batchIdx);
+        bool singleSided = isTerrain || !MaterialHasAlphaCoverage(g_Materials[trace.info.materialID]);
+        result.structure = !isTerrain && singleSided;
+        result.backface = singleSided && SkyBakeBackface(scene, trace, direction);
         return result;
     }
     result.transmittance = Luminance(transmittance);
@@ -132,27 +142,45 @@ void main(uint3 dispatchID : SV_DispatchThreadID)
     if (probe >= g_SkyGridDims.w)
         return;
 
+#ifdef SKY_PROBE_BAKE_FINE
+    uint brick = probe / SKY_PROBE_FINE_BRICK_PROBES;
+    uint localIdx = probe % SKY_PROBE_FINE_BRICK_PROBES;
+    uint3 cellDims = g_SkyGridDims.xyz - 1u;
+    uint coarseCellIdx = g_SkyFineBrickCoords[brick];
+    uint3 coarseCell = uint3(coarseCellIdx % cellDims.x, (coarseCellIdx / cellDims.x) % cellDims.y,
+        coarseCellIdx / (cellDims.x * cellDims.y));
+    uint3 localCell = uint3(localIdx % SKY_PROBE_FINE_BRICK_SIDE,
+        (localIdx / SKY_PROBE_FINE_BRICK_SIDE) % SKY_PROBE_FINE_BRICK_SIDE,
+        localIdx / (SKY_PROBE_FINE_BRICK_SIDE * SKY_PROBE_FINE_BRICK_SIDE));
+    uint3 cell = coarseCell * SKY_PROBE_FINE_SUBDIV + localCell;
+    float spacing = g_SkyGridOrigin.w * (1.0 / float(SKY_PROBE_FINE_SUBDIV));
+#else
     uint3 cell = uint3(probe % g_SkyGridDims.x, (probe / g_SkyGridDims.x) % g_SkyGridDims.y,
         probe / (g_SkyGridDims.x * g_SkyGridDims.y));
     float spacing = g_SkyGridOrigin.w;
+#endif
     float limit = SKY_PROBE_OFFSET_RANGE * spacing;
     float3 grid = g_SkyGridOrigin.xyz + float3(cell) * spacing;
     RTSceneParams scene = SkyBakeScene();
+#ifdef SKY_PROBE_BAKE_FINE
+    uint rays = max(g_SkyBakeRays, 128u);
+#else
     uint rays = max(g_SkyBakeRays, 1u);
-    float depthRange = SKY_PROBE_DEPTH_RANGE * spacing;
+#endif
 
     float3 offset = 0.0;
     bool valid = false;
+    bool nearStructure = false;
     float3 validOffset = 0.0;
     float validVisible = 0.0;
     float3 validDirection = 0.0;
-    float validMean[SKY_PROBE_DEPTH_TEXELS];
-    float validMeanSq[SKY_PROBE_DEPTH_TEXELS];
-    [unroll]
-    for (uint k = 0u; k < SKY_PROBE_DEPTH_TEXELS; ++k)
+    #define BAKE_DEPTH_WORDS (BAKE_DEPTH_TEXELS / 4)
+    uint validMeanWords[BAKE_DEPTH_WORDS];
+    uint validSigmaWords[BAKE_DEPTH_WORDS];
+    for (uint k0 = 0u; k0 < BAKE_DEPTH_WORDS; ++k0)
     {
-        validMean[k] = 1.0;
-        validMeanSq[k] = 1.0;
+        validMeanWords[k0] = 0xFFFFFFFFu;
+        validSigmaWords[k0] = 0u;
     }
     uint failure = SKY_PROBE_FAIL_STUCK;
     for (uint attempt = 0u; attempt < 3u; ++attempt)
@@ -160,19 +188,19 @@ void main(uint3 dispatchID : SV_DispatchThreadID)
         float visible = 0.0;
         float3 visibleDirection = 0.0;
         uint backfaces = 0u;
+        uint structureHits = 0u;
         float closestBack = 1e30;
         float3 closestBackDirection = 0.0;
         float closestFront = 1e30;
         float3 closestFrontDirection = 0.0;
-        float depthMean[SKY_PROBE_DEPTH_TEXELS];
-        float depthMeanSq[SKY_PROBE_DEPTH_TEXELS];
-        float depthWeight[SKY_PROBE_DEPTH_TEXELS];
-        [unroll]
-        for (uint k = 0u; k < SKY_PROBE_DEPTH_TEXELS; ++k)
+        float depthMean[BAKE_DEPTH_TEXELS];
+        float depthMeanSq[BAKE_DEPTH_TEXELS];
+        float depthWeight[BAKE_DEPTH_TEXELS];
+        for (uint k1 = 0u; k1 < BAKE_DEPTH_TEXELS; ++k1)
         {
-            depthMean[k] = 0.0;
-            depthMeanSq[k] = 0.0;
-            depthWeight[k] = 0.0;
+            depthMean[k1] = 0.0;
+            depthMeanSq[k1] = 0.0;
+            depthWeight[k1] = 0.0;
         }
         float3 position = grid + offset;
         for (uint i = 0u; i < rays; ++i)
@@ -185,34 +213,58 @@ void main(uint3 dispatchID : SV_DispatchThreadID)
                 visible += trace.transmittance;
                 visibleDirection += trace.transmittance * direction;
             }
-            else if (trace.backface)
-            {
-                depth = saturate(trace.t * SKY_PROBE_DEPTH_BACKFACE_SCALE / depthRange);
-                ++backfaces;
-                if (trace.t < closestBack)
-                {
-                    closestBack = trace.t;
-                    closestBackDirection = direction;
-                }
-            }
             else
             {
-                depth = saturate(trace.t / depthRange);
-                if (trace.t < closestFront)
+                if (trace.structure && trace.t < 1.25 * spacing)
+                    ++structureHits;
+                if (trace.backface)
                 {
-                    closestFront = trace.t;
-                    closestFrontDirection = direction;
+                    depth = SkyProbeWarpDepth(trace.t * SKY_PROBE_DEPTH_BACKFACE_SCALE, spacing);
+                    ++backfaces;
+                    if (trace.t < closestBack)
+                    {
+                        closestBack = trace.t;
+                        closestBackDirection = direction;
+                    }
+                }
+                else
+                {
+                    depth = SkyProbeWarpDepth(trace.t, spacing);
+                    if (trace.t < closestFront)
+                    {
+                        closestFront = trace.t;
+                        closestFrontDirection = direction;
+                    }
                 }
             }
-            [unroll]
-            for (uint k = 0u; k < SKY_PROBE_DEPTH_TEXELS; ++k)
+            for (uint k2 = 0u; k2 < BAKE_DEPTH_TEXELS; ++k2)
             {
-                float w = pow(saturate(dot(SkyProbeDepthTexelDirection(k), direction)), SKY_PROBE_DEPTH_SHARPNESS);
-                depthMean[k] += w * depth;
-                depthMeanSq[k] += w * depth * depth;
-                depthWeight[k] += w;
+                float d = dot(SkyProbeDepthTexelDirectionRes(k2, BAKE_DEPTH_RES), direction);
+                #ifdef SKY_PROBE_BAKE_FINE
+                if (d <= 0.75)
+                    continue;
+                #else
+                if (d <= 0.65)
+                    continue;
+                #endif
+                float d2 = d * d;
+                float d4 = d2 * d2;
+                float d8 = d4 * d4;
+                float d16 = d8 * d8;
+                float d32 = d16 * d16;
+                #ifdef SKY_PROBE_BAKE_FINE
+                float w = d32 * d32;
+                #else
+                float w = d32;
+                #endif
+                depthMean[k2] += w * depth;
+                depthMeanSq[k2] += w * depth * depth;
+                depthWeight[k2] += w;
             }
         }
+
+        if (structureHits >= max(rays / 16u, 6u))
+            nearStructure = true;
 
         if (float(backfaces) > g_SkyBakeBackfaceLimit * float(rays))
         {
@@ -231,12 +283,22 @@ void main(uint3 dispatchID : SV_DispatchThreadID)
         validOffset = offset;
         validVisible = visible;
         validDirection = visibleDirection;
-        [unroll]
-        for (uint k = 0u; k < SKY_PROBE_DEPTH_TEXELS; ++k)
+        for (uint wIdx = 0u; wIdx < BAKE_DEPTH_WORDS; ++wIdx)
         {
-            bool covered = depthWeight[k] > 1e-6;
-            validMean[k] = covered ? depthMean[k] / depthWeight[k] : 1.0;
-            validMeanSq[k] = covered ? depthMeanSq[k] / depthWeight[k] : 1.0;
+            uint b = wIdx * 4u;
+            float4 m, s;
+            [unroll]
+            for (uint c = 0u; c < 4u; ++c)
+            {
+                uint idx = b + c;
+                bool covered = depthWeight[idx] > 1e-6;
+                float mv = covered ? depthMean[idx] / depthWeight[idx] : 1.0;
+                float m2 = covered ? depthMeanSq[idx] / depthWeight[idx] : 1.0;
+                m[c] = mv;
+                s[c] = sqrt(max(m2 - mv * mv, 0.0)) * 2.0;
+            }
+            validMeanWords[wIdx] = SkyProbePackUnorm4(m);
+            validSigmaWords[wIdx] = SkyProbePackUnorm4(s);
         }
         float minimumFront = 0.1 * spacing;
         if (closestFront >= minimumFront || attempt == 2u)
@@ -253,6 +315,8 @@ void main(uint3 dispatchID : SV_DispatchThreadID)
     float c0 = validVisible * weight * SKY_VISIBILITY_SH_Y0;
     float3 c1 = validDirection * weight * SKY_VISIBILITY_SH_Y1;
     uint flags = any(abs(offset) > 1e-3) ? SKY_PROBE_FLAG_RELOCATED : 0u;
+    if (nearStructure)
+        flags |= SKY_PROBE_FLAG_STRUCTURE;
     if (!valid)
     {
         c0 = -1.0;
@@ -260,22 +324,25 @@ void main(uint3 dispatchID : SV_DispatchThreadID)
         flags |= failure << SKY_PROBE_FAIL_SHIFT;
     }
 
-    float sigma[SKY_PROBE_DEPTH_TEXELS];
+#ifdef SKY_PROBE_BAKE_FINE
+    SkyFineProbeRecord record;
+    uint2 packedVis = SkyVisibilityPack(c0, c1);
+    record.visibility[0] = packedVis.x;
+    record.visibility[1] = packedVis.y;
+    record.visibility[2] = SkyProbePackOffset(offset, spacing);
+    record.visibility[3] = flags;
     [unroll]
-    for (uint k = 0u; k < SKY_PROBE_DEPTH_TEXELS; ++k)
-        sigma[k] = sqrt(max(validMeanSq[k] - validMean[k] * validMean[k], 0.0)) * 2.0;
-
+    for (uint wOut = 0u; wOut < BAKE_DEPTH_WORDS; ++wOut)
+    {
+        record.depthMean[wOut] = validMeanWords[wOut];
+        record.depthSigma[wOut] = validSigmaWords[wOut];
+    }
+    u_SkyFineProbes[probe] = record;
+#else
     SkyProbeRecord record;
     record.visibility = uint4(SkyVisibilityPack(c0, c1), SkyProbePackOffset(offset, spacing), flags);
-    record.depthMean = uint4(
-        SkyProbePackUnorm4(float4(validMean[0], validMean[1], validMean[2], validMean[3])),
-        SkyProbePackUnorm4(float4(validMean[4], validMean[5], validMean[6], validMean[7])),
-        SkyProbePackUnorm4(float4(validMean[8], validMean[9], validMean[10], validMean[11])),
-        SkyProbePackUnorm4(float4(validMean[12], validMean[13], validMean[14], validMean[15])));
-    record.depthSigma = uint4(
-        SkyProbePackUnorm4(float4(sigma[0], sigma[1], sigma[2], sigma[3])),
-        SkyProbePackUnorm4(float4(sigma[4], sigma[5], sigma[6], sigma[7])),
-        SkyProbePackUnorm4(float4(sigma[8], sigma[9], sigma[10], sigma[11])),
-        SkyProbePackUnorm4(float4(sigma[12], sigma[13], sigma[14], sigma[15])));
+    record.depthMean = uint4(validMeanWords[0], validMeanWords[1], validMeanWords[2], validMeanWords[3]);
+    record.depthSigma = uint4(validSigmaWords[0], validSigmaWords[1], validSigmaWords[2], validSigmaWords[3]);
     u_SkyProbes[probe] = record;
+#endif
 }

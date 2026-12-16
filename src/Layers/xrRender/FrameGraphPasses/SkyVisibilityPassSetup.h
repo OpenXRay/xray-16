@@ -42,6 +42,8 @@ public:
     framegraph::VirtualResourceHandle normal;
     framegraph::VirtualResourceHandle material;
     framegraph::VirtualResourceHandle probes;
+    framegraph::VirtualResourceHandle probeBricks;
+    framegraph::VirtualResourceHandle fineProbes;
     framegraph::VirtualResourceHandle tlas;
     framegraph::VirtualResourceHandle output;
     SkyVisibilityInspectCB constants;
@@ -66,10 +68,17 @@ public:
     const SkyVisibilityInspectPassData* capture = nullptr;
 };
 
-framegraph::VirtualResourceHandle setupSkyVisibilityBakePass(framegraph::FrameGraph& fg, RenderDevice* device,
+struct SkyVisibilityFrame
+{
+    framegraph::VirtualResourceHandle probes;
+    framegraph::VirtualResourceHandle probeBricks;
+    framegraph::VirtualResourceHandle fineProbes;
+};
+
+SkyVisibilityFrame setupSkyVisibilityBakePass(framegraph::FrameGraph& fg, RenderDevice* device,
     RTAccelStructManager* accelMgr, SkyVisibilityGrid& grid);
 SkyVisibilityInspection setupSkyVisibilityInspectPass(framegraph::FrameGraph& fg, RenderDevice* device,
-    RTAccelStructManager* accelMgr, SkyVisibilityGrid& grid, framegraph::VirtualResourceHandle probes,
+    RTAccelStructManager* accelMgr, SkyVisibilityGrid& grid, const SkyVisibilityFrame& skyProbes,
     framegraph::VirtualResourceHandle depth, framegraph::VirtualResourceHandle normal,
     framegraph::VirtualResourceHandle material, framegraph::VirtualResourceHandle lightingResult,
     const DeferredLightPassState* deferred, const LightingFrameState* lighting);

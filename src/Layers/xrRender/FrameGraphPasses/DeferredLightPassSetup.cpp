@@ -243,6 +243,10 @@ DefaultOutputLayout setupDeferredLightPass(FrameGraph& fg, fg::RenderDevice* dev
                 data.skyDFG = passBuilder.read(sky.dfg, ResourceState::ShaderResource);
             if (sky.probes.is_valid())
                 data.skyProbes = passBuilder.read(sky.probes, ResourceState::ShaderResource);
+            if (sky.probeBricks.is_valid())
+                data.skyProbeBricks = passBuilder.read(sky.probeBricks, ResourceState::ShaderResource);
+            if (sky.fineProbes.is_valid())
+                data.skyFineProbes = passBuilder.read(sky.fineProbes, ResourceState::ShaderResource);
         },
         [](const DeferredLightPassData& data, const FrameGraph& fg, fg::RenderContext* ctx)
         {
@@ -283,6 +287,8 @@ DefaultOutputLayout setupDeferredLightPass(FrameGraph& fg, fg::RenderDevice* dev
             nvrhi::ITexture* skySpecular = data.skySpecular.is_valid() ? fg.GetPhysicalTexture(data.skySpecular) : nullptr;
             nvrhi::ITexture* skyDFG = data.skyDFG.is_valid() ? fg.GetPhysicalTexture(data.skyDFG) : nullptr;
             nvrhi::IBuffer* skyProbes = data.skyProbes.is_valid() ? fg.GetPhysicalBuffer(data.skyProbes) : nullptr;
+            nvrhi::IBuffer* skyProbeBricks = data.skyProbeBricks.is_valid() ? fg.GetPhysicalBuffer(data.skyProbeBricks) : nullptr;
+            nvrhi::IBuffer* skyFineProbes = data.skyFineProbes.is_valid() ? fg.GetPhysicalBuffer(data.skyFineProbes) : nullptr;
 
             const u32 argsInit[kLightTileClasses * 3] = { 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1 };
             cmdList->writeBuffer(state.tileArgsBuffer, argsInit, sizeof(argsInit));
@@ -345,6 +351,8 @@ DefaultOutputLayout setupDeferredLightPass(FrameGraph& fg, fg::RenderDevice* dev
                 bsb.Texture("g_SkySpecular", skySpecular);
                 bsb.Texture("g_SkyDFG", skyDFG);
                 bsb.BufferSRV("g_SkyProbes", skyProbes);
+                bsb.BufferSRV("g_SkyProbeBricks", skyProbeBricks);
+                bsb.BufferSRV("g_SkyFineProbes", skyFineProbes);
                 if (cls & kTileClassLights)
                 {
                     bsb.BufferSRV("g_LightData", clm.GetLightDataBuffer());

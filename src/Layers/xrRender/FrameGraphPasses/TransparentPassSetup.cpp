@@ -393,6 +393,10 @@ framegraph::DefaultOutputLayout setupTransparentPass(
                 data.skyDFG = passBuilder.read(sky.dfg, ResourceState::ShaderResource);
             if (sky.probes.is_valid())
                 data.skyProbes = passBuilder.read(sky.probes, ResourceState::ShaderResource);
+            if (sky.probeBricks.is_valid())
+                data.skyProbeBricks = passBuilder.read(sky.probeBricks, ResourceState::ShaderResource);
+            if (sky.fineProbes.is_valid())
+                data.skyFineProbes = passBuilder.read(sky.fineProbes, ResourceState::ShaderResource);
         },
 
         [](const TransparentPassData& data,
@@ -460,6 +464,8 @@ framegraph::DefaultOutputLayout setupTransparentPass(
             nvrhi::ITexture* skySpecular = data.skySpecular.is_valid() ? fg.GetPhysicalTexture(data.skySpecular) : nullptr;
             nvrhi::ITexture* skyDFG = data.skyDFG.is_valid() ? fg.GetPhysicalTexture(data.skyDFG) : nullptr;
             nvrhi::IBuffer* skyProbes = data.skyProbes.is_valid() ? fg.GetPhysicalBuffer(data.skyProbes) : nullptr;
+            nvrhi::IBuffer* skyProbeBricks = data.skyProbeBricks.is_valid() ? fg.GetPhysicalBuffer(data.skyProbeBricks) : nullptr;
+            nvrhi::IBuffer* skyFineProbes = data.skyFineProbes.is_valid() ? fg.GetPhysicalBuffer(data.skyFineProbes) : nullptr;
 
             auto makeColorBindings = [&](nvrhi::IBuffer* instanceBuffer, const char* name) -> nvrhi::IBindingSet* {
                 framegraph::BindingSetBuilder bsb(*vsReflection, *psReflection, nvDevice, name);
@@ -479,6 +485,8 @@ framegraph::DefaultOutputLayout setupTransparentPass(
                 bsb.Texture("g_SkySpecular", skySpecular);
                 bsb.Texture("g_SkyDFG", skyDFG);
                 bsb.BufferSRV("g_SkyProbes", skyProbes);
+                bsb.BufferSRV("g_SkyProbeBricks", skyProbeBricks);
+                bsb.BufferSRV("g_SkyFineProbes", skyFineProbes);
                 auto set = cache.GetOrCreateBindingSet(bsb.Build(), data.passState->layout, nvDevice);
                 R_ASSERT2(set, "Transparent binding set creation failed");
                 return set;
