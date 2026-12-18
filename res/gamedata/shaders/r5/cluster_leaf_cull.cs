@@ -1,4 +1,4 @@
-#define SM_5_0
+#define SM_6_0
 #include "common.h"
 #include "cull_utils.h"
 
@@ -18,6 +18,22 @@ RWStructuredBuffer<uint> g_OutTerrainEntryIndices;
 RWStructuredBuffer<uint> g_OutTerrainFades;
 RWStructuredBuffer<uint> g_OutCandidates;
 RWStructuredBuffer<uint> g_OutSwEntries;
+
+bool WaveAllocSlot(uint countOffset, uint capacity, out uint outSlot)
+{
+    uint waveBase = 0u, waveCount = WaveActiveCountBits(true);
+    if (WaveIsFirstLane())
+        g_OutCount.InterlockedAdd(countOffset, waveCount, waveBase);
+    outSlot = WaveReadLaneFirst(waveBase) + WavePrefixCountBits(true);
+    bool ok = outSlot < capacity;
+    uint ovCount = WaveActiveCountBits(!ok);
+    if (WaveIsFirstLane() && ovCount > 0u)
+    {
+        uint dummy;
+        g_OutCount.InterlockedAdd(CLUSTER_COUNT_OVERFLOW, ovCount, dummy);
+    }
+    return ok;
+}
 
 [numthreads(64, 1, 1)]
 void main(uint3 groupID : SV_GroupID, uint lane : SV_GroupIndex)
@@ -70,11 +86,8 @@ void main(uint3 groupID : SV_GroupID, uint lane : SV_GroupIndex)
             if (g_Phase != 0u)
                 return;
             uint cslot;
-            g_OutCount.InterlockedAdd(CLUSTER_COUNT_CANDIDATES, 1u, cslot);
-            if (cslot < g_LeafQueueCapacity)
+            if (WaveAllocSlot(CLUSTER_COUNT_CANDIDATES, g_LeafQueueCapacity, cslot))
                 g_OutCandidates[cslot] = refIdx;
-            else
-                g_OutCount.InterlockedAdd(CLUSTER_COUNT_OVERFLOW, 1u, cslot);
             return;
         }
     }
@@ -85,47 +98,42 @@ void main(uint3 groupID : SV_GroupID, uint lane : SV_GroupIndex)
         if (d > g_SwNearZ && e.sphere.w <= g_SwCull * d)
         {
             uint swSlot;
-            g_OutCount.InterlockedAdd(g_Phase == 0u ? CLUSTER_COUNT_SW : CLUSTER_COUNT_SW2, 1u, swSlot);
-            if (swSlot < g_LeafQueueCapacity)
+            if (WaveAllocSlot(g_Phase == 0u ? CLUSTER_COUNT_SW : CLUSTER_COUNT_SW2, g_LeafQueueCapacity, swSlot))
                 g_OutSwEntries[swSlot] = refIdx;
-            else
-                g_OutCount.InterlockedAdd(CLUSTER_COUNT_OVERFLOW, 1u, swSlot);
             return;
         }
     }
 
     uint fade = ClusterPackFade(fA, fB, e.flags, refIdx);
-
+    uint triCount = e.indexCount / 3u;
     uint outSlot;
-    uint tris;
+
     if ((e.flags & CLUSTER_ENTRY_FLAG_TERRAIN) != 0u)
     {
-        g_OutCount.InterlockedAdd(g_Phase == 0u ? CLUSTER_COUNT_TERRAIN : CLUSTER_COUNT_TERRAIN2, 1u, outSlot);
-        g_OutCount.InterlockedAdd(g_Phase == 0u ? CLUSTER_COUNT_TERRAIN_TRIS : CLUSTER_COUNT_TERRAIN_TRIS2,
-            e.indexCount / 3u, tris);
-        if (outSlot < g_LeafQueueCapacity)
+        uint waveTris = WaveActiveSum(triCount);
+        if (WaveIsFirstLane())
+        {
+            uint dummy;
+            g_OutCount.InterlockedAdd(g_Phase == 0u ? CLUSTER_COUNT_TERRAIN_TRIS : CLUSTER_COUNT_TERRAIN_TRIS2, waveTris, dummy);
+        }
+        if (WaveAllocSlot(g_Phase == 0u ? CLUSTER_COUNT_TERRAIN : CLUSTER_COUNT_TERRAIN2, g_LeafQueueCapacity, outSlot))
         {
             g_OutTerrainEntryIndices[outSlot] = refIdx;
             g_OutTerrainFades[outSlot] = fade;
         }
-        else
-        {
-            g_OutCount.InterlockedAdd(CLUSTER_COUNT_OVERFLOW, 1u, outSlot);
-        }
     }
     else
     {
-        g_OutCount.InterlockedAdd(g_Phase == 0u ? CLUSTER_COUNT_VISIBLE : CLUSTER_COUNT_VISIBLE2, 1u, outSlot);
-        g_OutCount.InterlockedAdd(g_Phase == 0u ? CLUSTER_COUNT_TRIS : CLUSTER_COUNT_TRIS2,
-            e.indexCount / 3u, tris);
-        if (outSlot < g_LeafQueueCapacity)
+        uint waveTris = WaveActiveSum(triCount);
+        if (WaveIsFirstLane())
+        {
+            uint dummy;
+            g_OutCount.InterlockedAdd(g_Phase == 0u ? CLUSTER_COUNT_TRIS : CLUSTER_COUNT_TRIS2, waveTris, dummy);
+        }
+        if (WaveAllocSlot(g_Phase == 0u ? CLUSTER_COUNT_VISIBLE : CLUSTER_COUNT_VISIBLE2, g_LeafQueueCapacity, outSlot))
         {
             g_OutEntryIndices[outSlot] = refIdx;
             g_OutFades[outSlot] = fade;
-        }
-        else
-        {
-            g_OutCount.InterlockedAdd(CLUSTER_COUNT_OVERFLOW, 1u, outSlot);
         }
     }
 }

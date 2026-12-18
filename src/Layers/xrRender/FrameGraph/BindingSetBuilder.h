@@ -71,6 +71,8 @@ private:
     void AcquireBindingStorage();
     nvrhi::IBuffer* BufferOrDummy(nvrhi::IBuffer* buffer, bool uav) const;
 
+    const ReflectedResource* FindSRV(const char* name) const;
+    const ReflectedResource* FindUAV(const char* name) const;
     int FindSRVSlot(const char* name) const;
     int FindUAVSlot(const char* name) const;
     int FindCBSlot(const char* name) const;

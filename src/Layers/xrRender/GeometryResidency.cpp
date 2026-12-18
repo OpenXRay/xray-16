@@ -1332,11 +1332,17 @@ bool GeometryResidencyManager::GroupDesiredForInstance(const GroupSlot& group,
     {
         for (const auto& view : (pass == 0u ? m_views : m_shadowActive))
         {
+            if (view.errorBound > 0.0f && error <= view.errorBound)
+                continue;
             bool outside = false;
             for (u32 p = 0; p < view.planeCount; ++p)
             {
                 const auto& plane = view.planes[p];
-                outside |= plane.x * center.x + plane.y * center.y + plane.z * center.z + plane.w > radius;
+                if (plane.x * center.x + plane.y * center.y + plane.z * center.z + plane.w > radius)
+                {
+                    outside = true;
+                    break;
+                }
             }
             if (outside)
                 continue;
