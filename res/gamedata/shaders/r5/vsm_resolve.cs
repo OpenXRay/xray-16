@@ -21,6 +21,7 @@ cbuffer VsmResolveParams
 
 Texture2D<float> g_Depth;
 Texture2D<float4> g_Material;
+Texture2D<float4> g_Normal;
 Texture2D<float> g_Atlas;
 StructuredBuffer<uint> g_PageTable;
 Texture2D<float4> g_History;
@@ -478,8 +479,13 @@ void main(uint3 dtID : SV_DispatchThreadID)
             if (!hud && g_Params4.z < 0.5 && GBufferShadingClass(matVal) != SHADING_CLASS_FOLIAGE
                 && dot(nrm, -sunTravel) < -0.15)
             {
-                g_Mask[px] = float4(1.0, 6.0e4, 0.0, 0.0);
-                return;
+                float3 shadingN = g_Normal.Load(int3(px, 0)).xyz;
+                float3 sunL = dot(L_sun_dir_w, L_sun_dir_w) > 1e-6 ? normalize(-L_sun_dir_w) : -sunTravel;
+                if (dot(shadingN, shadingN) >= 0.25 && dot(normalize(shadingN), sunL) <= 0.0)
+                {
+                    g_Mask[px] = float4(0.0, 6.0e4, 0.0, 0.0);
+                    return;
+                }
             }
             float c = abs(dot(nrm, sunTravel));
             tanT = min(sqrt(max(1.0 - c * c, 0.0)) / max(c, 0.05), 12.0);

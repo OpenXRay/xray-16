@@ -354,6 +354,7 @@ framegraph::VirtualResourceHandle setupVSMResolvePasses(
     fg::RenderDevice* device,
     framegraph::VirtualResourceHandle depth,
     framegraph::VirtualResourceHandle material,
+    framegraph::VirtualResourceHandle normal,
     u32 width,
     u32 height,
     VSMState* state,
