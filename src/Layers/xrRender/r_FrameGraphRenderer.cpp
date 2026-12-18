@@ -1937,7 +1937,7 @@ void FrameGraphRenderer::SetupLightingStage(FrameSetup& frame) {
         auto& vsmState = m_blackboard->get_or_add<passes::VSMState>();
         passes::setupVSMAtlasPasses(*m_framegraph, m_device, skinnedDrawArgsBuffer, vsmCfg, vsmDyn, &vsmState, vsmFrame, m_gpuProfiler.get());
         framegraph::VirtualResourceHandle vsmDebugView;
-        vsmMaskHandle = passes::setupVSMResolvePasses(*m_framegraph, m_device, depthBuffer, materialBuffer, width, height, &vsmState, vsmFrame, m_gpuProfiler.get(), &vsmDebugView);
+        vsmMaskHandle = passes::setupVSMResolvePasses(*m_framegraph, m_device, depthBuffer, materialBuffer, opaqueOutputs.normal, width, height, &vsmState, vsmFrame, m_gpuProfiler.get(), &vsmDebugView);
         if (vsmDebugView.is_valid())
             m_framegraph->GetRTRegistry().RegisterRT("rt_VSMDebug", vsmDebugView);
     }

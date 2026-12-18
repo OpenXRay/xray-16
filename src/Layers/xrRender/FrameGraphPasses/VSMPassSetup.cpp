@@ -155,6 +155,7 @@ struct VsmHudParams {
 struct VSMResolveData {
     VirtualResourceHandle depth;
     VirtualResourceHandle material;
+    VirtualResourceHandle normal;
     VirtualResourceHandle atlas;
     VirtualResourceHandle mask;
     VirtualResourceHandle dynAtlas;
@@ -2143,9 +2144,10 @@ void ExecuteResolve(fg::RenderContext* ctx, const FrameGraph& fg, const VSMResol
     nvrhi::IDevice* nvDevice = data.device->GetNVRHIDevice();
     nvrhi::ITexture* depth = fg.GetPhysicalTexture(data.depth);
     nvrhi::ITexture* material = fg.GetPhysicalTexture(data.material);
+    nvrhi::ITexture* normal = fg.GetPhysicalTexture(data.normal);
     nvrhi::ITexture* atlas = fg.GetPhysicalTexture(data.atlas);
     nvrhi::ITexture* mask = fg.GetPhysicalTexture(data.mask);
-    if (!cmdList || !nvDevice || !depth || !material || !atlas || !mask || !state.resolvePipeline)
+    if (!cmdList || !nvDevice || !depth || !material || !normal || !atlas || !mask || !state.resolvePipeline)
         return;
     nvrhi::ITexture* atlasDyn = data.dynAtlas.is_valid() ? fg.GetPhysicalTexture(data.dynAtlas) : nullptr;
     if (!atlasDyn)
@@ -2198,6 +2200,7 @@ void ExecuteResolve(fg::RenderContext* ctx, const FrameGraph& fg, const VSMResol
        .ConstantBuffer("VsmResolveParams", resolveCB)
        .Texture("g_Depth", depth)
        .Texture("g_Material", material)
+       .Texture("g_Normal", normal)
        .Texture("g_Atlas", atlas)
        .BufferSRV("g_PageTable", fg.GetPhysicalBuffer(data.cache.pageTable))
        .Texture("g_History", state.mask[prev])
@@ -2840,6 +2843,7 @@ framegraph::VirtualResourceHandle setupVSMResolvePasses(
     fg::RenderDevice* device,
     framegraph::VirtualResourceHandle depth,
     framegraph::VirtualResourceHandle material,
+    framegraph::VirtualResourceHandle normal,
     u32 width,
     u32 height,
     VSMState* state,
@@ -2849,7 +2853,7 @@ framegraph::VirtualResourceHandle setupVSMResolvePasses(
 {
     if (outDebugView)
         *outDebugView = VirtualResourceHandle{};
-    if (!state || !device || !state->active || !depth.is_valid() || !material.is_valid() || !frame.atlas.is_valid())
+    if (!state || !device || !state->active || !depth.is_valid() || !material.is_valid() || !normal.is_valid() || !frame.atlas.is_valid())
         return VirtualResourceHandle{};
 
     state->maskSlot = (state->maskSlot + 1) % 2;
@@ -2884,6 +2888,7 @@ framegraph::VirtualResourceHandle setupVSMResolvePasses(
             RenderPassBuilder passBuilder(builder, passHandle);
             data.depth = passBuilder.read(depth, ResourceState::ShaderResource);
             data.material = passBuilder.read(material, ResourceState::ShaderResource);
+            data.normal = passBuilder.read(normal, ResourceState::ShaderResource);
             data.atlas = passBuilder.read(frame.atlas, ResourceState::ShaderResource);
             data.cache = frame.cache;
             passBuilder.read(data.cache.pageTable, ResourceState::ShaderResource);
