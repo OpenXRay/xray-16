@@ -1722,6 +1722,10 @@ void FrameGraphRenderer::SetupSurfaceStage(FrameSetup& frame) {
         );
     }
 
+    frame.features.rayHistoryRequired = m_lightingState.effective == fg::LightingMode::RTGI;
+    frame.features.motionVectorsRequired = frame.features.rayHistoryRequired || frame.features.visDebug;
+    const bool motionVectorsRequired = frame.features.motionVectorsRequired;
+
     framegraph::VirtualResourceHandle visMotionHandle;
     framegraph::VirtualResourceHandle visDepthHandle;
     if (visActive) {
@@ -1742,7 +1746,8 @@ void FrameGraphRenderer::SetupSurfaceStage(FrameSetup& frame) {
             m_overlayManager ? m_overlayManager->GetSplatBuffer() : nullptr,
             frame.view,
             grassIds ? frame.grassEntryBase : 0xFFFFFFFFu,
-            &m_blackboard->get_or_add<passes::MaterialResolvePassState>()
+            &m_blackboard->get_or_add<passes::MaterialResolvePassState>(),
+            motionVectorsRequired
         );
         if (grassIds && passes::EnsureDetailResolveResources(m_device, m_blackboard->get_or_add<passes::DetailResolvePassState>(), detailResources)) {
             resolved = passes::setupDetailResolvePass(
@@ -1754,7 +1759,8 @@ void FrameGraphRenderer::SetupSurfaceStage(FrameSetup& frame) {
                 m_detailManager.get(),
                 detailResources,
                 frame.view,
-                &m_blackboard->get_or_add<passes::DetailResolvePassState>()
+                &m_blackboard->get_or_add<passes::DetailResolvePassState>(),
+                motionVectorsRequired
             );
         }
         sunOutput = resolved.color;
@@ -1806,10 +1812,6 @@ void FrameGraphRenderer::SetupSurfaceStage(FrameSetup& frame) {
         width, height,
         m_blackboard->get_or_add<passes::TransparentPassState>()
     );
-
-    frame.features.rayHistoryRequired = m_lightingState.effective == fg::LightingMode::RTGI;
-    frame.features.motionVectorsRequired = frame.features.rayHistoryRequired || frame.features.visDebug;
-    const bool motionVectorsRequired = frame.features.motionVectorsRequired;
 
     auto& motionOutput = frame.motionOutput;
     if (motionVectorsRequired)

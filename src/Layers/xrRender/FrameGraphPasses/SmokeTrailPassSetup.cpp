@@ -198,8 +198,12 @@ DefaultOutputLayout setupSmokeTrailPass(
     const LightingFrameState*        lighting,
     nvrhi::ITexture*                 perlin4dVolume)
 {
+    if (!manager || !manager->PrepareFrame(Device.dwFrame, Device.fTimeDelta))
+        return inputs;
+
     InitSmokeComputePipelines(device, state);
 
+    if (manager->GetEmitCount() > 0)
     fg.addCallbackPass<SmokeEmitPassData>(
         "SmokeEmit",
         [&](FrameGraph& builder, PassHandle passHandle, SmokeEmitPassData& data)

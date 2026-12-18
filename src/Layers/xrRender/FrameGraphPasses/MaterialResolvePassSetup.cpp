@@ -34,7 +34,7 @@ struct MaterialResolvePassData {
     ClusterDrawConfig config;
     Fmatrix prevView;
     Fmatrix prevProj;
-    bool motionValid = false;
+    u32 motionFlags = 0;
     u32 entryLimit = 0xFFFFFFFFu;
     u32 width = 0;
     u32 height = 0;
@@ -111,7 +111,8 @@ MaterialResolveOutput setupMaterialResolvePass(
     nvrhi::IBuffer* splatBuffer,
     const ViewFrame& view,
     u32 entryLimit,
-    MaterialResolvePassState* state)
+    MaterialResolvePassState* state,
+    bool writeMotionOutputs)
 {
     const VirtualResourceHandle depth = gbuffer.depth;
     const VirtualResourceHandle color = gbuffer.albedo;
@@ -120,28 +121,28 @@ MaterialResolveOutput setupMaterialResolvePass(
     const VirtualResourceHandle material = gbuffer.material;
     const Fmatrix prevView = view.prevView;
     const Fmatrix prevProj = view.prevProject;
-    const bool motionValid = view.hasPrevFrameData;
+    const u32 motionFlags = writeMotionOutputs ? (1u | (view.hasPrevFrameData ? 2u : 0u)) : 0u;
     const u32 width = view.width;
     const u32 height = view.height;
     ResourceDesc motionDesc;
     motionDesc.type = ResourceDesc::Type::Texture2D;
-    motionDesc.debugName = "rt_MotionVectors";
-    motionDesc.width = width;
-    motionDesc.height = height;
+    motionDesc.debugName = writeMotionOutputs ? "rt_MotionVectors" : "rt_MotionVectorsDummy";
+    motionDesc.width = writeMotionOutputs ? width : 1u;
+    motionDesc.height = writeMotionOutputs ? height : 1u;
     motionDesc.format = nvrhi::Format::RG16_FLOAT;
     motionDesc.isUAV = true;
     motionDesc.allowUAV = true;
     motionDesc.isTransient = true;
-    VirtualResourceHandle motionHandle = fg.CreateTexture("rt_MotionVectors", motionDesc);
+    VirtualResourceHandle motionHandle = fg.CreateTexture(motionDesc.debugName.c_str(), motionDesc);
 
     ResourceDesc visDepthDesc = motionDesc;
-    visDepthDesc.debugName = "rt_VisDepth";
+    visDepthDesc.debugName = writeMotionOutputs ? "rt_VisDepth" : "rt_VisDepthDummy";
     visDepthDesc.format = nvrhi::Format::R32_FLOAT;
-    VirtualResourceHandle visDepthHandle = fg.CreateTexture("rt_VisDepth", visDepthDesc);
+    VirtualResourceHandle visDepthHandle = fg.CreateTexture(visDepthDesc.debugName.c_str(), visDepthDesc);
 
     auto& passData = fg.addCallbackPass<MaterialResolvePassData>(
         "Material Resolve",
-        [&, visId, depth, color, normal, baseColor, material, skinnedDrawArgs, config, gpuCulling, splatBuffer, prevView, prevProj, motionValid, entryLimit, width, height, state, motionHandle, visDepthHandle](FrameGraph& builder, PassHandle passHandle, MaterialResolvePassData& data) {
+        [&, visId, depth, color, normal, baseColor, material, skinnedDrawArgs, config, gpuCulling, splatBuffer, prevView, prevProj, motionFlags, entryLimit, width, height, state, motionHandle, visDepthHandle](FrameGraph& builder, PassHandle passHandle, MaterialResolvePassData& data) {
             RenderPassBuilder passBuilder(builder, passHandle);
             data.device = device;
             data.gpuCulling = gpuCulling;
@@ -150,7 +151,7 @@ MaterialResolveOutput setupMaterialResolvePass(
             data.config = config;
             data.prevView = prevView;
             data.prevProj = prevProj;
-            data.motionValid = motionValid;
+            data.motionFlags = motionFlags;
             data.entryLimit = entryLimit;
             data.width = width;
             data.height = height;
@@ -234,7 +235,7 @@ MaterialResolveOutput setupMaterialResolvePass(
             params.prevProj = data.prevProj;
             params.prevHudWarp = HudFovWarp(data.prevView);
             params.skinnedEntryBase = skinned ? gpuCulling->GetClusterRefCapacity() : 0xFFFFFFFFu;
-            params.motionValid = data.motionValid ? 1u : 0u;
+            params.motionValid = data.motionFlags;
             params.entryLimit = data.entryLimit;
             cmdList->writeBuffer(paramsCB, &params, sizeof(params));
 
