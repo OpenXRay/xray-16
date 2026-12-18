@@ -60,7 +60,12 @@ float3 GpuCollisionTransform(float3 point, float w, float4 row0, float4 row1, fl
     return float3(dot(p, row0), dot(p, row1), dot(p, row2));
 }
 
-bool GpuCollisionBounds(float3 origin, float3 direction, float3 minimum, float3 maximum,
+float3 GpuInvDir(float3 d)
+{
+    return float3(d.x != 0.0 ? 1.0 / d.x : 0.0, d.y != 0.0 ? 1.0 / d.y : 0.0, d.z != 0.0 ? 1.0 / d.z : 0.0);
+}
+
+bool GpuCollisionBoundsInv(float3 origin, float3 direction, float3 invDir, float3 minimum, float3 maximum,
     float limit, out float entry)
 {
     entry = -3.402823466e+38;
@@ -74,8 +79,8 @@ bool GpuCollisionBounds(float3 origin, float3 direction, float3 minimum, float3 
         }
         else
         {
-            float a = (minimum[axis] - origin[axis]) / direction[axis];
-            float b = (maximum[axis] - origin[axis]) / direction[axis];
+            float a = (minimum[axis] - origin[axis]) * invDir[axis];
+            float b = (maximum[axis] - origin[axis]) * invDir[axis];
             entry = max(entry, min(a, b));
             exit = min(exit, max(a, b));
             if (exit < entry)
@@ -83,6 +88,12 @@ bool GpuCollisionBounds(float3 origin, float3 direction, float3 minimum, float3 
         }
     }
     return exit >= 0.0;
+}
+
+bool GpuCollisionBounds(float3 origin, float3 direction, float3 minimum, float3 maximum,
+    float limit, out float entry)
+{
+    return GpuCollisionBoundsInv(origin, direction, GpuInvDir(direction), minimum, maximum, limit, entry);
 }
 
 bool GpuCollisionSphere(float3 origin, float3 direction, float4 sphere, float limit, bool cull,
@@ -210,11 +221,12 @@ bool GpuParticleRayPick(float3 origin, float3 direction, float limit, bool dynam
     uint nodeIndex = 0;
     uint staticTriangle = 0xffffffff;
     uint4 counts = g_GpuCollisionCounts[0];
+    float3 invDir = GpuInvDir(direction);
     while (nodeIndex < counts.x)
     {
         GpuPapiCollisionNode node = g_GpuCollisionNodes[nodeIndex];
         float entry;
-        if (!GpuCollisionBounds(origin, direction, node.minimum, node.maximum, limit, entry))
+        if (!GpuCollisionBoundsInv(origin, direction, invDir, node.minimum, node.maximum, limit, entry))
         {
             nodeIndex = node.escape;
             continue;
@@ -246,7 +258,7 @@ bool GpuParticleRayPick(float3 origin, float3 direction, float limit, bool dynam
             float3 relativeBounds = max(abs(origin - block.minimum), abs(origin - block.maximum));
             float padding = max(relativeBounds.x, max(relativeBounds.y, relativeBounds.z)) * 0.002;
             float blockEntry;
-            if (!GpuCollisionBounds(origin, direction, block.minimum - padding, block.maximum + padding,
+            if (!GpuCollisionBoundsInv(origin, direction, invDir, block.minimum - padding, block.maximum + padding,
                 max(limit, 0.0), blockEntry))
             {
                 objectIndex = block.first + block.count - 1;

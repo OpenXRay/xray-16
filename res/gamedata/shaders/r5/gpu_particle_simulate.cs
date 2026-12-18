@@ -6,7 +6,7 @@ uint GpuPrepareCommand(inout GpuPapiEmitter emitter,GpuPapiCommand command,uint 
     if (command.type == 0) {
         if (emitter.active != 0 || command.p0 >= g_Papi.programCount) { GpuAllocationError(8u); return 2; }
         GpuPapiProgram program = g_Programs[command.p0];
-        if (!GpuReserveResources(program.maxParticles,program.stateCount,0)) return 2;
+        if (!GpuReserveResources(program.maxParticles,program.stateCount,0,index * 131u)) return 2;
         GpuInitializeEmitter(emitter,command.p0,index,command.generation,index,g_Reservation.particleFirst,g_Reservation.stateFirst);
         g_Reservation.particleUsed = program.maxParticles;
         g_Reservation.stateUsed = program.stateCount;
@@ -41,8 +41,9 @@ uint GpuPrepareCommand(inout GpuPapiEmitter emitter,GpuPapiCommand command,uint 
         }
     }
     else if (command.type == 6) {
-        if (!GpuReserveTick(emitter,command.p0)) return 2;
-        return 3;
+        if (!GpuReserveTick(emitter,command.p0,index * 131u)) return 2;
+        bool hasReservation = g_Reservation.particleCount != 0u || g_Reservation.stateCount != 0u || g_Reservation.childFirst != GPU_PAPI_INVALID;
+        return hasReservation ? 3u : 4u;
     }
     else if (command.type == 7) {
         emitter.childBirth = command.p0;
@@ -68,7 +69,13 @@ void main(uint3 groupID : SV_GroupID,uint lane : SV_GroupIndex) {
     if (lastGeneration < emitter.generation ||
         (lastGeneration == emitter.generation && g_Commands[lastCommand].serial <= emitter.completedSerial)) return;
     bool changed = false,boundsDirty = false;
-    for (uint offset = 0; offset < range.y; ++offset) {
+    uint offset = 0;
+    for (; offset < range.y; ++offset) {
+        GpuPapiCommand peek = g_Commands[range.x + offset];
+        if (peek.generation > emitter.generation ||
+            (peek.generation == emitter.generation && peek.serial > emitter.completedSerial)) break;
+    }
+    for (; offset < range.y; ++offset) {
         GpuPapiCommand command = g_Commands[range.x + offset];
         if (lane == 0) g_GroupControl = GpuPrepareCommand(emitter,command,index);
         GpuSyncEmitter(emitter,lane);
@@ -76,9 +83,9 @@ void main(uint3 groupID : SV_GroupID,uint lane : SV_GroupIndex) {
         GroupMemoryBarrierWithGroupSync();
         if (control == 2) break;
         if (control == 0) continue;
-        if (control == 3) {
+        if (control == 3 || control == 4) {
             GpuAdvanceRoot(emitter,command.p0,lane);
-            if (lane == 0) GpuReleaseReservation();
+            if (control == 3) GpuReleaseReservationParallel(lane);
         }
         changed = true;
         boundsDirty = boundsDirty || command.type == 0 || command.type == 1 || command.type == 3 || command.type == 4 || command.type == 6;
@@ -102,10 +109,12 @@ void main(uint3 groupID : SV_GroupID,uint lane : SV_GroupIndex) {
             GpuBounds(childEmitter,status,boundsDirty,lane);
             child = childEmitter.pad0;
         }
-        if (boundsDirty) GpuReduceBounds(status,lane);
         if (status.count == 0) {
             status.boundsMin = emitter.origin.xyz - 0.001;
             status.boundsMax = emitter.origin.xyz + 0.001;
+        }
+        else if (boundsDirty) {
+            GpuReduceBounds(status,lane);
         }
     }
     if (lane == 0) {

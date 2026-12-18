@@ -2,9 +2,9 @@
 #define GPU_PARTICLE_RUNTIME_H
 #include "gpu_particle_types.h"
 cbuffer GpuPapiParams { GpuPapiConstants g_Papi; }
-globallycoherent RWStructuredBuffer<GpuPapiParticle> g_Particles;
+RWStructuredBuffer<GpuPapiParticle> g_Particles;
 globallycoherent RWStructuredBuffer<GpuPapiEmitter> g_Emitters;
-globallycoherent RWStructuredBuffer<float4> g_ActionState;
+RWStructuredBuffer<float4> g_ActionState;
 StructuredBuffer<GpuPapiProgram> g_Programs;
 StructuredBuffer<GpuPapiAction> g_Actions;
 StructuredBuffer<GpuPapiCommand> g_Commands;
@@ -30,15 +30,17 @@ struct GpuPapiReservation {
 };
 static GpuPapiReservation g_Reservation;
 groupshared GpuPapiEmitter g_GroupEmitter;
+groupshared GpuPapiReservation g_GroupReservation;
 groupshared float4 g_GroupActionState;
 groupshared float g_GroupKillOldTime;
 groupshared uint g_GroupControl;
+groupshared uint g_GroupAnyDead;
 groupshared uint g_GroupDead[64];
 groupshared float3 g_GroupBoundsMin[64];
 groupshared float3 g_GroupBoundsMax[64];
 void GpuSyncEmitter(inout GpuPapiEmitter emitter,uint lane) {
     if (lane == 0) g_GroupEmitter = emitter;
-    AllMemoryBarrierWithGroupSync();
+    GroupMemoryBarrierWithGroupSync();
     emitter = g_GroupEmitter;
     GroupMemoryBarrierWithGroupSync();
 }
@@ -53,63 +55,100 @@ bool GpuCheckedProduct(uint count,uint stride,out uint product) {
     product = count * stride;
     return true;
 }
-uint GpuAllocateRange(uint count,bool stateRange) {
+uint GpuAllocateRange(uint count,bool stateRange,uint hint) {
     if (count == 0) return 0;
     uint limit = stateRange ? g_Papi.actionStateCapacity : g_Papi.particleCapacity;
     if (count > limit) { GpuAllocationError(stateRange ? 4u : 1u); return GPU_PAPI_INVALID; }
-    for (uint first = 0; first <= limit - count;) {
-        uint acquired = 0;
-        uint occupiedEnd = first + 1;
-        for (; acquired < count; ++acquired) {
-            uint old;
-            if (stateRange) InterlockedCompareExchange(g_StateAllocation[first + acquired],0,first + count,old);
-            else InterlockedCompareExchange(g_ParticleAllocation[first + acquired],0,first + count,old);
-            if (old != 0) { occupiedEnd = old; break; }
+    uint maxFirst = limit - count;
+    uint start = maxFirst > 0 ? (hint % (maxFirst + 1u)) : 0u;
+    for (uint pass = 0u; pass < (start > 0u ? 2u : 1u); ++pass) {
+        uint first = pass == 0u ? start : 0u;
+        uint endLimit = pass == 0u ? maxFirst : min(start - 1u, maxFirst);
+        while (first <= endLimit) {
+            // Backward plain-read pre-scan skips occupied spans without atomic cache-line contention.
+            uint skipEnd = 0u;
+            for (int k = int(count) - 1; k >= 0; --k) {
+                uint idx = first + uint(k);
+                uint cur = stateRange ? g_StateAllocation[idx] : g_ParticleAllocation[idx];
+                if (cur != 0u) { skipEnd = max(idx + 1u, cur); break; }
+            }
+            if (skipEnd != 0u) { first = skipEnd; continue; }
+            uint acquired = 0u, occupiedEnd = first + 1u;
+            for (; acquired < count; ++acquired) {
+                uint old;
+                if (stateRange) InterlockedCompareExchange(g_StateAllocation[first + acquired],0,first + count,old);
+                else InterlockedCompareExchange(g_ParticleAllocation[first + acquired],0,first + count,old);
+                if (old != 0u) { occupiedEnd = old; break; }
+            }
+            if (acquired == count) return first;
+            for (uint j = 0u; j < acquired; ++j) {
+                if (stateRange) g_StateAllocation[first + j] = 0u;
+                else g_ParticleAllocation[first + j] = 0u;
+            }
+            first = max(first + acquired + 1u,occupiedEnd);
         }
-        if (acquired == count) return first;
-        for (uint j = 0; j < acquired; ++j) {
-            if (stateRange) g_StateAllocation[first + j] = 0;
-            else g_ParticleAllocation[first + j] = 0;
-        }
-        first = max(first + acquired + 1,occupiedEnd);
     }
     GpuAllocationError(stateRange ? 4u : 1u);
     return GPU_PAPI_INVALID;
 }
-void GpuReleaseReservation() {
-    DeviceMemoryBarrier();
-    if (g_Reservation.particleFirst != GPU_PAPI_INVALID)
-        for (uint i = g_Reservation.particleUsed; i < g_Reservation.particleCount; ++i)
-            g_ParticleAllocation[g_Reservation.particleFirst + i] = 0;
-    if (g_Reservation.stateFirst != GPU_PAPI_INVALID)
-        for (uint j = g_Reservation.stateUsed; j < g_Reservation.stateCount; ++j)
-            g_StateAllocation[g_Reservation.stateFirst + j] = 0;
-    uint child = g_Reservation.childFirst;
-    while (child != GPU_PAPI_INVALID) {
-        uint next = g_Emitters[child].pad1;
-        InterlockedExchange(g_Emitters[child].active,0);
-        child = next;
+void GpuReleaseReservationSlots(GpuPapiReservation res,uint lane,uint stride) {
+    if (res.particleFirst != GPU_PAPI_INVALID)
+        for (uint i = res.particleUsed + lane; i < res.particleCount; i += stride)
+            g_ParticleAllocation[res.particleFirst + i] = 0u;
+    if (res.stateFirst != GPU_PAPI_INVALID)
+        for (uint j = res.stateUsed + lane; j < res.stateCount; j += stride)
+            g_StateAllocation[res.stateFirst + j] = 0u;
+    if (lane == 0) {
+        uint child = res.childFirst;
+        while (child != GPU_PAPI_INVALID) {
+            uint next = g_Emitters[child].pad1;
+            InterlockedExchange(g_Emitters[child].active,0);
+            child = next;
+        }
+        g_Reservation.childFirst = GPU_PAPI_INVALID;
     }
-    g_Reservation.childFirst = GPU_PAPI_INVALID;
 }
-bool GpuReserveResources(uint particles,uint states,uint children) {
+void GpuReleaseReservation() {
+    if (g_Reservation.particleUsed == g_Reservation.particleCount &&
+        g_Reservation.stateUsed == g_Reservation.stateCount && g_Reservation.childFirst == GPU_PAPI_INVALID) return;
+    DeviceMemoryBarrier();
+    GpuReleaseReservationSlots(g_Reservation,0u,1u);
+}
+void GpuReleaseReservationParallel(uint lane) {
+    if (lane == 0) g_GroupReservation = g_Reservation;
+    GroupMemoryBarrierWithGroupSync();
+    GpuPapiReservation res = g_GroupReservation;
+    if (res.particleUsed == res.particleCount && res.stateUsed == res.stateCount && res.childFirst == GPU_PAPI_INVALID) return;
+    DeviceMemoryBarrierWithGroupSync();
+    GpuReleaseReservationSlots(res,lane,64u);
+    GroupMemoryBarrierWithGroupSync();
+}
+bool GpuReserveResources(uint particles,uint states,uint children,uint hint) {
     g_Reservation = (GpuPapiReservation)0;
     g_Reservation.particleFirst = GPU_PAPI_INVALID;
     g_Reservation.stateFirst = GPU_PAPI_INVALID;
     g_Reservation.childFirst = GPU_PAPI_INVALID;
     g_Reservation.particleCount = particles;
     g_Reservation.stateCount = states;
-    g_Reservation.particleFirst = GpuAllocateRange(particles,false);
-    g_Reservation.stateFirst = GpuAllocateRange(states,true);
+    if (particles == 0 && states == 0 && children == 0)
+        return true;
+    g_Reservation.particleFirst = GpuAllocateRange(particles,false,hint);
+    g_Reservation.stateFirst = GpuAllocateRange(states,true,hint);
     uint acquired = 0;
-    for (uint index = 1; acquired < children && index < g_Papi.emitterCapacity; index += 2) {
-        uint previous;
-        InterlockedCompareExchange(g_Emitters[index].active,0,2,previous);
-        if (previous != 0) continue;
-        DeviceMemoryBarrier();
-        g_Emitters[index].pad1 = g_Reservation.childFirst;
-        g_Reservation.childFirst = index;
-        ++acquired;
+    if (children > 0 && g_Papi.emitterCapacity > 1u) {
+        uint oddSlots = g_Papi.emitterCapacity >> 1u;
+        uint startSlot = hint % oddSlots;
+        for (uint step = 0u; acquired < children && step < oddSlots; ++step) {
+            uint index = ((startSlot + step) % oddSlots) * 2u + 1u;
+            if (g_Emitters[index].active != 0u) continue;
+            uint previous;
+            InterlockedCompareExchange(g_Emitters[index].active,0,2,previous);
+            if (previous != 0) continue;
+            DeviceMemoryBarrier();
+            g_Emitters[index].pad1 = g_Reservation.childFirst;
+            g_Reservation.childFirst = index;
+            ++acquired;
+        }
     }
     if (acquired != children) GpuAllocationError(2u);
     if (g_Reservation.particleFirst == GPU_PAPI_INVALID || g_Reservation.stateFirst == GPU_PAPI_INVALID || acquired != children) {
@@ -130,10 +169,10 @@ bool GpuReserveChildProgram(uint program,uint count,inout uint particles,inout u
 uint GpuTickSteps(GpuPapiEmitter emitter,uint milliseconds) {
     return min(milliseconds / 33u + (emitter.memDT + milliseconds % 33u) / 33u,3u);
 }
-bool GpuReserveTick(GpuPapiEmitter emitter,uint milliseconds) {
+bool GpuReserveTick(GpuPapiEmitter emitter,uint milliseconds,uint hint) {
     uint births = 0,deaths = 0,particles = 0,states = 0,children = 0;
     if (emitter.childBirth == GPU_PAPI_INVALID && emitter.childPlay == GPU_PAPI_INVALID && emitter.childDead == GPU_PAPI_INVALID)
-        return GpuReserveResources(0,0,0);
+        return GpuReserveResources(0,0,0,hint);
     uint steps = GpuTickSteps(emitter,milliseconds);
     if ((emitter.flags & GPU_PAPI_PLAYING) != 0 && steps != 0) {
         GpuPapiProgram program = g_Programs[emitter.program];
@@ -157,11 +196,14 @@ bool GpuReserveTick(GpuPapiEmitter emitter,uint milliseconds) {
             deaths = emitter.count;
             if (!GpuCheckedAdd(deaths,births)) return false;
         }
+        else {
+            births = min(births, emitter.capacity - emitter.count);
+        }
     }
     if (!GpuReserveChildProgram(emitter.childBirth,births,particles,states,children) ||
         !GpuReserveChildProgram(emitter.childPlay,births,particles,states,children) ||
         !GpuReserveChildProgram(emitter.childDead,deaths,particles,states,children)) return false;
-    return GpuReserveResources(particles,states,children);
+    return GpuReserveResources(particles,states,children,hint);
 }
 void GpuReleaseEmitter(inout GpuPapiEmitter emitter) {
     DeviceMemoryBarrier();
@@ -359,8 +401,39 @@ void GpuAdvanceEmitter(inout GpuPapiEmitter emitter,uint milliseconds,uint lane)
                     if (!GpuPapiLocalAction(g_Actions[actionDataIndex + segmentCount].type)) break;
                     ++segmentCount;
                 }
-                GpuPapiExecuteLocalSegment(emitter,actionDataIndex,segmentCount,0.033,killOldTime,lane);
+                if (emitter.count != 0)
+                    GpuPapiExecuteLocalSegment(emitter,actionDataIndex,segmentCount,0.033,killOldTime,lane);
                 actionIndex += segmentCount;
+                continue;
+            }
+            if (type == 10u) {
+                float4 kp = g_Actions[actionDataIndex].p0;
+                killOldTime = kp.x;
+                bool killLess = kp.y != 0.0;
+                uint remainingKill = emitter.count;
+                while (remainingKill > 0) {
+                    uint batch = min(remainingKill, 64u);
+                    if (lane == 0) g_GroupAnyDead = 0u;
+                    GroupMemoryBarrierWithGroupSync();
+                    bool remove = false;
+                    if (lane < batch) {
+                        float age = g_Particles[GpuParticleIndex(emitter, remainingKill - 1u - lane)].age;
+                        remove = (age < kp.x) == killLess;
+                        g_GroupDead[lane] = remove ? 1u : 0u;
+                        if (remove) InterlockedOr(g_GroupAnyDead, 1u);
+                    }
+                    GroupMemoryBarrierWithGroupSync();
+                    if (g_GroupAnyDead != 0u) {
+                        DeviceMemoryBarrierWithGroupSync();
+                        if (lane == 0)
+                            for (uint offset = 0; offset < batch; ++offset)
+                                if (g_GroupDead[offset] != 0) GpuRemoveParticle(emitter, remainingKill - 1u - offset);
+                        DeviceMemoryBarrierWithGroupSync();
+                        GpuSyncEmitter(emitter, lane);
+                    }
+                    remainingKill -= batch;
+                }
+                ++actionIndex;
                 continue;
             }
             if (type == 5u || type == 18u || type == 30u) {
@@ -380,26 +453,29 @@ void GpuAdvanceEmitter(inout GpuPapiEmitter emitter,uint milliseconds,uint lane)
                 GroupMemoryBarrierWithGroupSync();
             }
             else {
-                GpuPapiExecuteAction(emitter,actionDataIndex,0.033,killOldTime,lane,64);
-                AllMemoryBarrierWithGroupSync();
+                if (emitter.count != 0 || type == 5u || type == 18u || type == 30u) {
+                    GpuPapiExecuteAction(emitter,actionDataIndex,0.033,killOldTime,lane,64);
+                    DeviceMemoryBarrierWithGroupSync();
+                }
             }
             ++actionIndex;
         }
         bool animated = (program.flags & 3072u) == 3072u;
         bool collision = (program.flags & 65536u) != 0;
-        if (animated && !collision) {
+        if (animated && !collision && emitter.count != 0) {
             for (uint ordinal = lane; ordinal < emitter.count; ordinal += 64u) {
                 uint index = GpuParticleIndex(emitter,ordinal);
                 GpuPapiParticle particle = g_Particles[index];
                 GpuAnimateParticle(particle,program);
                 g_Particles[index].frame = particle.frame;
             }
-            AllMemoryBarrierWithGroupSync();
+            DeviceMemoryBarrierWithGroupSync();
         }
         uint remaining = collision ? emitter.count : 0;
+        bool collisionDelete = (program.flags & (1u << 17u)) != 0;
         bool localCollision = collision && (emitter.flags & GPU_PAPI_LOCAL) != 0;
         float3 invX = 0, invY = 0, invZ = 0;
-        if (localCollision) {
+        if (localCollision && remaining > 0) {
             float3 bx = emitter.basisX.xyz, by = emitter.basisY.xyz, bz = emitter.basisZ.xyz;
             float det = dot(bx, cross(by, bz));
             invX = cross(by, bz) / det;
@@ -407,9 +483,13 @@ void GpuAdvanceEmitter(inout GpuPapiEmitter emitter,uint milliseconds,uint lane)
             invZ = cross(bx, by) / det;
         }
         while (remaining > 0) {
-            uint batch = min(remaining,64u);
-            if (lane < batch) {
-                uint index = GpuParticleIndex(emitter,remaining - 1u - lane);
+            uint batch = collisionDelete ? min(remaining,64u) : remaining;
+            if (collisionDelete) {
+                if (lane == 0) g_GroupAnyDead = 0u;
+                GroupMemoryBarrierWithGroupSync();
+            }
+            for (uint k = lane; k < batch; k += 64u) {
+                uint index = GpuParticleIndex(emitter,remaining - 1u - k);
                 GpuPapiParticle particle = g_Particles[index];
                 if (animated) GpuAnimateParticle(particle,program);
                 bool dead = false;
@@ -431,18 +511,26 @@ void GpuAdvanceEmitter(inout GpuPapiEmitter emitter,uint milliseconds,uint lane)
                 if (hitType != 0) particle.flags = (particle.flags & ~6u) | (hitType << 1u);
                 if (g_Papi.pad != 0) {
                     uint stored = (particle.flags >> 1u) & 3u;
-                    if (stored == 1) particle.color = GpuPapiPackColor(float4(0,1,0,1));
-                    else if (stored == 2) particle.color = GpuPapiPackColor(float4(1,1,0,1));
-                    else particle.color = GpuPapiPackColor(float4(1,0,0,1));
+                    particle.color = GpuPapiPackColor(stored == 1 ? float4(0,1,0,1) : (stored == 2 ? float4(1,1,0,1) : float4(1,0,0,1)));
                 }
                 g_Particles[index] = particle;
-                g_GroupDead[lane] = dead ? 1u : 0u;
+                if (collisionDelete) {
+                    g_GroupDead[k] = dead ? 1u : 0u;
+                    if (dead) InterlockedOr(g_GroupAnyDead, 1u);
+                }
             }
-            AllMemoryBarrierWithGroupSync();
-            if (lane == 0)
-                for (uint offset = 0; offset < batch; ++offset)
-                    if (g_GroupDead[offset] != 0) GpuRemoveParticle(emitter,remaining - 1u - offset);
-            GpuSyncEmitter(emitter,lane);
+            if (collisionDelete) {
+                AllMemoryBarrierWithGroupSync();
+                if (g_GroupAnyDead != 0u) {
+                    if (lane == 0)
+                        for (uint offset = 0; offset < batch; ++offset)
+                            if (g_GroupDead[offset] != 0) GpuRemoveParticle(emitter,remaining - 1u - offset);
+                    DeviceMemoryBarrierWithGroupSync();
+                    GpuSyncEmitter(emitter,lane);
+                }
+            } else {
+                DeviceMemoryBarrierWithGroupSync();
+            }
             remaining -= batch;
         }
         if ((emitter.flags & GPU_PAPI_STOPPING) != 0 && emitter.count == 0) {
@@ -454,6 +542,7 @@ void GpuAdvanceEmitter(inout GpuPapiEmitter emitter,uint milliseconds,uint lane)
 }
 void GpuAdvanceRoot(inout GpuPapiEmitter root,uint milliseconds,uint lane) {
     GpuAdvanceEmitter(root,milliseconds,lane);
+    if (root.pad0 == GPU_PAPI_INVALID) return;
     for (uint phase = 0; phase < 2; ++phase) {
         uint index = root.pad0;
         uint previous = GPU_PAPI_INVALID;
