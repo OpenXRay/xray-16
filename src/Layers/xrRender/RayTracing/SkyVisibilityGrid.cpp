@@ -17,7 +17,7 @@ namespace xray::render::fg
 namespace
 {
 constexpr u32 kCacheMagic = 0x56594B53u;
-constexpr u32 kCacheVersion = 12;
+constexpr u32 kCacheVersion = 13;
 constexpr u64 kUploadSlice = 4ull << 20;
 constexpr u32 kDebugFailureLimit = 3;
 constexpr u32 kDebugCaptureWaitFrames = 240;
@@ -601,15 +601,20 @@ void SkyVisibilityGrid::BuildFineBricksFromCoarse(const u8* coarseData)
         for (u32 y = 0; y < cyDim; ++y)
             for (u32 x = 0; x < cxDim; ++x)
             {
-                u32 structCount = 0, validCount = 0;
+                u32 structCount = 0, validStructCount = 0, validCount = 0, bottomValidCount = 0, topStructCount = 0;
                 float minVis = 1.0f, maxVis = 0.0f;
                 for (u32 oz = 0; oz < 2; ++oz)
                     for (u32 oy = 0; oy < 2; ++oy)
                         for (u32 ox = 0; ox < 2; ++ox)
                         {
                             const u32* rec = words + u64(probeIndex(x + ox, y + oy, z + oz)) * (kProbeBytes / sizeof(u32));
-                            if (rec[3] & kProbeFlagStructure)
+                            const bool isStruct = (rec[3] & kProbeFlagStructure) != 0;
+                            if (isStruct)
+                            {
                                 ++structCount;
+                                if (oy == 1)
+                                    ++topStructCount;
+                            }
                             const float c0 = HalfToFloat(u16(rec[0] & 0xFFFFu));
                             if (std::isfinite(c0) && c0 >= 0.0f)
                             {
@@ -617,16 +622,45 @@ void SkyVisibilityGrid::BuildFineBricksFromCoarse(const u8* coarseData)
                                 minVis = std::min(minVis, vis);
                                 maxVis = std::max(maxVis, vis);
                                 ++validCount;
+                                if (oy == 0)
+                                    ++bottomValidCount;
+                                if (isStruct)
+                                    ++validStructCount;
                             }
                         }
                 if (structCount == 0 || validCount == 0 || maxVis < 0.005f)
                     continue;
-                const float contrast = maxVis - minVis;
+                float contrast = maxVis - minVis;
+                // Ground-straddling structure floor cells have underground bottom corners, so local
+                // contrast only sees horizontal variation on plane y+1. Extend vertical contrast from
+                // plane y+2 when the cell directly above is also a structure cell.
+                if (bottomValidCount == 0 && validStructCount * 2 >= validCount && y + 1 < cyDim)
+                {
+                    u32 aboveStructCount = topStructCount;
+                    u32 aboveValidCount = 0;
+                    float aboveMaxVis = maxVis;
+                    for (u32 oz = 0; oz < 2; ++oz)
+                        for (u32 ox = 0; ox < 2; ++ox)
+                        {
+                            const u32* rec = words + u64(probeIndex(x + ox, y + 2, z + oz)) * (kProbeBytes / sizeof(u32));
+                            if (rec[3] & kProbeFlagStructure)
+                                ++aboveStructCount;
+                            const float c0 = HalfToFloat(u16(rec[0] & 0xFFFFu));
+                            if (std::isfinite(c0) && c0 >= 0.0f)
+                            {
+                                aboveMaxVis = std::max(aboveMaxVis, std::clamp(c0 * 0.282094792f, 0.0f, 1.0f));
+                                ++aboveValidCount;
+                            }
+                        }
+                    if (aboveStructCount >= 4 && aboveValidCount > 0)
+                        contrast = std::max(contrast, aboveMaxVis - minVis);
+                }
                 if ((validCount == 8 && minVis > 0.70f && contrast < 0.15f) || (y == 0 && contrast < 0.15f))
                     continue;
+                const float structFrac = float(validStructCount) / float(validCount);
                 const float indoorBoost = minVis < 0.02f ? 1.0f : (minVis < 0.05f ? 0.5f : 0.0f);
-                const float priority = indoorBoost + 2.0f * contrast + float(structCount) * (0.125f * 0.45f) +
-                    (maxVis >= 0.05f ? (1.0f - minVis) * 0.20f : 0.0f) + (validCount < 8 ? 0.08f : 0.0f);
+                const float priority = indoorBoost + 2.0f * contrast * (1.0f - 0.5f * minVis) +
+                    structFrac * 0.45f + (1.0f - minVis) * 0.25f;
                 candidates.push_back({cellIndex(x, y, z), priority});
             }
 

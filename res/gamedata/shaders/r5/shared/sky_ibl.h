@@ -204,7 +204,7 @@ void SkyProbeNormalizeVisibility(inout SkyProbeVisibility result, float weightSu
     {
         result.c0 /= weightSum;
         result.c1 /= weightSum;
-        result.confidence = saturate(bestVis * 4.0);
+        result.confidence = smoothstep(0.05, 0.35, bestVis);
     }
     result.c0 *= result.confidence;
     result.c1 *= result.confidence;
