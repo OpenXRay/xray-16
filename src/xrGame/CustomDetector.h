@@ -321,7 +321,7 @@ public:
 
     virtual u32 ef_detector_type() const { return 1; }
 
-    auto GetAfDetectRadius() const { return m_fAfVisRadius; }
+    auto GetAfDetectRadius() const { return m_fAfDetectRadius; }
 
     const auto& GetZonesList() const { return m_zones; }
 
