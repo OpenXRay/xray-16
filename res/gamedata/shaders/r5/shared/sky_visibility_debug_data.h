@@ -9,6 +9,7 @@ static const uint SKY_PROBE_DEBUG_ROWS = SKY_PROBE_DEBUG_HEADER_ROWS + 8u * SKY_
 static const uint SKY_PROBE_DEBUG_ROW_POSITION = 6u;
 static const uint SKY_PROBE_DEBUG_ROW_WEIGHTS = 9u;
 static const uint SKY_PROBE_DEBUG_ROW_CONTRIBUTION = 11u;
+static const float SKY_PROBE_VISIBILITY_FLOOR = 0.05;
 
 struct SkyProbeDebugRay
 {

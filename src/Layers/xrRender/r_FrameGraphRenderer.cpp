@@ -557,13 +557,17 @@ void FrameGraphRenderer::Render() {
     auto& cache = framegraph::GetPassResourceCache();
     auto staticGlobalsCB = cache.GetOrCreateVolatileCB("Frame", "StaticGlobals", sizeof(passes::StaticGlobals), m_device, FRAME_GLOBALS_CB_VERSIONS);
     auto staticGlobalsData = passes::BuildStaticGlobals();
+    const bool skyProbesReady = m_skyVisibility && m_skyVisibility->IsReadyForSampling();
     staticGlobalsData.sky_ibl.set(ps_r_sky_ibl != 0 && m_skyLightingReady ? 1.0f : 0.0f,
-        float(fg::SkyEnvironment::kSpecularLevels - 1), ps_r_sky_static_probes != 0 ? 1.0f : 0.0f, 0.0f);
+        float(fg::SkyEnvironment::kSpecularLevels - 1),
+        (ps_r_sky_static_probes != 0 && skyProbesReady) ? 1.0f : 0.0f,
+        (m_skyVisibility && m_skyVisibility->IsFineReady()) ? float(fg::SkyVisibilityGrid::kFineSubdiv) : 0.0f);
     if (m_skyVisibility && m_skyVisibility->GetBuffer())
     {
         const auto& layout = m_skyVisibility->GetLayout();
         staticGlobalsData.sky_probe_origin.set(layout.origin.x, layout.origin.y, layout.origin.z, layout.spacing);
-        staticGlobalsData.sky_probe_dims.set(float(layout.dims[0]), float(layout.dims[1]), float(layout.dims[2]), 1.0f);
+        staticGlobalsData.sky_probe_dims.set(float(layout.dims[0]), float(layout.dims[1]), float(layout.dims[2]),
+            skyProbesReady ? 1.0f : 0.0f);
     }
 
     {
@@ -1825,7 +1829,12 @@ void FrameGraphRenderer::SetupSurfaceStage(FrameSetup& frame) {
     skyFrame = passes::setupSkyEnvironmentPass(*m_framegraph, *m_skyEnvironment);
     m_skyLightingReady = skyFrame.lightingReady;
     if (m_skyVisibility)
-        skyFrame.probes = passes::setupSkyVisibilityBakePass(*m_framegraph, m_device, m_rtAccelMgr.get(), *m_skyVisibility);
+    {
+        const auto vis = passes::setupSkyVisibilityBakePass(*m_framegraph, m_device, m_rtAccelMgr.get(), *m_skyVisibility);
+        skyFrame.probes = vis.probes;
+        skyFrame.probeBricks = vis.probeBricks;
+        skyFrame.fineProbes = vis.fineProbes;
+    }
 }
 
 void FrameGraphRenderer::SetupLightingStage(FrameSetup& frame) {
@@ -1956,8 +1965,9 @@ void FrameGraphRenderer::SetupLightingStage(FrameSetup& frame) {
     auto& skyInspection = frame.skyInspection;
     if (m_skyVisibility)
     {
+        const passes::SkyVisibilityFrame visFrame{ skyFrame.probes, skyFrame.probeBricks, skyFrame.fineProbes };
         skyInspection = passes::setupSkyVisibilityInspectPass(*m_framegraph, m_device, m_rtAccelMgr.get(), *m_skyVisibility,
-            skyFrame.probes, opaqueOutputs.depth, opaqueOutputs.normal, opaqueOutputs.material, litOutputs.albedo,
+            visFrame, opaqueOutputs.depth, opaqueOutputs.normal, opaqueOutputs.material, litOutputs.albedo,
             m_lightingState.scheduled == fg::LightingMode::Raster ?
                 &m_blackboard->get_or_add<passes::DeferredLightPassState>() : nullptr, &m_lightingState);
     }

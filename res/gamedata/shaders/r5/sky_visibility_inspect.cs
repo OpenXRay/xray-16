@@ -89,6 +89,43 @@ SkyProbeDebugRay SkyProbeControlRay(float3 origin, float3 position, uint mask, b
     return result;
 }
 
+float SkyProbeTraceGroundTruth(float3 origin, float3 Ns, float3 Ng, float maxDist)
+{
+#ifdef SKY_PROBE_RAY_QUERY
+    // Build orthonormal tangent basis around Ng
+    float3 up = abs(Ng.y) < 0.99 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
+    float3 tangent = normalize(cross(up, Ng));
+    float3 bitangent = cross(Ng, tangent);
+    float visSum = 0.0;
+    float weightSum = 0.0;
+    const uint kRays = 64u;
+    for (uint i = 0u; i < kRays; ++i)
+    {
+        float cosTheta = (float(i) + 0.5) / float(kRays);
+        float sinTheta = sqrt(saturate(1.0 - cosTheta * cosTheta));
+        float phi = float(i) * 2.39996323;
+        float3 dir = tangent * (sinTheta * cos(phi)) + bitangent * (sinTheta * sin(phi)) + Ng * cosTheta;
+        float w = saturate(dot(dir, Ns));
+        if (w <= 1e-4)
+            continue;
+        RayDesc ray;
+        ray.Origin = origin;
+        ray.Direction = dir;
+        ray.TMin = 0.02;
+        ray.TMax = max(maxDist, 10.0);
+        RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
+        q.TraceRayInline(g_SkyProbeTLAS, RAY_FLAG_CULL_NON_OPAQUE, SKY_PROBE_RAY_MASK_STATIC, ray);
+        while (q.Proceed()) {}
+        if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
+            visSum += w;
+        weightSum += w;
+    }
+    return weightSum > 1e-5 ? visSum / weightSum : 0.0;
+#else
+    return -1.0;
+#endif
+}
+
 float SkyProbeUnclampedResponse(float c0, float3 c1, float3 direction)
 {
     return SKY_VISIBILITY_SH_Y0 * c0 + (2.0 / 3.0) * SKY_VISIBILITY_SH_Y1 * dot(c1, direction);
@@ -140,19 +177,23 @@ void main(uint3 dispatchID : SV_DispatchThreadID)
         return;
     }
     float3 view = normalize(eye_position - position);
-    float3 biased = SkyProbeBiasedPosition(position, geometricNormal, view);
-    float3 rayOrigin = SkyProbeRayOrigin(position, geometricNormal, view);
+    float3 fineBiased, localFrac;
+    int3 coarseCell, localBase;
+    uint brick;
+    bool inspectFine = SkyProbeFindFineBrick(position, geometricNormal, view, fineBiased, coarseCell, brick, localBase, localFrac);
+    float activeSpacing = inspectFine ? sky_probe_origin.w * (1.0 / float(SKY_PROBE_FINE_SUBDIV)) : sky_probe_origin.w;
+    float3 biased = inspectFine ? fineBiased : SkyProbeBiasedPosition(position, geometricNormal, view);
     float3 controlOrigin = position + geometricNormal * 0.001;
+    snapshot.settings.w = SkyProbeTraceGroundTruth(position + geometricNormal * 0.02, shadingNormal, geometricNormal,
+        g_SkyInspectLighting.x);
     float roughness = abs(normal.w);
     float3 reflection = normalize(lerp(reflect(-view, shadingNormal), shadingNormal, roughness * roughness));
-    float3 gridPosition = (biased - sky_probe_origin.xyz) / sky_probe_origin.w;
-    bool gridClamped = any(gridPosition < 0.0) || any(gridPosition > sky_probe_dims.xyz - 1.0);
+    bool gridClamped = any((biased - sky_probe_origin.xyz) / sky_probe_origin.w < 0.0) ||
+        any((biased - sky_probe_origin.xyz) / sky_probe_origin.w > sky_probe_dims.xyz - 1.0);
     snapshot.metadata.w = hud ? 2u : 4u;
     snapshot.shadingNormal = float4(shadingNormal, roughness);
     snapshot.geometricNormal = float4(geometricNormal, dot(geometricNormal, view));
     snapshot.view = float4(view, length(eye_position - position));
-    snapshot.biased = float4(biased, length(biased - position));
-    snapshot.rayOrigin = float4(rayOrigin, length(rayOrigin - position));
     snapshot.controlOrigin = float4(controlOrigin, 0.001);
     snapshot.reflection = float4(reflection, gridClamped ? 1.0 : 0.0);
 
@@ -162,25 +203,68 @@ void main(uint3 dispatchID : SV_DispatchThreadID)
     snapshot.sky = float4(SkyProbeVisibilityToward(visibility, shadingNormal),
         SkyProbeVisibilityToward(visibility, geometricNormal), SkyProbeVisibilityToward(visibility, -shadingNormal),
         SkyProbeVisibilityToward(visibility, reflection));
+
+    SkyProbeCorner corners[8] = (SkyProbeCorner[8])0;
+    if (inspectFine)
+    {
+        float fineWeightSum = 0.0;
+        for (uint j = 0u; j < 8u; ++j)
+        {
+            corners[j] = SkyProbeEvaluateFineCorner(position, geometricNormal, biased, coarseCell, brick, localBase, localFrac, j);
+            if (corners[j].valid)
+                fineWeightSum += corners[j].weight;
+        }
+        if (fineWeightSum <= 1e-12)
+        {
+            inspectFine = false;
+            activeSpacing = sky_probe_origin.w;
+            biased = SkyProbeBiasedPosition(position, geometricNormal, view);
+        }
+    }
+    if (!inspectFine)
+    {
+        for (uint j2 = 0u; j2 < 8u; ++j2)
+            corners[j2] = SkyProbeEvaluateCorner(position, geometricNormal, biased, j2);
+    }
+    float3 rayOrigin = biased;
+    snapshot.biased = float4(biased, length(biased - position));
+    snapshot.rayOrigin = snapshot.biased;
+
     float floorLimitedWeight = 0.0;
     uint3 dims = uint3(sky_probe_dims.xyz);
     for (uint i = 0u; i < 8u; ++i)
     {
-        SkyProbeCorner corner = SkyProbeEvaluateCorner(position, geometricNormal, biased, i);
+        SkyProbeCorner corner = corners[i];
         SkyProbeDebugCorner diagnostic = (SkyProbeDebugCorner)0;
-        uint3 cell = uint3(corner.index % dims.x, (corner.index / dims.x) % dims.y, corner.index / (dims.x * dims.y));
-        SkyProbeRecord record = g_SkyProbes[corner.index];
+        uint3 cell;
+        uint4 rawVis, rawDM, rawDS;
+        if (inspectFine)
+        {
+            cell = uint3(coarseCell * int(SKY_PROBE_FINE_SUBDIV) + localBase + int3(i & 1u, (i >> 1) & 1u, (i >> 2) & 1u));
+            SkyFineProbeRecord rec = g_SkyFineProbes[corner.index];
+            rawVis = uint4(rec.visibility[0], rec.visibility[1], rec.visibility[2], rec.visibility[3]);
+            rawDM = uint4(rec.depthMean[0], rec.depthMean[1], rec.depthMean[2], rec.depthMean[3]);
+            rawDS = uint4(rec.depthSigma[0], rec.depthSigma[1], rec.depthSigma[2], rec.depthSigma[3]);
+        }
+        else
+        {
+            cell = uint3(corner.index % dims.x, (corner.index / dims.x) % dims.y, corner.index / (dims.x * dims.y));
+            SkyProbeRecord rec = g_SkyProbes[corner.index];
+            rawVis = rec.visibility;
+            rawDM = rec.depthMean;
+            rawDS = rec.depthSigma;
+        }
         float c0;
         float3 c1;
-        SkyVisibilityUnpack(record.visibility.xy, c0, c1);
-        float3 offset = SkyVisibilityBaked(c0) ? SkyProbeUnpackOffset(record.visibility.z, sky_probe_origin.w) : 0.0;
-        float3 probePosition = sky_probe_origin.xyz + float3(cell) * sky_probe_origin.w + offset;
+        SkyVisibilityUnpack(rawVis.xy, c0, c1);
+        float3 offset = SkyVisibilityBaked(c0) ? SkyProbeUnpackOffset(rawVis.z, activeSpacing) : 0.0;
+        float3 probePosition = sky_probe_origin.xyz + float3(cell) * activeSpacing + offset;
         diagnostic.identity = uint4(corner.index, corner.sampleState, cell.xy);
-        diagnostic.cellAndFlags = uint4(cell.z, record.visibility.w,
-            (record.visibility.w >> SKY_PROBE_FAIL_SHIFT) & 3u, 0u);
-        diagnostic.rawVisibility = record.visibility;
-        diagnostic.rawDepthMean = record.depthMean;
-        diagnostic.rawDepthSigma = record.depthSigma;
+        diagnostic.cellAndFlags = uint4(cell.z, rawVis.w,
+            (rawVis.w >> SKY_PROBE_FAIL_SHIFT) & 3u, inspectFine ? 1u : 0u);
+        diagnostic.rawVisibility = rawVis;
+        diagnostic.rawDepthMean = rawDM;
+        diagnostic.rawDepthSigma = rawDS;
         diagnostic.moment = corner.moment;
         diagnostic.position = float4(probePosition, length(probePosition - position));
         diagnostic.offset = float4(offset, length(offset));
@@ -199,8 +283,8 @@ void main(uint3 dispatchID : SV_DispatchThreadID)
             diagnostic.rays[4] = SkyProbeControlRay(rayOrigin, probePosition, 0x01u, true);
             diagnostic.rays[5] = SkyProbeControlRay(controlOrigin, probePosition, 0x01u, true);
             snapshot.summary.x += corner.weight;
-            snapshot.summary.y = max(snapshot.summary.y, corner.visibility);
-            if (corner.visibility < SKY_PROBE_VISIBILITY_FLOOR)
+            snapshot.summary.y = max(snapshot.summary.y, corner.visibility * saturate(corner.trilinearWeight * 8.0));
+            if (corner.visibility < 0.05)
                 floorLimitedWeight += corner.weight;
         }
         snapshot.corners[i] = diagnostic;
@@ -214,7 +298,7 @@ void main(uint3 dispatchID : SV_DispatchThreadID)
             snapshot.corners[i].contribution.x = normalizedWeight;
             snapshot.corners[i].contribution.y = normalizedWeight * snapshot.corners[i].sky.x * visibility.confidence;
             snapshot.corners[i].contribution.z =
-                snapshot.corners[i].weights.z < SKY_PROBE_VISIBILITY_FLOOR ? normalizedWeight : 0.0;
+                snapshot.corners[i].weights.z < 0.05 ? normalizedWeight : 0.0;
         }
     }
     SkyProbeStoreSnapshot(snapshot);
