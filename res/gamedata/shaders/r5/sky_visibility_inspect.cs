@@ -283,7 +283,7 @@ void main(uint3 dispatchID : SV_DispatchThreadID)
             diagnostic.rays[4] = SkyProbeControlRay(rayOrigin, probePosition, 0x01u, true);
             diagnostic.rays[5] = SkyProbeControlRay(controlOrigin, probePosition, 0x01u, true);
             snapshot.summary.x += corner.weight;
-            snapshot.summary.y = max(snapshot.summary.y, corner.visibility * saturate(corner.trilinearWeight * 8.0));
+            snapshot.summary.y = max(snapshot.summary.y, corner.visibility * saturate(corner.trilinearWeight * 16.0));
             if (corner.visibility < 0.05)
                 floorLimitedWeight += corner.weight;
         }

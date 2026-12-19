@@ -89,16 +89,20 @@ bool SkyProbeFindFineBrick(float3 worldPos, float3 N, float3 V, out float3 fineB
     if (any(cellDims <= 0))
         return false;
     float coarseSpacing = sky_probe_origin.w;
-    fineBiased = SkyProbeBiasedPositionForSpacing(worldPos, N, V, coarseSpacing * (1.0 / float(SKY_PROBE_FINE_SUBDIV)));
-    float3 coarseLocal = (fineBiased - sky_probe_origin.xyz) / coarseSpacing;
-    if (any(coarseLocal < 0.0) || any(coarseLocal >= float3(cellDims)))
+    float fineSpacing = coarseSpacing * (1.0 / float(SKY_PROBE_FINE_SUBDIV));
+    fineBiased = SkyProbeBiasedPositionForSpacing(worldPos, N, V, fineSpacing);
+    // Select the coarse brick cell from a view-independent normal-biased position so view-ray
+    // biasing cannot eject near-boundary surface points out of their fine brick.
+    float3 lookupLocal = (worldPos + N * min(0.06 * fineSpacing, 0.10) - sky_probe_origin.xyz) / coarseSpacing;
+    if (any(lookupLocal < 0.0) || any(lookupLocal >= float3(cellDims)))
         return false;
-    coarseCell = int3(floor(coarseLocal));
+    coarseCell = int3(floor(lookupLocal));
     uint cellIdx = uint(coarseCell.x) + uint(cellDims.x) * (uint(coarseCell.y) + uint(cellDims.y) * uint(coarseCell.z));
     brick = g_SkyProbeBricks[cellIdx];
     if (brick == SKY_PROBE_BRICK_NONE)
         return false;
 
+    float3 coarseLocal = (fineBiased - sky_probe_origin.xyz) / coarseSpacing;
     float3 cellFine = clamp((coarseLocal - float3(coarseCell)) * float(SKY_PROBE_FINE_SUBDIV), 0.0, float(SKY_PROBE_FINE_SUBDIV));
     localBase = min(int3(floor(cellFine)), int(SKY_PROBE_FINE_SUBDIV) - 1);
     localFrac = cellFine - float3(localBase);
@@ -183,7 +187,7 @@ SkyProbeCorner SkyProbeEvaluateCorner(float3 worldPos, float3 N, float3 biased, 
         return result;
     result.position = sky_probe_origin.xyz + float3(cell) * spacing + SkyProbeUnpackOffset(record.visibility.z, spacing);
     float4 moment;
-    float visibility = SkyProbeChebyshev(record, result.position, biased, spacing, moment);
+    float visibility = SkyProbeChebyshev(record, result.position, biased + N * min(0.03 * spacing, 0.15), spacing, moment);
     SkyProbeFinalizeCorner(result, worldPos, N, visibility, moment);
     return result;
 }
@@ -195,7 +199,7 @@ void SkyProbeAccumulateCorner(SkyProbeCorner corner, inout SkyProbeVisibility re
     result.c0 += corner.c0 * corner.weight;
     result.c1 += corner.c1 * corner.weight;
     weightSum += corner.weight;
-    bestVis = max(bestVis, corner.visibility * saturate(corner.trilinearWeight * 8.0));
+    bestVis = max(bestVis, corner.visibility * saturate(corner.trilinearWeight * 16.0));
 }
 
 void SkyProbeNormalizeVisibility(inout SkyProbeVisibility result, float weightSum, float bestVis)
@@ -204,7 +208,7 @@ void SkyProbeNormalizeVisibility(inout SkyProbeVisibility result, float weightSu
     {
         result.c0 /= weightSum;
         result.c1 /= weightSum;
-        result.confidence = smoothstep(0.05, 0.35, bestVis);
+        result.confidence = saturate(bestVis * 4.0);
     }
     result.c0 *= result.confidence;
     result.c1 *= result.confidence;
