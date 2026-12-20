@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cmath>
+#include <cstring>
 #include "math_constants.h"
 #include "xr_types.h"
 
@@ -103,10 +104,18 @@ IC int iCeil(float x)
 // Validity checks
 IC bool fis_gremlin(const float& f)
 {
-    u8 value = u8(((*(int*)&f & 0x7f800000) >> 23) - 0x20);
+    int bits;
+    std::memcpy(&bits, &f, sizeof(bits));
+    u8 value = u8(((bits & 0x7f800000) >> 23) - 0x20);
     return value > 0xc0;
 }
-IC bool fis_denormal(const float& f) { return !(*(int*)&f & 0x7f800000); }
+
+IC bool fis_denormal(const float& f)
+{
+    int bits;
+    std::memcpy(&bits, &f, sizeof(bits));
+    return !(bits & 0x7f800000);
+}
 
 // Only for [0..1] (positive) range
 IC float apx_asin(const float x)
