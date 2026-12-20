@@ -152,6 +152,7 @@ void CSoundRender_Emitter::update(float fTime, float dt)
         if (fTime >= fTimeToStop)
         {
             // STOP
+            source()->close(ovf);
             m_current_state = stStopped;
         }
         else
