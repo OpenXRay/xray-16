@@ -89,14 +89,20 @@ void CUIMapLocationHint::SetInfoMSpot(CMapSpot* spot)
     CMapLocation* ml = spot->MapLocation();
 
     CGameTask* gt = Level().GameTaskManager().HasGameTask(ml, true);
-    if (gt)
+    if (gt && m_info["t_icon"])
         SetInfoTask(gt);
-    else
+    else // SOC hint has only simple text, show location's own hint
         SetInfoStr(ml->GetHint());
 }
 
 void CUIMapLocationHint::SetInfoTask(CGameTask* task)
 {
+    if (!m_info["t_icon"]) // SOC
+    {
+        SetInfoStr(task->m_Title.c_str());
+        return;
+    }
+
     SetInfoMode(2);
     CUIStatic* S = m_info["t_icon"];
 

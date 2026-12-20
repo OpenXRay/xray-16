@@ -315,6 +315,18 @@ void CGameTask::SetActiveObjective(TASK_OBJECTIVE_ID idx)
     m_active_objective = idx;
 }
 
+void CGameTask::SelectFirstObjectiveInProgress()
+{
+    for (TASK_OBJECTIVE_ID idx = 1; idx < GetObjectivesCount(); ++idx)
+    {
+        if (ObjectiveState(idx) == eTaskStateInProgress)
+        {
+            m_active_objective = idx;
+            return;
+        }
+    }
+}
+
 TASK_OBJECTIVE_ID CGameTask::GetObjectivesCount(bool without_root /*= false*/) const
 {
     const auto size = m_Objectives.size();
@@ -325,6 +337,10 @@ TASK_OBJECTIVE_ID CGameTask::GetObjectivesCount(bool without_root /*= false*/) c
 void CGameTask::SetTaskState(ETaskState state, TASK_OBJECTIVE_ID objective_id)
 {
     Objective(objective_id).SetTaskState(state);
+
+    // ShoC: point to the next unfinished objective
+    if (ShadowOfChernobylMode && objective_id == m_active_objective && state != eTaskStateInProgress)
+        SelectFirstObjectiveInProgress();
 
     // Set state for task and all sub-tasks
     if (objective_id == ROOT_TASK_OBJECTIVE)
@@ -365,6 +381,13 @@ void CGameTask::OnArrived()
 
     FillEncyclopedia();
     CreateMapLocation(false);
+
+    // ShoC: map locations belong to objectives, not to the task itself
+    if (ShadowOfChernobylMode)
+    {
+        for (SGameTaskObjective& objective : m_Objectives)
+            objective.CreateMapLocation(false);
+    }
 }
 
 void CGameTask::FillEncyclopedia() const
@@ -416,7 +439,10 @@ void SGameTaskObjective::CreateMapLocation(bool on_load)
         }
         //.		m_linked_map_location =	Level().MapManager().GetMapLocation(m_map_location, m_map_object_id);
     }
-    else
+
+    // Not found on load (e.g. save made before objectives had locations): create a new one
+    const bool created = !m_linked_map_location;
+    if (created)
     {
         m_linked_map_location = Level().MapManager().AddMapLocation(m_map_location, m_map_object_id);
         m_linked_map_location->m_owner_task_id = m_parent->m_ID;
@@ -424,7 +450,7 @@ void SGameTaskObjective::CreateMapLocation(bool on_load)
 
     VERIFY(m_linked_map_location);
 
-    if (!on_load)
+    if (created)
     {
         if (m_map_hint.size())
         {
@@ -432,6 +458,9 @@ void SGameTaskObjective::CreateMapLocation(bool on_load)
         }
         m_linked_map_location->DisablePointer();
         m_linked_map_location->SetSerializable(true);
+
+        if (ShadowOfChernobylMode && !m_def_location_enabled)
+            m_linked_map_location->DisableSpot();
     }
 
     if (m_linked_map_location->complex_spot())
@@ -632,10 +661,57 @@ void CGameTask::load(IReader& stream)
     {
         m_Objectives[i].m_parent = this;
         load_data(m_Objectives[i], stream);
+        // Functions added from scripts are saved by name only
+        m_Objectives[i].CommitScriptHelperContents();
     }
 
     CommitScriptHelperContents();
     CreateMapLocation(true);
+
+    // ShoC: active objective isn't saved, restore objectives map locations too
+    if (ShadowOfChernobylMode)
+    {
+        LoadConditions();
+        for (SGameTaskObjective& objective : m_Objectives)
+        {
+            if (objective.GetTaskState() == eTaskStateInProgress)
+                objective.CreateMapLocation(true);
+        }
+        SelectFirstObjectiveInProgress();
+    }
+}
+
+// Conditions from game_tasks.xml aren't saved, take them from there like ShoC did.
+// Script tasks (e.g. trader's ones) add objectives on top of the xml ones, so
+// restore only objectives xml knows about and keep the script conditions.
+void CGameTask::LoadConditions()
+{
+    auto& gameTaskXml = CGameTaskManager::m_gameTaskXml;
+    if (gameTaskXml.IsErrored() || !gameTaskXml.NavigateToNodeWithAttribute("game_task", "id", m_ID.c_str()))
+        return;
+
+    const auto append = [](auto& dst, auto& src)
+    {
+        dst.insert(dst.end(), std::make_move_iterator(src.begin()), std::make_move_iterator(src.end()));
+    };
+
+    CGameTask xml_task(m_ID);
+    const TASK_OBJECTIVE_ID count = std::min(xml_task.GetObjectivesCount(), GetObjectivesCount());
+    for (TASK_OBJECTIVE_ID idx = 0; idx < count; ++idx)
+    {
+        SGameTaskObjective& dst = Objective(idx);
+        SGameTaskObjective& src = xml_task.Objective(idx);
+
+        append(dst.m_completeInfos, src.m_completeInfos);
+        append(dst.m_failInfos, src.m_failInfos);
+        append(dst.m_infos_on_complete, src.m_infos_on_complete);
+        append(dst.m_infos_on_fail, src.m_infos_on_fail);
+
+        append(dst.m_complete_lua_functions, src.m_complete_lua_functions);
+        append(dst.m_fail_lua_functions, src.m_fail_lua_functions);
+        append(dst.m_lua_functions_on_complete, src.m_lua_functions_on_complete);
+        append(dst.m_lua_functions_on_fail, src.m_lua_functions_on_fail);
+    }
 }
 
 void SGameTaskObjective::SetIconName_script(pcstr tex)

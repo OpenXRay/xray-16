@@ -4,6 +4,7 @@
 #include "Windows/UIFrameLineWnd.h"
 #include "UIScrollBox.h"
 #include "XML/UIXmlInitBase.h"
+#include "XML/UITextureMaster.h"
 #include "Cursor/UICursor.h"
 
 CUIFixedScrollBar::CUIFixedScrollBar()
@@ -26,6 +27,23 @@ bool CUIFixedScrollBar::InitScrollBar(Fvector2 pos, bool horizontal, cpcstr prof
     m_hold_delay = xml_doc.ReadAttribFlt(profile, 0, "hold_delay", 50.0f);
     m_ScrollBoxOffset.x = xml_doc.ReadAttribInt(profile, 0, "scroll_box_offset_x", 0);
     m_ScrollBoxOffset.y = xml_doc.ReadAttribInt(profile, 0, "scroll_box_offset_y", 0);
+
+    // Old resources (SoC, CS) have no frame line textures for the back, so bail out
+    // before the buttons try to load non-existent textures and spam "Can't find texture"
+    {
+        strconcat(_path, profile, horizontal ? ":back:texture" : ":back_v:texture");
+        cpcstr texture = xml_doc.Read(_path, 0, nullptr);
+        if (!texture)
+            return false;
+
+        string256 part;
+        if (!CUITextureMaster::ItemExist(strconcat(part, texture, "_back")) ||
+            !CUITextureMaster::ItemExist(strconcat(part, texture, "_b")) ||
+            !CUITextureMaster::ItemExist(strconcat(part, texture, "_e")))
+        {
+            return false;
+        }
+    }
 
     inherited::SetWndPos(pos);
     m_bIsHorizontal = horizontal;

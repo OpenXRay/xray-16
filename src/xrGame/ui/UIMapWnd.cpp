@@ -118,7 +118,9 @@ bool CUIMapWnd::Init(cpcstr xml_name, cpcstr start_from, bool critical /*= true*
             m_UIMainScrollH = tempScroll;
         else
         {
+#ifdef DEBUG
             Msg("! Failed to init m_UIMainScrollH as FixedScrollBar, trying to initialize it as ScrollBar");
+#endif
             xr_delete(tempScroll);
             m_UIMainScrollH = xr_new<CUIScrollBar>();
             m_UIMainScrollH->InitScrollBar(Fvector2().set(r.left + dx, r.bottom - sy), r.right - r.left - dx * 2 - sx, true, "pda");
@@ -136,7 +138,9 @@ bool CUIMapWnd::Init(cpcstr xml_name, cpcstr start_from, bool critical /*= true*
             m_UIMainScrollV = tempScroll;
         else
         {
+#ifdef DEBUG
             Msg("! Failed to init m_UIMainScrollV as FixedScrollBar, trying to initialize it as ScrollBar");
+#endif
             xr_delete(tempScroll);
             m_UIMainScrollV = xr_new<CUIScrollBar>();
             m_UIMainScrollV->InitScrollBar(Fvector2().set(r.right - sx, r.top + dy), r.bottom - r.top - dy * 2, false, "pda");

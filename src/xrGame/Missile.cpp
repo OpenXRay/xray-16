@@ -294,9 +294,14 @@ void CMissile::State(u32 state, u32 oldState)
     {
         SetPending(TRUE);
         m_throw = false;
-        PlayHUDMotion("anm_throw", "anim_throw_act", TRUE, this, GetState());
-        // XXX: could check it once at initialization stage (could use something like CHudItem::isHUDAnimationExist())
-        m_motion_marks_available = !m_current_motion_def->marks.empty();
+        const u32 duration = PlayHUDMotion("anm_throw", "anim_throw_act", TRUE, this, GetState());
+        const bool willFinishAnimation = duration > 0 && m_current_motion_def;
+        m_motion_marks_available = willFinishAnimation && !m_current_motion_def->marks.empty();
+        if (!willFinishAnimation)
+        {
+            StopCurrentAnimWithoutCallback();
+            OnAnimationEnd(eThrow);
+        }
     }
     break;
     case eThrowEnd:

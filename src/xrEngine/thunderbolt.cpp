@@ -223,6 +223,41 @@ bool CEffect_Thunderbolt::RayPick(const Fvector& s, const Fvector& d, float& ran
     return bRes;
 }
 
+// How much of the sky is visible from the camera: 0 indoors, 1 in the open.
+// The flash brightens sun and fog globally, and fog isn't occluded by roofs,
+// so without this the whole room lights up.
+float CEffect_Thunderbolt::CalcOutdoorFactor() const
+{
+#ifdef _EDITOR
+    return 1.f;
+#else
+    if (!g_pGameLevel)
+        return 1.f;
+
+    constexpr float range = 100.f;
+    const float s45 = _sin(PI_DIV_4);
+    const Fvector dirs[] =
+    {
+        { 0.f, 1.f, 0.f },
+        { s45, s45, 0.f },
+        { -s45, s45, 0.f },
+        { 0.f, s45, s45 },
+        { 0.f, s45, -s45 },
+        Fvector().invert(current_direction), // towards the bolt
+    };
+
+    IGameObject* E = g_pGameLevel->CurrentViewEntity();
+    collide::rq_result RQ;
+    u32 open = 0;
+    for (const Fvector& d : dirs)
+    {
+        if (!g_pGameLevel->ObjectSpace.RayPick(Device.vCameraPosition, d, range, collide::rqtStatic, RQ, E))
+            ++open;
+    }
+    return std::min(1.f, 2.f * float(open) / float(std::size(dirs)));
+#endif
+}
+
 void CEffect_Thunderbolt::Bolt(const CEnvDescriptorMixer& currentEnv)
 {
     ZoneScoped;
@@ -315,8 +350,9 @@ void CEffect_Thunderbolt::OnFrame(CEnvDescriptorMixer& currentEnv)
         clamp(sky_color.y, 0.f, 1.f);
         clamp(sky_color.z, 0.f, 1.f);
 
-        currentEnv.sun_color.mad(fClr, p_sun_color);
-        currentEnv.fog_color.mad(fClr, p_fog_color);
+        const float outdoor = CalcOutdoorFactor();
+        currentEnv.sun_color.mad(fClr, p_sun_color * outdoor);
+        currentEnv.fog_color.mad(fClr, p_fog_color * outdoor);
 
         if (GEnv.Render->GenerationIsR2OrHigher())
         {

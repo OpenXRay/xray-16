@@ -199,6 +199,27 @@ void CKinematics::CalculateBonesAdditionalTransforms(
     }
 }
 
+#ifndef MASTER_GOLD
+static bool ValidateBoneTransform(Fmatrix& transform)
+{
+#if defined(XR_PLATFORM_APPLE) && defined(XR_ARCHITECTURE_ARM64)
+    if (_valid(transform))
+        return true;
+
+    // Bone calculations can leave subnormal values where the engine expects zero.
+    for (auto& row : transform.m)
+    {
+        for (float& component : row)
+        {
+            if (std::fpclassify(component) == FP_SUBNORMAL)
+                component = 0.0f;
+        }
+    }
+#endif
+    return _valid(transform);
+}
+#endif
+
 void CKinematics::CLBone(const CBoneData* bd, CBoneInstance& bi, const Fmatrix* parent, u8 channel_mask /*= (1<<0)*/)
 {
     ZoneScoped;
@@ -216,13 +237,13 @@ void CKinematics::CLBone(const CBoneData* bd, CBoneInstance& bi, const Fmatrix* 
         {
             BuildBoneMatrix(bd, bi, parent, channel_mask);
 #ifndef MASTER_GOLD
-            R_ASSERT2(_valid(bi.mTransform), "anim kils bone matrix");
+            R_ASSERT2(ValidateBoneTransform(bi.mTransform), "anim kils bone matrix");
 #endif // #ifndef MASTER_GOLD
             if (bi.callback())
             {
                 bi.callback()(&bi);
 #ifndef MASTER_GOLD
-                R_ASSERT2(_valid(bi.mTransform), make_string("callback kils bone matrix bone: %s ", bd->name.c_str()));
+                R_ASSERT2(ValidateBoneTransform(bi.mTransform), make_string("callback kils bone matrix bone: %s ", bd->name.c_str()));
 #endif // #ifndef MASTER_GOLD
             }
         }
@@ -238,7 +259,7 @@ void CKinematics::Bone_GetAnimPos(Fmatrix& pos, u16 id, u8 mask_channel, bool ig
     CBoneInstance bi = LL_GetBoneInstance(id);
     BoneChain_Calculate(&LL_GetData(id), bi, mask_channel, ignore_callbacks);
 #ifndef MASTER_GOLD
-    R_ASSERT(_valid(bi.mTransform));
+    R_ASSERT(ValidateBoneTransform(bi.mTransform));
 #endif
     pos.set(bi.mTransform);
 }

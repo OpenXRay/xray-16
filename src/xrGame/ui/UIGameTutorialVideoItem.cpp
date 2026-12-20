@@ -3,6 +3,7 @@
 #include "xrUICore/Windows/UIWindow.h"
 #include "xrUICore/Static/UIStatic.h"
 #include "UIXmlInit.h"
+#include "level_sounds.h"
 #include "Common/object_broker.h"
 #include "xrEngine/xr_input.h"
 #include "xrEngine/xr_level_controller.h"
@@ -94,7 +95,7 @@ void CUISequenceVideoItem::Load(CUIXml* xml, int idx)
 
     if (snd_name && snd_name[0])
     {
-        if (!m_sound[0].create(snd_name, st_Effect, sg_Undefined))
+        if (!SoundFileExists(snd_name) || !m_sound[0].create(snd_name, st_Effect, sg_Undefined))
         {
             string_path left, right;
             strconcat(left, snd_name, "_l");

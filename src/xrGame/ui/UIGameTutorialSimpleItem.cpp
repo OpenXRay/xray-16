@@ -273,7 +273,7 @@ void CUISequenceSimpleItem::Start()
             pda.Show_MapWnd(true);
             bShowPda = true;
         }
-        else if (!xr_stricmp(m_pda_section, "pda_tasks"))
+        else if (!xr_stricmp(m_pda_section, "pda_tasks") || !xr_stricmp(m_pda_section, "pda_quests"))
         {
             pda.SetActiveSubdialog("eptTasks");
             bShowPda = true;
@@ -290,12 +290,27 @@ void CUISequenceSimpleItem::Start()
         }
         else if (!xr_stricmp(m_pda_section, "pda_ranking"))
         {
-            pda.SetActiveSubdialog("eptRanking");
+            pda.SetActiveSubdialog(ShadowOfChernobylMode ? "eptStalkersRanking" : "eptRanking");
             bShowPda = true;
         }
         else if (!xr_stricmp(m_pda_section, "pda_logs"))
         {
             pda.SetActiveSubdialog("eptLogs");
+            bShowPda = true;
+        }
+        else if (!xr_stricmp(m_pda_section, "pda_contacts")) // SOC
+        {
+            pda.Show_ContactsWnd(true);
+            bShowPda = true;
+        }
+        else if (!xr_stricmp(m_pda_section, "pda_diary")) // SOC
+        {
+            pda.SetActiveSubdialog("eptDiary");
+            bShowPda = true;
+        }
+        else if (!xr_stricmp(m_pda_section, "pda_encyclopedia")) // SOC
+        {
+            pda.SetActiveSubdialog("eptEncyclopedia");
             bShowPda = true;
         }
         else if (!xr_stricmp(m_pda_section, "pda_show_second_task_wnd"))

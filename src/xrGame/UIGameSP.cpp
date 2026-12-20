@@ -158,7 +158,15 @@ bool CUIGameSP::IR_UIOnKeyboardPress(int dik)
             CGameTask* t1 = Level().GameTaskManager().ActiveTask(eTaskTypeStoryline);
             CGameTask* t2 = Level().GameTaskManager().ActiveTask(eTaskTypeAdditional);
 
-            if (t1 && t2)
+            // SoC's ui_custom_msgs.xml has only main_task
+            if (!MsgConfig->NavigateToNode("secondary_task", 0))
+            {
+                if (CGameTask* t = t1 ? t1 : t2)
+                    m_game_objective->m_static->SetTextST(t->m_Title.c_str());
+                else
+                    m_game_objective->m_static->TextItemControl()->SetTextST("st_no_active_task");
+            }
+            else if (t1 && t2)
             {
                 m_game_objective->m_static->SetTextST(t1->m_Title.c_str());
                 StaticDrawableWrapper* sm2 = AddCustomStatic("secondary_task", true);
