@@ -78,6 +78,7 @@ if (CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT XRAY_USE_DEFAULT_CXX_LIB)
 endif()
 
 add_compile_options(-Wno-attributes)
+add_compile_options(-fno-strict-aliasing)
 if (APPLE)
     add_compile_options(-Wl,-undefined,error)
 else()
@@ -179,7 +180,6 @@ set(XRAY_ENABLE_WARNINGS
     -Wextra
     #-pedantic
     -Wno-unknown-pragmas
-    -Wno-strict-aliasing
     -Wno-parentheses
     -Wno-unused-label
     -Wno-unused-parameter

@@ -32,6 +32,13 @@ if (LTO_IS_SUPPORTED)
     set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASEMASTERGOLD ON)
 endif()
 
+foreach (lang IN ITEMS C CXX)
+    if (CMAKE_${lang}_FLAGS_RELEASEMASTERGOLD STREQUAL "")
+        set(CMAKE_${lang}_FLAGS_RELEASEMASTERGOLD "${CMAKE_${lang}_FLAGS_RELEASE}" CACHE STRING
+            "Flags used by the ${lang} compiler during ReleaseMasterGold builds." FORCE)
+    endif()
+endforeach()
+
 # Main compiler settings
 if (CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
     include(XRay.Compiler.MSVC)
