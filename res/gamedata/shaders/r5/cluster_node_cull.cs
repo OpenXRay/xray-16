@@ -1,4 +1,4 @@
-#define SM_5_0
+#define SM_6_0
 #include "common.h"
 #include "cull_utils.h"
 #include "cluster_geo_common.h"
@@ -16,24 +16,22 @@ RWStructuredBuffer<uint2> g_OutNodes;
 RWStructuredBuffer<uint2> g_OutDeferredNodes;
 RWStructuredBuffer<uint> g_OutLeaves;
 
-void EmitLeaf(uint refIdx)
+uint WaveAllocSpan(uint countOffset, uint span)
 {
-    uint slot;
-    g_OutCount.InterlockedAdd(g_Phase == 0u ? CLUSTER_COUNT_LEAF : CLUSTER_COUNT_LEAF2, 1u, slot);
-    if (slot < g_LeafQueueCapacity)
-        g_OutLeaves[slot] = refIdx;
-    else
-        g_OutCount.InterlockedAdd(CLUSTER_COUNT_OVERFLOW, 1u, slot);
+    uint waveBase = 0u, waveTotal = WaveActiveSum(span);
+    if (WaveIsFirstLane() && waveTotal > 0u)
+        g_OutCount.InterlockedAdd(countOffset, waveTotal, waveBase);
+    return WaveReadLaneFirst(waveBase) + WavePrefixSum(span);
 }
 
-void EmitNode(uint instanceIndex, uint nodeIndex)
+void AddOverflowWave(uint count)
 {
-    uint slot;
-    g_OutCount.InterlockedAdd(g_DstCountOffset, 1u, slot);
-    if (slot < g_NodeQueueCapacity)
-        g_OutNodes[slot] = uint2(instanceIndex, nodeIndex);
-    else
-        g_OutCount.InterlockedAdd(CLUSTER_COUNT_OVERFLOW, 1u, slot);
+    uint total = WaveActiveSum(count);
+    if (WaveIsFirstLane() && total > 0u)
+    {
+        uint dummy;
+        g_OutCount.InterlockedAdd(CLUSTER_COUNT_OVERFLOW, total, dummy);
+    }
 }
 
 [numthreads(64, 1, 1)]
@@ -53,8 +51,12 @@ void main(uint3 groupID : SV_GroupID, uint lane : SV_GroupIndex)
     ClusterAssetMember member = g_AssetMembers[inst.assetMember];
     ClusterAssetNode node = g_AssetNodes[nodeIndex];
 
-    uint visits;
-    g_OutCount.InterlockedAdd(CLUSTER_COUNT_NODE_VISITS, 1u, visits);
+    uint waveVisits = WaveActiveCountBits(true);
+    if (WaveIsFirstLane())
+    {
+        uint visits;
+        g_OutCount.InterlockedAdd(CLUSTER_COUNT_NODE_VISITS, waveVisits, visits);
+    }
 
     float3 localCenter = (node.bmin + node.bmax) * 0.5;
     float3 localHalf = (node.bmax - node.bmin) * 0.5;
@@ -118,12 +120,10 @@ void main(uint3 groupID : SV_GroupID, uint lane : SV_GroupIndex)
         {
             if (g_Phase != 0u)
                 return;
-            uint deferSlot;
-            g_OutCount.InterlockedAdd(CLUSTER_COUNT_DEFER_NODES, 1u, deferSlot);
+            uint deferSlot = WaveAllocSpan(CLUSTER_COUNT_DEFER_NODES, 1u);
             if (deferSlot < g_DeferredNodeCapacity)
                 g_OutDeferredNodes[deferSlot] = uint2(instanceIndex, nodeIndex);
-            else
-                g_OutCount.InterlockedAdd(CLUSTER_COUNT_OVERFLOW, 1u, deferSlot);
+            AddOverflowWave(deferSlot >= g_DeferredNodeCapacity ? 1u : 0u);
             return;
         }
     }
@@ -131,16 +131,20 @@ void main(uint3 groupID : SV_GroupID, uint lane : SV_GroupIndex)
     uint childCount = (node.nodeFlags >> CLUSTER_ASSET_NODE_COUNT_SHIFT) & CLUSTER_ASSET_NODE_COUNT_MASK;
     if ((node.nodeFlags & CLUSTER_ASSET_NODE_LEAF) != 0u)
     {
-        for (uint c = 0u; c < childCount; ++c)
-        {
-            uint clusterIndex = node.child + c;
-            if (clusterIndex < member.firstCluster || clusterIndex >= member.firstCluster + member.clusterCount)
-                continue;
-            EmitLeaf(inst.firstRef + (clusterIndex - member.firstCluster));
-        }
+        uint firstValid = max(node.child, member.firstCluster);
+        uint endValid = min(node.child + childCount, member.firstCluster + member.clusterCount);
+        uint validCount = endValid > firstValid ? endValid - firstValid : 0u;
+        uint baseSlot = WaveAllocSpan(g_Phase == 0u ? CLUSTER_COUNT_LEAF : CLUSTER_COUNT_LEAF2, validCount);
+        for (uint c = 0u; c < validCount; ++c)
+            if (baseSlot + c < g_LeafQueueCapacity)
+                g_OutLeaves[baseSlot + c] = inst.firstRef + ((firstValid + c) - member.firstCluster);
+        AddOverflowWave(baseSlot + validCount > g_LeafQueueCapacity ? baseSlot + validCount - max(baseSlot, g_LeafQueueCapacity) : 0u);
         return;
     }
 
+    uint nodeBaseSlot = WaveAllocSpan(g_DstCountOffset, childCount);
     for (uint k = 0u; k < childCount; ++k)
-        EmitNode(instanceIndex, node.child + k);
+        if (nodeBaseSlot + k < g_NodeQueueCapacity)
+            g_OutNodes[nodeBaseSlot + k] = uint2(instanceIndex, node.child + k);
+    AddOverflowWave(nodeBaseSlot + childCount > g_NodeQueueCapacity ? nodeBaseSlot + childCount - max(nodeBaseSlot, g_NodeQueueCapacity) : 0u);
 }
