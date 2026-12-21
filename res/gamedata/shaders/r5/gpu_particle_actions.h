@@ -225,7 +225,7 @@ void GpuPapiExecuteLocalSegment(GpuPapiEmitter emitter, uint actionFirst, uint a
                 g_GroupLocalP1[action], dt, killOldTime, particle);
         g_Particles[index] = particle;
     }
-    AllMemoryBarrierWithGroupSync();
+    DeviceMemoryBarrierWithGroupSync();
 }
 
 void GpuPapiExecuteAction(inout GpuPapiEmitter emitter, uint actionDataIndex,
