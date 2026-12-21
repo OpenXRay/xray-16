@@ -161,7 +161,7 @@ void ResolvePulled(uint2 p, uint kind, uint slot, uint tri, float2 uvPix, float2
         albedo = lerp(albedo, float3(1.0, 0.0, 0.0), saturate(length(inter) * 4.0));
 
     float2 motion = float2(0.0, 0.0);
-    if (g_MotionValid != 0u)
+    if ((g_MotionValid & 2u) != 0u)
     {
         float3 p0 = b0;
         float3 p1 = b1;
@@ -182,8 +182,11 @@ void ResolvePulled(uint2 p, uint kind, uint slot, uint tri, float2 uvPix, float2
     g_OutColor[p] = float4(0.0, 0.0, 0.0, ao);
     float3 geometricNormal = FaceToward(PulledFaceNormal(w0, w1, w2), eye_position - InterpolateBary3(bd, w0, w1, w2));
     g_OutMaterial[p] = PackGBufferMaterial(sway ? SHADING_CLASS_FOLIAGE : SHADING_CLASS_STANDARD, transmission, geometricNormal);
-    g_OutMotion[p] = motion;
-    g_OutVisDepth[p] = g_Depth.Load(int3(p, 0));
+    if ((g_MotionValid & 1u) != 0u)
+    {
+        g_OutMotion[p] = motion;
+        g_OutVisDepth[p] = g_Depth.Load(int3(p, 0));
+    }
 }
 
 [numthreads(8, 8, 1)]
@@ -281,7 +284,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
         albedo = lerp(albedo, float3(1.0, 0.0, 0.0), saturate(length(inter) * 4.0));
 
     float2 motion = float2(0.0, 0.0);
-    if (g_MotionValid != 0u)
+    if ((g_MotionValid & 2u) != 0u)
     {
         float2 interPrev = SampleGrassInteraction(g_InteractionPrev, smp_rtlinear, b.pos.xz, interaction_window_prev);
         BladeBend wPrev = EvalBladeBend(b, g_PrevTime, g_wind_direction.xy, grass_wind_displacement, interPrev, grass_interaction_displacement, grass_interaction_max_angle, g_Perlin4D, smp_linear);
@@ -297,6 +300,9 @@ void main(uint3 dtid : SV_DispatchThreadID)
     g_OutColor[p] = float4(0.0, 0.0, 0.0, ao);
     float3 geometricNormal = FaceToward(normalize(cross(v1.pos - v0.pos, v2.pos - v0.pos)), eye_position - worldPos);
     g_OutMaterial[p] = PackGBufferMaterial(SHADING_CLASS_FOLIAGE, transmission, geometricNormal);
-    g_OutMotion[p] = motion;
-    g_OutVisDepth[p] = g_Depth.Load(int3(p, 0));
+    if ((g_MotionValid & 1u) != 0u)
+    {
+        g_OutMotion[p] = motion;
+        g_OutVisDepth[p] = g_Depth.Load(int3(p, 0));
+    }
 }

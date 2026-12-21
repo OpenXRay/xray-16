@@ -85,6 +85,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
     float2 lightmapCorners[3] = { float2(0.0, 0.0), float2(0.0, 0.0), float2(0.0, 0.0) };
     bool bakedHemi = false;
     uint lightmapTexture = INVALID_TEXTURE_INDEX;
+    const bool computeMotion = (g_MotionValid & 2u) != 0u;
     if (skinned)
     {
         uint ib = e.ibFirst + tri * 3u;
@@ -97,7 +98,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
         wp0 = v0.position;
         wp1 = v1.position;
         wp2 = v2.position;
-        if (rec.prevFirstVertex != 0xFFFFFFFFu)
+        if (computeMotion && rec.prevFirstVertex != 0xFFFFFFFFu)
         {
             pp0 = LoadMegaPosition(g_SkinnedPrevVB, rec.prevFirstVertex + i0);
             pp1 = LoadMegaPosition(g_SkinnedPrevVB, rec.prevFirstVertex + i1);
@@ -136,7 +137,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
         wp0 = mul(world, float4(v0.position, 1.0)).xyz;
         wp1 = mul(world, float4(v1.position, 1.0)).xyz;
         wp2 = mul(world, float4(v2.position, 1.0)).xyz;
-        if (dynamic && view.historyValid != 0u)
+        if (computeMotion && dynamic && view.historyValid != 0u)
         {
             float4x4 prevWorld = view.prevWorld;
             pp0 = mul(prevWorld, float4(v0.position, 1.0)).xyz;
@@ -191,7 +192,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
     }
 
     float2 motion = float2(0.0, 0.0);
-    if (g_MotionValid != 0u)
+    if (computeMotion)
     {
         float4 prevClip = ProjectPrevEntry(InterpolateBary3(bd, pp0, pp1, pp2), hud);
         if (prevClip.w > 0.0)
@@ -219,6 +220,9 @@ void main(uint3 dtid : SV_DispatchThreadID)
     }
     else
         g_OutMaterial[p] = PackGBufferMaterial(s.shadingClass, s.transmission, geometricNormal, hud);
-    g_OutMotion[p] = motion;
-    g_OutVisDepth[p] = g_Depth.Load(int3(p, 0));
+    if ((g_MotionValid & 1u) != 0u)
+    {
+        g_OutMotion[p] = motion;
+        g_OutVisDepth[p] = g_Depth.Load(int3(p, 0));
+    }
 }

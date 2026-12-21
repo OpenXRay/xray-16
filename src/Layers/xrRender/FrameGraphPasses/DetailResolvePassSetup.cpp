@@ -34,7 +34,7 @@ struct DetailResolvePassData {
     std::shared_ptr<const FGDetailManager::VisibilityFrame> detailFrame;
     Fmatrix prevView;
     Fmatrix prevProj;
-    bool motionValid = false;
+    u32 motionFlags = 0;
     float prevTime = 0.0f;
     u32 width = 0;
     u32 height = 0;
@@ -112,17 +112,18 @@ MaterialResolveOutput setupDetailResolvePass(
     fg::FGDetailManager* detailManager,
     const DetailPassResources& details,
     const ViewFrame& view,
-    DetailResolvePassState* state)
+    DetailResolvePassState* state,
+    bool writeMotionOutputs)
 {
     const Fmatrix prevView = view.prevView;
     const Fmatrix prevProj = view.prevProject;
-    const bool motionValid = view.hasPrevFrameData;
+    const u32 motionFlags = writeMotionOutputs ? (1u | (view.hasPrevFrameData ? 2u : 0u)) : 0u;
     const float prevTime = view.prevDetailTime;
     const u32 width = view.width;
     const u32 height = view.height;
     auto& passData = fg.addCallbackPass<DetailResolvePassData>(
         "Detail Resolve",
-        [&, visId, depth, inputs, detailManager, prevView, prevProj, motionValid, prevTime, width, height, state](FrameGraph& builder, PassHandle passHandle, DetailResolvePassData& data) {
+        [&, visId, depth, inputs, detailManager, prevView, prevProj, motionFlags, prevTime, width, height, state](FrameGraph& builder, PassHandle passHandle, DetailResolvePassData& data) {
             RenderPassBuilder passBuilder(builder, passHandle);
             data.device = device;
             data.detailManager = detailManager;
@@ -131,7 +132,7 @@ MaterialResolveOutput setupDetailResolvePass(
             details.Read(passBuilder, false, false);
             data.prevView = prevView;
             data.prevProj = prevProj;
-            data.motionValid = motionValid;
+            data.motionFlags = motionFlags;
             data.prevTime = prevTime;
             data.width = width;
             data.height = height;
@@ -184,7 +185,7 @@ MaterialResolveOutput setupDetailResolvePass(
             params.prevView = data.prevView;
             params.prevProj = data.prevProj;
             params.entryBase = frame.entryBase;
-            params.motionValid = data.motionValid ? 1u : 0u;
+            params.motionValid = data.motionFlags;
             params.prevTime = data.prevTime;
             params.veinIndex = 0;
             for (u32 lod = 0; lod < FGDetailManager::LOD_COUNT; ++lod)

@@ -50,6 +50,7 @@ MaterialResolveOutput setupMaterialResolvePass(
     nvrhi::IBuffer* splatBuffer,
     const ViewFrame& view,
     u32 entryLimit,
-    MaterialResolvePassState* state);
+    MaterialResolvePassState* state,
+    bool writeMotionOutputs = true);
 
 }

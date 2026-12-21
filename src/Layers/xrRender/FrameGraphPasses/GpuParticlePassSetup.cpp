@@ -130,7 +130,10 @@ static void InitializeGpuParticlePipelines(const FrameGraph& graph, GpuParticleP
     framebuffer.colorFormats.push_back(graph.GetResourceDesc(data.baseColor).format);
     framebuffer.depthFormat = graph.GetResourceDesc(data.depth).format;
     framebuffer.sampleCount = graph.GetResourceDesc(data.color).sampleCount;
-    CreateGpuParticlePipelines(data.device, framebuffer, graph.GetResourceDesc(data.distortion).format, *data.state);
+    const nvrhi::Format distortionFormat = data.distortion.is_valid()
+        ? graph.GetResourceDesc(data.distortion).format
+        : kSceneDistortionFormat;
+    CreateGpuParticlePipelines(data.device, framebuffer, distortionFormat, *data.state);
 }
 
 void WarmGpuParticlePipelines(fg::RenderDevice* device, GpuParticlePassState& state)
@@ -205,15 +208,15 @@ static void DrawGpuParticles(const GpuParticlePassData& data, const FrameGraph& 
         framebuffer = cache.GetOrCreateFramebuffer(framebufferDesc, device);
         VERIFY(framebuffer);
     }
-    auto* distortion = graph.GetPhysicalTexture(data.distortion);
-    if (mask & gpuParticleDistortionMask) {
+    auto* distortion = data.distortion.is_valid() ? graph.GetPhysicalTexture(data.distortion) : nullptr;
+    if ((mask & gpuParticleDistortionMask) && distortion) {
         nvrhi::FramebufferDesc distortDesc;
         distortDesc.addColorAttachment(distortion);
         distortDesc.setDepthAttachment(depthAttachment);
         distortFramebuffer = cache.GetOrCreateFramebuffer(distortDesc, device);
         VERIFY(distortFramebuffer);
     }
-    if (data.clearDistortion)
+    if (data.clearDistortion && distortion)
         commandList->clearTextureFloat(distortion, nvrhi::AllSubresources, nvrhi::Color(0.0f, 0.0f, 0.0f, 0.0f));
     auto* bindlessTable = data.device->GetBackend()->GetBindlessDescriptorTable();
     VERIFY(bindlessTable);
@@ -309,10 +312,11 @@ DefaultOutputLayout setupGpuParticlePass(
             data.sceneDepth = sceneDepth;
             if (softParticles && writesDepth)
                 pass.read(sceneDepth);
-            data.clearDistortion = !inputs.distortion.is_valid();
+            const bool wantDistortion = inputs.distortion.is_valid() || (resources.drawBucketMask & gpuParticleDistortionMask) != 0;
+            data.clearDistortion = wantDistortion && !inputs.distortion.is_valid();
             if (inputs.distortion.is_valid())
                 data.distortion = pass.readWrite(inputs.distortion, ResourceState::RenderTarget);
-            else {
+            else if (wantDistortion) {
                 ResourceDesc desc;
                 desc.width = width;
                 desc.height = height;
