@@ -164,9 +164,9 @@ void main(uint3 dtid : SV_DispatchThreadID)
     float2 uvDdx = InterpolateBaryDdx2(bd, v0.uv, v1.uv, v2.uv);
     float2 uvDdy = InterpolateBaryDdy2(bd, v0.uv, v1.uv, v2.uv);
 
-    float3 n = InterpolateBary3(bd, normalize(mul(world3, v0.normal)), normalize(mul(world3, v1.normal)), normalize(mul(world3, v2.normal)));
-    float3 t = InterpolateBary3(bd, normalize(mul(world3, v0.tangent)), normalize(mul(world3, v1.tangent)), normalize(mul(world3, v2.tangent)));
-    float3 b = InterpolateBary3(bd, normalize(mul(world3, v0.binormal)), normalize(mul(world3, v1.binormal)), normalize(mul(world3, v2.binormal)));
+    float3 n = mul(world3, InterpolateBary3(bd, v0.normal, v1.normal, v2.normal));
+    float3 t = mul(world3, InterpolateBary3(bd, v0.tangent, v1.tangent, v2.tangent));
+    float3 b = mul(world3, InterpolateBary3(bd, v0.binormal, v1.binormal, v2.binormal));
 
     MaterialSurface s;
     if (terrain)
