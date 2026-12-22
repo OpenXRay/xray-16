@@ -153,7 +153,10 @@ void CSoundRender_TargetA::update()
         // Apple's OpenAL may report a buffer as processed before it lets it go (AL_INVALID_OPERATION):
         // keep it queued and retry on the next update, BufferID is garbage here
         if (!check_al("unqueue streaming buffer") || !BufferID)
-            break;
+        {
+            // A stopped source would replay the old queue if started before unqueue succeeds.
+            return;
+        }
         const auto it = std::find(queuedBuffers.begin(), queuedBuffers.end(), BufferID);
         if (it == queuedBuffers.end())
         {
