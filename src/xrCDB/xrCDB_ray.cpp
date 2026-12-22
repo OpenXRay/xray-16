@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #pragma hdrstop // ???
 
+#include "ray_aabb.h"
 #include "xrCore/_fbox.h"
 #include "xrCDB.h"
 
@@ -36,108 +37,6 @@ struct alignas(16) ray_t
     vec_t inv_dir;
     vec_t fwd_dir;
 };
-
-ICF u32& uf(float& x) { return (u32&)x; }
-ICF bool isect_fpu(const Fvector& min, const Fvector& max, const ray_t& ray, Fvector& coord)
-{
-    Fvector MaxT;
-    MaxT.x = MaxT.y = MaxT.z = -1.0f;
-    bool Inside = true;
-
-    // Find candidate planes.
-    if (ray.pos[0] < min[0])
-    {
-        coord[0] = min[0];
-        Inside = FALSE;
-        if (uf(ray.inv_dir[0]))
-            MaxT[0] = (min[0] - ray.pos[0]) * ray.inv_dir[0]; // Calculate T distances to candidate planes
-    }
-    else if (ray.pos[0] > max[0])
-    {
-        coord[0] = max[0];
-        Inside = FALSE;
-        if (uf(ray.inv_dir[0]))
-            MaxT[0] = (max[0] - ray.pos[0]) * ray.inv_dir[0]; // Calculate T distances to candidate planes
-    }
-    if (ray.pos[1] < min[1])
-    {
-        coord[1] = min[1];
-        Inside = FALSE;
-        if (uf(ray.inv_dir[1]))
-            MaxT[1] = (min[1] - ray.pos[1]) * ray.inv_dir[1]; // Calculate T distances to candidate planes
-    }
-    else if (ray.pos[1] > max[1])
-    {
-        coord[1] = max[1];
-        Inside = FALSE;
-        if (uf(ray.inv_dir[1]))
-            MaxT[1] = (max[1] - ray.pos[1]) * ray.inv_dir[1]; // Calculate T distances to candidate planes
-    }
-    if (ray.pos[2] < min[2])
-    {
-        coord[2] = min[2];
-        Inside = FALSE;
-        if (uf(ray.inv_dir[2]))
-            MaxT[2] = (min[2] - ray.pos[2]) * ray.inv_dir[2]; // Calculate T distances to candidate planes
-    }
-    else if (ray.pos[2] > max[2])
-    {
-        coord[2] = max[2];
-        Inside = FALSE;
-        if (uf(ray.inv_dir[2]))
-            MaxT[2] = (max[2] - ray.pos[2]) * ray.inv_dir[2]; // Calculate T distances to candidate planes
-    }
-
-    // Ray ray.pos inside bounding box
-    if (Inside)
-    {
-        coord = ray.pos;
-        return true;
-    }
-
-    // Get largest of the maxT's for final choice of intersection
-    u32 WhichPlane = 0;
-    if (MaxT[1] > MaxT[0])
-        WhichPlane = 1;
-    if (MaxT[2] > MaxT[WhichPlane])
-        WhichPlane = 2;
-
-    // Check final candidate actually inside box (if max < 0)
-    if (uf(MaxT[WhichPlane]) & 0x80000000)
-        return false;
-
-    if (0 == WhichPlane)
-    { // 1 & 2
-        coord[1] = ray.pos[1] + MaxT[0] * ray.fwd_dir[1];
-        if ((coord[1] < min[1]) || (coord[1] > max[1]))
-            return false;
-        coord[2] = ray.pos[2] + MaxT[0] * ray.fwd_dir[2];
-        if ((coord[2] < min[2]) || (coord[2] > max[2]))
-            return false;
-        return true;
-    }
-    if (1 == WhichPlane)
-    { // 0 & 2
-        coord[0] = ray.pos[0] + MaxT[1] * ray.fwd_dir[0];
-        if ((coord[0] < min[0]) || (coord[0] > max[0]))
-            return false;
-        coord[2] = ray.pos[2] + MaxT[1] * ray.fwd_dir[2];
-        if ((coord[2] < min[2]) || (coord[2] > max[2]))
-            return false;
-        return true;
-    }
-    if (2 == WhichPlane)
-    { // 0 & 1
-        coord[0] = ray.pos[0] + MaxT[2] * ray.fwd_dir[0];
-        if ((coord[0] < min[0]) || (coord[0] > max[0]))
-            return false;
-        coord[1] = ray.pos[1] + MaxT[2] * ray.fwd_dir[1];
-        if ((coord[1] < min[1]) || (coord[1] > max[1]))
-            return false;
-        return true;
-    }
-    return false;
-}
 
 // turn those verbose intrinsics into something readable.
 #define loadps(mem) _mm_load_ps((const float* const)(mem))
@@ -260,7 +159,7 @@ public:
         Fbox BB;
         BB.vMin.sub(bCenter, bExtents);
         BB.vMax.add(bCenter, bExtents);
-        return isect_fpu(BB.vMin, BB.vMax, ray, coord);
+        return CDB::intersect_ray_aabb(BB.vMin, BB.vMax, ray.pos, ray.inv_dir, ray.fwd_dir, coord);
     }
     // sse
     ICF bool _box_sse(const Fvector& bCenter, const Fvector& bExtents, float& dist)
