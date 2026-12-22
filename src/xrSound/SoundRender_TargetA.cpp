@@ -25,6 +25,7 @@ CSoundRender_TargetA::CSoundRender_TargetA()
 bool CSoundRender_TargetA::_initialize()
 {
     check_al("previous operation");
+    reuseDelayMs = 0;
 #ifdef XR_PLATFORM_APPLE
     // Do not impose the legacy Apple backend workaround on OpenAL Soft.
     const auto* renderer = alGetString(AL_RENDERER);
@@ -228,7 +229,7 @@ void CSoundRender_TargetA::release_buffer(ALuint buffer) { freeBuffers.push_back
 ALuint CSoundRender_TargetA::acquire_buffer()
 {
     const bool can_grow = reuseDelayMs != 0 && allBuffers.size() < buffers_max;
-    if (!freeBuffers.empty() && (!can_grow || now_ms() - freeBuffers.front().released_ms >= reuseDelayMs))
+    if (!freeBuffers.empty() && now_ms() - freeBuffers.front().released_ms >= reuseDelayMs)
     {
         const ALuint buffer = freeBuffers.front().id;
         freeBuffers.pop_front();
