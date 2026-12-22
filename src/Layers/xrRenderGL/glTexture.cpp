@@ -127,8 +127,17 @@ GLuint CRender::texture_load(pcstr fRName, u32& ret_msize, GLenum& ret_desc, u32
     glGenTextures(1, &pTexture);
     glBindTexture(target, pTexture);
 
+    glm::tvec3<GLsizei> const tex_extent(texture.extent());
+    // Array layers and cube faces are not mip dimensions.
+    auto mip_extent = tex_extent;
+    if (texture.target() != gli::TARGET_3D)
+        mip_extent.z = 1;
+    const auto levels = std::min(texture.levels(), static_cast<size_t>(gli::levels(mip_extent)));
+    if (levels < texture.levels())
+        Msg("! OpenGL: truncating mip chain for '%s' from %zu to %zu levels", fn, texture.levels(), levels);
+
     glTexParameteri(target, GL_TEXTURE_BASE_LEVEL, 0);
-    glTexParameteri(target, GL_TEXTURE_MAX_LEVEL, static_cast<GLint>(texture.levels() - 1));
+    glTexParameteri(target, GL_TEXTURE_MAX_LEVEL, static_cast<GLint>(levels - 1));
 
 #ifdef XR_PLATFORM_WEB
     const bool swapRedBlue = !gli::is_compressed(texture.format()) && gli::block_size(texture.format()) == 4
@@ -151,14 +160,12 @@ GLuint CRender::texture_load(pcstr fRName, u32& ret_msize, GLenum& ret_desc, u32
     const auto texels = [&](size_t layer, size_t face, size_t level) { return texture.data(layer, face, level); };
 #endif
 
-    glm::tvec3<GLsizei> const tex_extent(texture.extent());
-
     GLenum err;
     switch (texture.target())
     {
     case gli::TARGET_2D:
     case gli::TARGET_CUBE:
-        glTexStorage2D(target, static_cast<GLint>(texture.levels()), format.Internal,
+        glTexStorage2D(target, static_cast<GLint>(levels), format.Internal,
                        tex_extent.x, tex_extent.y);
         err = glGetError();
         if (err != GL_NO_ERROR)
@@ -169,7 +176,7 @@ GLuint CRender::texture_load(pcstr fRName, u32& ret_msize, GLenum& ret_desc, u32
         break;
     case gli::TARGET_3D:
     case gli::TARGET_CUBE_ARRAY:
-        glTexStorage3D(target, static_cast<GLint>(texture.levels()), format.Internal,
+        glTexStorage3D(target, static_cast<GLint>(levels), format.Internal,
                        tex_extent.x, tex_extent.y, tex_extent.z);
         err = glGetError();
         if (err != GL_NO_ERROR)
@@ -187,7 +194,7 @@ GLuint CRender::texture_load(pcstr fRName, u32& ret_msize, GLenum& ret_desc, u32
     {
         for (size_t face = 0; face < texture.faces(); ++face)
         {
-            for (size_t level = 0; level < texture.levels(); ++level)
+            for (size_t level = 0; level < levels; ++level)
             {
                 glm::tvec3<GLsizei> const tex_level_extent(texture.extent(level));
                 GLenum sub_target = gli::is_target_cube(texture.target())
