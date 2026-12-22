@@ -2,18 +2,10 @@
 
 #include "xrCore/_vector3d.h"
 
-#include <cstring>
+#include <cmath>
 
 namespace CDB
 {
-ICF u32 float_bits(float value)
-{
-    u32 bits;
-    static_assert(sizeof(bits) == sizeof(value));
-    std::memcpy(&bits, &value, sizeof(bits));
-    return bits;
-}
-
 ICF bool intersect_ray_aabb(const Fvector& min, const Fvector& max, const Fvector& position,
     const Fvector& inverse_direction, const Fvector& direction, Fvector& coord)
 {
@@ -26,42 +18,42 @@ ICF bool intersect_ray_aabb(const Fvector& min, const Fvector& max, const Fvecto
     {
         coord[0] = min[0];
         Inside = FALSE;
-        if (float_bits(inverse_direction[0]))
+        if (inverse_direction[0] != 0.f)
             MaxT[0] = (min[0] - position[0]) * inverse_direction[0]; // Calculate T distances to candidate planes
     }
     else if (position[0] > max[0])
     {
         coord[0] = max[0];
         Inside = FALSE;
-        if (float_bits(inverse_direction[0]))
+        if (inverse_direction[0] != 0.f)
             MaxT[0] = (max[0] - position[0]) * inverse_direction[0]; // Calculate T distances to candidate planes
     }
     if (position[1] < min[1])
     {
         coord[1] = min[1];
         Inside = FALSE;
-        if (float_bits(inverse_direction[1]))
+        if (inverse_direction[1] != 0.f)
             MaxT[1] = (min[1] - position[1]) * inverse_direction[1]; // Calculate T distances to candidate planes
     }
     else if (position[1] > max[1])
     {
         coord[1] = max[1];
         Inside = FALSE;
-        if (float_bits(inverse_direction[1]))
+        if (inverse_direction[1] != 0.f)
             MaxT[1] = (max[1] - position[1]) * inverse_direction[1]; // Calculate T distances to candidate planes
     }
     if (position[2] < min[2])
     {
         coord[2] = min[2];
         Inside = FALSE;
-        if (float_bits(inverse_direction[2]))
+        if (inverse_direction[2] != 0.f)
             MaxT[2] = (min[2] - position[2]) * inverse_direction[2]; // Calculate T distances to candidate planes
     }
     else if (position[2] > max[2])
     {
         coord[2] = max[2];
         Inside = FALSE;
-        if (float_bits(inverse_direction[2]))
+        if (inverse_direction[2] != 0.f)
             MaxT[2] = (max[2] - position[2]) * inverse_direction[2]; // Calculate T distances to candidate planes
     }
 
@@ -80,7 +72,7 @@ ICF bool intersect_ray_aabb(const Fvector& min, const Fvector& max, const Fvecto
         WhichPlane = 2;
 
     // Check final candidate actually inside box (if max < 0)
-    if (float_bits(MaxT[WhichPlane]) & 0x80000000)
+    if (std::signbit(MaxT[WhichPlane]))
         return false;
 
     if (0 == WhichPlane)
