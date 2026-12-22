@@ -9,102 +9,73 @@ namespace CDB
 ICF bool intersect_ray_aabb(const Fvector& min, const Fvector& max, const Fvector& position,
     const Fvector& inverse_direction, const Fvector& direction, Fvector& coord)
 {
-    Fvector MaxT;
-    MaxT.x = MaxT.y = MaxT.z = -1.0f;
-    bool Inside = true;
+    bool inside = true;
+    int plane = -1;
+    double distance = 0.0;
+    double speed = 1.0;
 
-    // Find candidate planes.
-    if (position[0] < min[0])
+    // Compare times as distance/speed without using the rounded reciprocals.
+    // Even an exact edge or corner hit can round outside an adjacent slab otherwise.
+    for (int axis = 0; axis < 3; ++axis)
     {
-        coord[0] = min[0];
-        Inside = FALSE;
-        if (inverse_direction[0] != 0.f)
-            MaxT[0] = (min[0] - position[0]) * inverse_direction[0]; // Calculate T distances to candidate planes
-    }
-    else if (position[0] > max[0])
-    {
-        coord[0] = max[0];
-        Inside = FALSE;
-        if (inverse_direction[0] != 0.f)
-            MaxT[0] = (max[0] - position[0]) * inverse_direction[0]; // Calculate T distances to candidate planes
-    }
-    if (position[1] < min[1])
-    {
-        coord[1] = min[1];
-        Inside = FALSE;
-        if (inverse_direction[1] != 0.f)
-            MaxT[1] = (min[1] - position[1]) * inverse_direction[1]; // Calculate T distances to candidate planes
-    }
-    else if (position[1] > max[1])
-    {
-        coord[1] = max[1];
-        Inside = FALSE;
-        if (inverse_direction[1] != 0.f)
-            MaxT[1] = (max[1] - position[1]) * inverse_direction[1]; // Calculate T distances to candidate planes
-    }
-    if (position[2] < min[2])
-    {
-        coord[2] = min[2];
-        Inside = FALSE;
-        if (inverse_direction[2] != 0.f)
-            MaxT[2] = (min[2] - position[2]) * inverse_direction[2]; // Calculate T distances to candidate planes
-    }
-    else if (position[2] > max[2])
-    {
-        coord[2] = max[2];
-        Inside = FALSE;
-        if (inverse_direction[2] != 0.f)
-            MaxT[2] = (max[2] - position[2]) * inverse_direction[2]; // Calculate T distances to candidate planes
+        const double origin = position[axis];
+        const bool below = origin < min[axis];
+        if (!below && origin <= max[axis])
+            continue;
+
+        inside = false;
+        // The scalar callers use a zero inverse for axes considered parallel.
+        if (inverse_direction[axis] == 0.f)
+            continue;
+
+        const double velocity = direction[axis];
+        if (below ? velocity <= 0.0 : velocity >= 0.0)
+            return false;
+
+        const double limit = below ? min[axis] : max[axis];
+        const double axisDistance = std::abs(limit - origin);
+        const double axisSpeed = std::abs(velocity);
+        if (plane < 0 || axisDistance * speed > distance * axisSpeed)
+        {
+            plane = axis;
+            distance = axisDistance;
+            speed = axisSpeed;
+            coord[axis] = static_cast<float>(limit);
+        }
     }
 
-    // Ray origin inside bounding box
-    if (Inside)
+    if (inside)
     {
         coord = position;
         return true;
     }
-
-    // Get largest of the maxT's for final choice of intersection
-    u32 WhichPlane = 0;
-    if (MaxT[1] > MaxT[0])
-        WhichPlane = 1;
-    if (MaxT[2] > MaxT[WhichPlane])
-        WhichPlane = 2;
-
-    // Check final candidate actually inside box (if max < 0)
-    if (std::signbit(MaxT[WhichPlane]))
+    if (plane < 0)
         return false;
 
-    if (0 == WhichPlane)
-    { // 1 & 2
-        coord[1] = position[1] + MaxT[0] * direction[1];
-        if ((coord[1] < min[1]) || (coord[1] > max[1]))
+    // Keep comparisons in the same denominator. Round coordinates only after accepting the hit.
+    for (int axis = 0; axis < 3; ++axis)
+    {
+        if (axis == plane)
+            continue;
+
+        const double origin = position[axis];
+        const double travel = distance * direction[axis];
+        if (travel < (min[axis] - origin) * speed || travel > (max[axis] - origin) * speed)
             return false;
-        coord[2] = position[2] + MaxT[0] * direction[2];
-        if ((coord[2] < min[2]) || (coord[2] > max[2]))
-            return false;
-        return true;
     }
-    if (1 == WhichPlane)
-    { // 0 & 2
-        coord[0] = position[0] + MaxT[1] * direction[0];
-        if ((coord[0] < min[0]) || (coord[0] > max[0]))
-            return false;
-        coord[2] = position[2] + MaxT[1] * direction[2];
-        if ((coord[2] < min[2]) || (coord[2] > max[2]))
-            return false;
-        return true;
+
+    const double time = distance / speed;
+    for (int axis = 0; axis < 3; ++axis)
+    {
+        if (axis != plane)
+        {
+            const double hit = position[axis] + time * direction[axis];
+            // Floating-point rounding of the output must not put an accepted contact outside the box.
+            const double lower = min[axis];
+            const double upper = max[axis];
+            coord[axis] = static_cast<float>(hit < lower ? lower : hit > upper ? upper : hit);
+        }
     }
-    if (2 == WhichPlane)
-    { // 0 & 1
-        coord[0] = position[0] + MaxT[2] * direction[0];
-        if ((coord[0] < min[0]) || (coord[0] > max[0]))
-            return false;
-        coord[1] = position[1] + MaxT[2] * direction[1];
-        if ((coord[1] < min[1]) || (coord[1] > max[1]))
-            return false;
-        return true;
-    }
-    return false;
+    return true;
 }
 } // namespace CDB
