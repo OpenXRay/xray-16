@@ -1,0 +1,151 @@
+TITLE: Renderer R5
+
+R5 draws with DirectX 12 and finds the light by ray tracing: the shadows of the sun and of the lamps, the light that
+the surfaces give back, reflections, and the light in the air and on the smoke. It has neither shadow maps nor a device
+of Direct3D 11. The resources, the models, the particles and the culling are shared with the other renderers.
+
+The code is in src/Layers/xrRenderPC_R5, a frame begins there in r5_R_render.cpp. What only speaks to DirectX 12 is
+in src/Layers/xrRenderDX12, as xrRenderDX11 is for R4. The shaders are in res/gamedata/shaders/r5.
+
+--------------------------------
+
+What it needs
+- Windows 10 or later.
+- A GPU and a driver that support DXR 1.1 (D3D12_RAYTRACING_TIER_1_1). Only the first GPU that the system names is
+  asked.
+- dxcompiler.dll and dxil.dll beside the game. xr_3da.vcxproj copies them from the Windows SDK, from Redist\D3D. R5
+  compiles its shaders for the model 6.5 when they are needed for the first time, and keeps them in
+  shaders_cache_oxr\r5 of the application data folder.
+- The folders r5 and r3 of the shaders. R5 reads the shaders of R3 to learn what the materials of the game are made of.
+
+If something of this is missing, the game starts with another renderer. Only dxil.dll is not looked for beforehand:
+without it DirectX 12 may refuse the shaders, and the game ends with a message.
+
+How to start it
+- With the key -r5 in the command line. The choice is not saved then.
+- Or in the options of the game, and a restart: "Ray traced lighting (DirectX 12)".
+- Or with "renderer renderer_r5" in the console, and a restart.
+
+If it runs, the log has the line "* DX12: DXR tier 1.1", or a higher one.
+
+--------------------------------
+
+Console commands of R5
+
+  name                 range       default  meaning
+  r5_sun_size          0 - 5       0.27     radius of the sun in degrees, 0 is a hard shadow
+  r5_light_size        0 - 0.5     0.04     radius of a lamp in metres, 0 is a hard shadow
+  r5_bounce_rays       on, off     on       the light from the sky and from lit surfaces comes by rays; without them it
+                                            is the ambient light of the weather
+  r5_bounce_lumscale   0 - 5       1.3      how strong the light is that surfaces give back
+  r5_mirror_rays       on, off     on       reflections come by rays; without them water shows only the sky
+  r5_air_rays          on, off     on       the light of the sun and of the lamps in the haze of the air; without it
+                                            there is only the fog of the weather
+  r5_air_haze          0 - 5       1        how much haze there is, 1 is what the weather says, 0 is none
+  r5_smoke_rays        on, off     on       smoke and other particles are lit by rays
+  r5_cloud_shade       0 - 1       0.65     how much of the sun a cloud takes away, 0: clouds cast no shadow
+  r5_relief            0 - 0.1     0.03     how deep the bumps of walls are, in widths of their texture; 0: they are
+                                            only shaded
+  r5_contrast          1 - 2       1.4      between light and shade in the finished picture, 1 leaves it as it is
+  r5_glow              0 - 1       0.15     how much of what is bright spreads around it
+  r5_scene_height      360 - 2160  720      rows of pixels of the scene at most, the smoothing fills a higher window;
+                                            vid_restart applies it
+  r5_aa                on, off     on       smoothing: every frame is shifted by a part of a pixel, and the last ones
+                                            are gathered into one picture
+  r5_wind_speed        -1 - 20     -1       how hard the wind blows, in metres a second, the gusts go above and below
+                                            that; less than 0: the weather decides, 0: a calm
+  r5_rays_time         -           -        writes to the log how long the GPU and the CPU take for the parts of a
+                                            frame, and how many objects the rays make the game update
+  r5_lamps             -           -        writes to the log the lamps and what else glows around the camera
+
+The options of the game show most of them while R5 runs. Its presets load configs\r5_rspec_*.ltx after those of the
+game.
+
+These commands of the other renderers work with R5 as well: r2_sun, r2_sun_lumscale, r2_sun_lumscale_hemi,
+r2_sun_lumscale_amb, r2_allow_r1_lights, r2_tonemap and its values, r2_dof and its values, r2_ls_bloom_threshold,
+r2_ls_bloom_kernel_g, r2_ls_bloom_kernel_scale, r2_gloss_factor, r2_parallax_h, r2_detail_bump, r2_tf_mipbias,
+r2_ssa_lod_a, r2_ssa_lod_b, r__geometry_lod, r__detail_density, r__detail_height, r__detail_radius, r__actor_shadow,
+r__wallmark_ttl, texture_lod.
+
+r2_mblur works with R5 alone, the shaders of R3 have it switched off. It is the share of a frame that the shutter is
+open, from 0 to 1: what moves leaves a trace that long. 0, the default, costs nothing.
+
+These do nothing, R5 finds the same in another way:
+
+  the maps of the shadows, their size and their filter      the rays; r5_sun_size, r5_light_size
+  r2_ssao, r2_gi                                            r5_bounce_rays
+  r2_sun_shafts, r2_volumetric_lights                       r5_air_rays, r5_air_haze
+  r3_water_refl                                             r5_mirror_rays
+  r2_aa, r3_msaa                                            r5_aa
+  r2_steep_parallax                                         r5_relief
+  r2_soft_water, r2_soft_particles, r3_dynamic_wet_surfaces it is always on
+  r__tf_aniso                                               it is always 16
+
+--------------------------------
+
+Wind, rain and blood
+
+These look different from R4 without being light:
+- R5 has a wind of its own, CWind. It comes in gusts that travel over the land: the trees and the grass lean in them,
+  the waves of the water and the shadows of the clouds go with it. It is as strong as wind_velocity of the weather says,
+  and if that is 0, as in Call of Pripyat, it follows from the clouds, the rain and the lightning. Nothing outside of
+  the renderer knows of it: the rain, the smoke and the flames are those of the game.
+- After some rain the ground is wet, and puddles stand in its hollows. They dry in four minutes.
+- Marks of blood cover what is under them and shine. A texture is one of blood if its name says so.
+
+--------------------------------
+
+Volumes of fog
+
+A level can bring boxes with fog in them, in its file level.fog_vol. The levels of Call of Pripyat all have that file,
+but there is no box in any of them: it is something for mods. R4 lets a liquid flow through such a box. R5 fills it with
+clouds of noise, that is much cheaper, and lights them with the rays as it does the smoke. So r5_smoke_rays switches
+their light as well. r3_volumetric_smoke switches the fog itself, as in R4: the next level asks for it.
+
+  level.fog_vol        u16 3, u32 count of the boxes, and for each of them
+                         the name of its profile, as environment\fog\default.ltx, ended by a line break
+                         float[4][4], from a cube with sides of 1 around the zero point to the world
+                         u32 count of the obstacles, and for each of them such a matrix again
+  the profile          in configs, [volume] and [emitter00], [emitter01] and so on; six of them come with the game
+
+What R5 takes from a profile:
+- How much fog there is in the box, from Decay and from Density, Radius, FlowSpeed and FlowDirection of the emitters.
+- Where the clouds in it go to, from FlowSpeed and FlowDirection: all of them the same way, the average of the emitters.
+- GravityBuoyancy: above 0 the fog lies at the bottom of the box, below 0 it hangs under its top.
+
+The rest is for the liquid only. The fog is spread over the whole box, whichever places the emitters have in it, so a
+thin jet of steam needs a small box. The obstacles are not looked at, what stands in the box hides the fog behind it.
+Hemi is not needed, the rays know how much light comes there. A volume of Type = Fire is left out, and the log says so.
+
+--------------------------------
+
+Shaders of mods, and videos
+
+R5 knows the shaders of the game by their names. What has another one is drawn as something usual:
+- what hides all that is behind it, as a wall, a tree, a model or grass, by the shape of the mesh. It has the texture
+  s_base, and if the shader reads them, the bumps, the details, the light map and the four textures of the ground under
+  the names that the game has for them. It has holes if "aref" is in the name of the pixel shader.
+- what mixes with the picture behind it, with the factors that the shader asks for: as glass if they are srcalpha and
+  invsrcalpha, or else as something that shines.
+The log says that once for each shader: "* DX12: nobody knows ...: what has them is drawn as ...". What has no s_base
+either is left out: "! DX12: nobody knows how to draw with ...".
+
+A texture may be a video, .ogm or .avi, or a row of pictures, .seq, on all surfaces and in the interface. It goes on
+only while something with it is drawn. The rays see the same picture, and a screen that shines throws its colours into
+the room. All pictures of a .seq have to be of the same size and format, the others are left out.
+
+--------------------------------
+
+What R5 does not do yet
+- What a shader of a mod does of its own, as a glow that beats or a texture that moves, is not seen: only something
+  usual stands in for it.
+- A mod that changes the shaders of R3 changes nothing in the picture, but for the waves of the water: R5 takes
+  shared\waterconfig.h and shared\watermove.h from there, all the rest is its own.
+- A video or a .seq moves only as s_base. As a bump or a detail it stands still, and so it does while it is seen in a
+  mirror alone.
+- Tessellation. In Call of Pripyat only people and monsters are drawn with it, near the eye their outline gets rounder.
+- The map of a level that demo_record takes with F11: the rays know only a view with a perspective. In its cube map,
+  BACKSPACE, each side has the grain of a single frame.
+- The fire that a level may bring in level.fog_vol, see above.
+- The windows of the built-in editor stay within the window of the game.
+- With CMake it has not been built yet, only with Visual Studio. CMake leaves R5 out if it does not find DirectXTex.
