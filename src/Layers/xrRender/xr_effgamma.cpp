@@ -58,7 +58,17 @@ void CGammaControl::GenLUT(const DXGI_GAMMA_CONTROL_CAPABILITIES& GC, DXGI_GAMMA
 
 void CGammaControl::Update() const
 {
-#if defined(USE_DX11)
+#if defined(USE_DXR)
+    if (HW12.pDevice)
+    {
+        DXGI_GAMMA_CONTROL_CAPABILITIES GC;
+        DXGI_GAMMA_CONTROL G;
+        HW12.GetGammaControlCapabilities(GC);
+        GenLUT(GC, G);
+        HW12.SetGammaControl(G);
+        return;
+    }
+#elif defined(USE_DX11)
     if (HW.pDevice)
     {
         DXGI_GAMMA_CONTROL_CAPABILITIES GC;

@@ -487,9 +487,18 @@ public:
         case 3: xr_strcpy(_cfg, "rspec_high.ltx"); break;
         case 4: xr_strcpy(_cfg, "rspec_extreme.ltx"); break;
         }
+#ifdef USE_DXR
+        string_path own; // the presets of the game do not know R5
+        strconcat(sizeof(own), own, "r5_", _cfg);
+#endif
         FS.update_path(_cfg, "$game_config$", _cfg);
         strconcat(sizeof(cmd), cmd, "cfg_load", " ", _cfg);
         Console->Execute(cmd);
+#ifdef USE_DXR
+        FS.update_path(own, "$game_config$", own);
+        strconcat(sizeof(cmd), cmd, "cfg_load", " ", own);
+        Console->Execute(cmd);
+#endif
     }
 };
 
@@ -572,7 +581,7 @@ public:
     }
 };
 
-#if RENDER != R_R1
+#if RENDER != R_R1 && !defined(USE_DXR) // it draws with the device of Direct3D 11
 class CCC_BuildSSA : public IConsole_Command
 {
 public:
@@ -707,7 +716,7 @@ public:
 };
 
 //  Allow real-time fog config reload
-#if (RENDER == R_R3) || (RENDER == R_R4)
+#if ((RENDER == R_R3) || (RENDER == R_R4)) && !defined(USE_DXR)
 #   ifndef MASTER_GOLD
 class CCC_Fog_Reload : public IConsole_Command
 {
@@ -738,7 +747,7 @@ void xrRender_initconsole()
     CMD1(CCC_Screenshot, "screenshot");
 
 #ifdef DEBUG
-#if RENDER != R_R1
+#if RENDER != R_R1 && !defined(USE_DXR)
     CMD1(CCC_BuildSSA, "build_ssa");
 #endif
     CMD4(CCC_Integer, "r__lsleep_frames", &ps_r__LightSleepFrames, 4, 30);
@@ -950,7 +959,7 @@ void xrRender_initconsole()
     CMD3(CCC_Token, "r3_minmax_sm", &ps_r3_minmax_sm, qminmax_sm_token);
 
 //  Allow real-time fog config reload
-#if (RENDER == R_R3) || (RENDER == R_R4)
+#if ((RENDER == R_R3) || (RENDER == R_R4)) && !defined(USE_DXR)
 #   ifndef MASTER_GOLD
     CMD1(CCC_Fog_Reload, "r3_fog_reload");
 #   endif

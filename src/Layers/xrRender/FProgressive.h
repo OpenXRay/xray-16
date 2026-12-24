@@ -12,6 +12,11 @@ namespace xray::render::RENDER_NAMESPACE
 {
 class FProgressive : public Fvisual
 {
+#ifdef USE_DXR
+    friend struct SLevelTriangles;
+    friend struct SModelTriangles;
+#endif
+
 protected:
     FSlideWindowItem nSWI;
     FSlideWindowItem* xSWI;

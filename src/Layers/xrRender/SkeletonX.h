@@ -19,6 +19,10 @@ class Fvisual;
 
 class CSkeletonX
 {
+#ifdef USE_DXR
+    friend struct SModelTriangles;
+#endif
+
 protected:
     enum
     {

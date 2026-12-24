@@ -20,6 +20,10 @@ namespace render_r4
 {
 class dxThunderboltRender;
 }
+namespace render_r5
+{
+class dxThunderboltRender;
+}
 namespace render_gl
 {
 class dxThunderboltRender;
@@ -93,6 +97,7 @@ struct ENGINE_API SThunderboltCollection
 class ENGINE_API CEffect_Thunderbolt
 {
     friend class xray::render::render_r4::dxThunderboltRender;
+    friend class xray::render::render_r5::dxThunderboltRender;
     friend class xray::render::render_gl::dxThunderboltRender;
 
 protected:
@@ -148,6 +153,13 @@ public:
 
     void OnFrame(CEnvDescriptorMixer& currentEnv);
     void Render();
+
+    // Where it is in the sky. False if there is none now.
+    bool GetLightning(Fvector& center) const
+    {
+        center = lightning_center;
+        return state == stWorking;
+    }
 
     SThunderboltCollection* AppendDef(const shared_str& sect);
 

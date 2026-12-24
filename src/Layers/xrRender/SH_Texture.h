@@ -7,6 +7,10 @@ class ENGINE_API CTheoraSurface;
 
 namespace xray::render::RENDER_NAMESPACE
 {
+#ifdef USE_DXR
+class CFilm;
+#endif
+
 class ECORE_API CTexture : public xr_resource_named
 {
 public:
@@ -119,12 +123,25 @@ public:
     ID3DShaderResourceView* get_SRView() const { return m_pSRView; }
 #endif
 
+#ifdef USE_DXR
+    CFilm* GetFilm() // nullptr if nothing plays in it
+    {
+        if (!flags.bLoaded)
+            Load();
+        return pFilm;
+    }
+#endif
+
 #if defined(USE_DX11)
     ImTextureID GetImTextureID()
     {
         if (!flags.bLoaded)
             Load();
+#ifdef USE_DXR
+        return reinterpret_cast<ImTextureID>(this); // there is no view of D3D11, CInterface finds it by its name
+#else
         return reinterpret_cast<ImTextureID>(m_pSRView);
+#endif
     }
 #elif defined(USE_OGL)
     ImTextureID GetImTextureID()
@@ -172,6 +189,9 @@ public: //	Public class members (must be encapsulated further)
 
     CAviPlayerCustom* pAVI;
     CTheoraSurface* pTheora;
+#ifdef USE_DXR
+    CFilm* pFilm{}; // the picture of these two, or of a sequence
+#endif
     float m_material;
     shared_str m_bumpmap;
 

@@ -37,6 +37,7 @@ ICF float CalcSSA(float& distSQ, Fvector& C, float R)
     return R / distSQ;
 }
 
+#ifndef USE_DXR // R5 has its own two of them: r5_dsgraph_build.cpp
 void R_dsgraph_structure::insert_dynamic(IRenderable* root, dxRender_Visual* pVisual, Fmatrix& xform, Fvector& Center)
 {
     ZoneScoped;
@@ -249,6 +250,7 @@ void R_dsgraph_structure::insert_static(dxRender_Visual* pVisual)
     }
 #endif
 }
+#endif // USE_DXR
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 ////////////////////////////////////////////////////////////////////////////////////////////////////

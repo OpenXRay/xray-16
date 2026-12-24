@@ -32,6 +32,10 @@ namespace render_r4
 {
 class dxEnvironmentRender;
 }
+namespace render_r5
+{
+class dxEnvironmentRender;
+}
 namespace render_gl
 {
 class dxEnvironmentRender;
@@ -239,6 +243,7 @@ public:
 class ENGINE_API CEnvironment : public xray::editor::ide_tool
 {
     friend class xray::render::render_r4::dxEnvironmentRender;
+    friend class xray::render::render_r5::dxEnvironmentRender;
     friend class xray::render::render_gl::dxEnvironmentRender;
 
     struct str_pred

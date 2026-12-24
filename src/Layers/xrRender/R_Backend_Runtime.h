@@ -7,7 +7,9 @@
 
 #include "Layers/xrRender/Debug/dxPixEventWrapper.h"
 
-#if defined(USE_DX11)
+#if defined(USE_DXR)
+#include "Layers/xrRenderDX12/dx12R_Backend_Runtime.h"
+#elif defined(USE_DX11)
 #include "Layers/xrRenderDX11/dx11R_Backend_Runtime.h"
 #elif defined(USE_OGL)
 #include "Layers/xrRenderGL/glR_Backend_Runtime.h"
@@ -117,6 +119,9 @@ IC void CBackend::set_Matrices(SMatrixList* matrix_list)
 
 IC void CBackend::set_Pass(SPass* P)
 {
+#ifdef USE_DXR
+    active_pass = P;
+#endif
     set_States(P->state);
 #ifdef USE_OGL
     if (P->pp)
