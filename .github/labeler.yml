@@ -41,6 +41,7 @@ DirectX:
     - src/Layers/xrRenderPC_R1
     - src/Layers/xrRenderPC_R2
     - src/Layers/xrRenderPC_R4
+    - src/Layers/xrRenderPC_R5
 
 OpenGL:
 - changed-files:

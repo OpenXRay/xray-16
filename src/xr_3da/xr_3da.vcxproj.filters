@@ -59,6 +59,12 @@
     <CopyFileToFolders Include="$(WindowsSdkDir)Redist\D3D\$(PlatformShortName)\d3dcompiler_47.dll">
       <Filter>dependencies</Filter>
     </CopyFileToFolders>
+    <CopyFileToFolders Condition="Exists('$(WindowsSdkDir)Redist\D3D\$(PlatformShortName)\dxcompiler.dll')" Include="$(WindowsSdkDir)Redist\D3D\$(PlatformShortName)\dxcompiler.dll">
+      <Filter>dependencies</Filter>
+    </CopyFileToFolders>
+    <CopyFileToFolders Condition="Exists('$(WindowsSdkDir)Redist\D3D\$(PlatformShortName)\dxil.dll')" Include="$(WindowsSdkDir)Redist\D3D\$(PlatformShortName)\dxil.dll">
+      <Filter>dependencies</Filter>
+    </CopyFileToFolders>
     <CopyFileToFolders Include="..\..\Externals\AGS_SDK\ags_lib\lib\amd_ags_$(PlatformShortName).dll">
       <Filter>dependencies</Filter>
     </CopyFileToFolders>
