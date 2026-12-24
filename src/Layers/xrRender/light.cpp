@@ -29,6 +29,11 @@ light::light() : SpatialBase(g_pGamePersistent->SpatialSpace)
 
     frame_render = 0;
 
+#ifdef USE_DXR
+    set_texture(nullptr);
+    time_start = 0.f;
+#endif
+
 #if (RENDER == R_R2) || (RENDER == R_R3) || (RENDER == R_R4) || (RENDER == R_GL)
     ZeroMemory(omnipart, sizeof(omnipart));
     s_spot = nullptr;
@@ -59,7 +64,12 @@ light::~light()
 #endif // (RENDER==R_R2) || (RENDER==R_R3) || (RENDER==R_R4) || (RENDER==R_GL)
 }
 
-#if (RENDER == R_R2) || (RENDER == R_R3) || (RENDER == R_R4) || (RENDER == R_GL)
+#ifdef USE_DXR
+void light::set_texture(LPCSTR name)
+{
+    pattern = name && name[0] ? name : "lights" DELIMITER "lights_spot01"; // as s_accum_spot of R4
+}
+#elif (RENDER == R_R2) || (RENDER == R_R3) || (RENDER == R_R4) || (RENDER == R_GL)
 void light::set_texture(LPCSTR name)
 {
     if ((nullptr == name) || (0 == name[0]))
@@ -111,6 +121,9 @@ void light::set_active(bool a)
         if (flags.bActive)
             return;
         flags.bActive = true;
+#ifdef USE_DXR
+        time_start = Device.fTimeGlobal;
+#endif
         spatial_register();
         spatial_move();
 //Msg("!!! L-register: %X", u32(this));

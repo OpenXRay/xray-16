@@ -51,6 +51,57 @@
 	<string id="renderer_rgl">
 		<text>Ул. полное освещение (OpenGL)</text>
 	</string>
+	<string id="renderer_r5">
+		<text>Трассировка лучей (DirectX 12)</text>
+	</string>
+	<string id="ui_mm_r5_scene_height">
+		<text>Чёткость сцены</text>
+	</string>
+	<string id="ui_mm_r5_aa">
+		<text>Сглаживание</text>
+	</string>
+	<string id="ui_mm_r5_bounce_rays">
+		<text>Отражённый свет</text>
+	</string>
+	<string id="ui_mm_r5_bounce_lumscale">
+		<text>Сила отражённого</text>
+	</string>
+	<string id="ui_mm_r5_mirror_rays">
+		<text>Отражения</text>
+	</string>
+	<string id="ui_mm_r5_air_rays">
+		<text>Лучи в воздухе</text>
+	</string>
+	<string id="ui_mm_r5_air_haze">
+		<text>Дымка</text>
+	</string>
+	<string id="ui_mm_r5_smoke_rays">
+		<text>Свет на дыме</text>
+	</string>
+	<string id="ui_mm_r5_sun_size">
+		<text>Мягкие тени солнца</text>
+	</string>
+	<string id="ui_mm_r5_light_size">
+		<text>Мягкие тени ламп</text>
+	</string>
+	<string id="ui_mm_r5_cloud_shade">
+		<text>Тени облаков</text>
+	</string>
+	<string id="ui_mm_r5_relief">
+		<text>Рельеф стен</text>
+	</string>
+	<string id="ui_mm_r5_contrast">
+		<text>Контраст света</text>
+	</string>
+	<string id="ui_mm_r5_glow">
+		<text>Сияние</text>
+	</string>
+	<string id="ui_mm_r2_mblur">
+		<text>Размытие в движении</text>
+	</string>
+	<string id="ui_mm_r__actor_shadow">
+		<text>Своя тень</text>
+	</string>
 	<string id="ui_mm_window_mode">
 		<text>Режим окна</text>
 	</string>

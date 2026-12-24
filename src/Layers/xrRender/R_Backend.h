@@ -116,6 +116,9 @@ private:
 
     // Shaders/State
     ID3DState* state;
+#ifdef USE_DXR
+    SPass* active_pass{};
+#endif
 #if defined(USE_DX11)
     ID3DPixelShader* ps;
     ID3DVertexShader* vs;

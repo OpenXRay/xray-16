@@ -20,6 +20,10 @@ namespace render_r4
 {
 class dxRainRender;
 }
+namespace render_r5
+{
+class dxRainRender;
+}
 namespace render_gl
 {
 class dxRainRender;
@@ -29,6 +33,7 @@ class dxRainRender;
 class ENGINE_API CEffect_Rain
 {
     friend class xray::render::render_r4::dxRainRender;
+    friend class xray::render::render_r5::dxRainRender;
     friend class xray::render::render_gl::dxRainRender;
 
 private:

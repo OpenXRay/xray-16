@@ -30,6 +30,7 @@ target_link_libraries(xr_3da
     xrAPI
     xrEngine
     xrRender_GL
+    $<TARGET_NAME_IF_EXISTS:xrRender_R5>
     xrGame
 )
 

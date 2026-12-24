@@ -1,0 +1,248 @@
+// DX12: the surface of a wall or of the ground, for the light that comes later: deffer_base_*.ps with sload.h. HOLES,
+// MODEL_HOLES, TREE_HOLES, GRASS: with holes, as a fence, a net or a blade. LOD: of a picture of a far tree, as lod.ps
+// does it. SHINE, MODEL_SHINE: only how much it shines by itself. GROUND: mixed of four, as deffer_impl_flat.ps does
+// it.
+#include "r5\deferred.h"
+
+static const float	HOLE			= 200.0 / 255;	// def_aref in common_defines.h, and so on
+static const float	DULL			= 2.0 / 255;	// def_gloss
+static const float	VIRTUAL_HEIGHT	= 0.05;			// def_virtualh
+static const float	POLISHED		= 1.334;		// the material above the others: CTextureDescrMngr::POLISHED
+// common_defines.h: which bits of a float a target of half precision keeps
+static const uint	USABLE_BIT_13	= 0x02000000;
+static const uint	USABLE_BIT_14	= 0x04000000;
+static const uint	USABLE_BIT_15	= 0x80000000;
+static const uint	MUST_BE_SET		= 0x40000000;
+
+#ifdef HAS_HOLES
+// Above which alpha there is something. The bars of a far grate are as thin as a pixel, and as the scene is shifted, a
+// whole piece of it would be all bars in one frame and all holes in the next. So from afar every pixel draws lots, as
+// often as the bars cover it, and the frames gathered give the mean of that.
+float get_edge(float2 place, float2 pixel)
+{
+	if (moment < 0)
+		return HOLE;
+	float2 texels;
+	textures[base].GetDimensions(texels.x, texels.y);
+	const float2 along	= ddx(place) * texels, down = ddy(place) * texels;
+	// 1 from four texels in a pixel on
+	const float afar	= saturate(0.25 * log2(max(dot(along, along), dot(down, down))));
+	const float lot		= frac(52.9829189 * frac(dot(pixel + 5.588238 * moment, float2(0.06711056, 0.00583715))));
+	return lerp(HOLE, clamp(lot, 0.02, 0.98), afar);
+}
+#endif
+
+struct surface
+{
+	float4	position	: SV_Target0;	// $user$position
+	float4	color		: SV_Target1;	// $user$albedo
+	float	depth		: SV_Target2;
+	// of what moves by itself: the way on the screen since the last frame, how far from the eye it was and is; all 0
+	// for the rest
+	float4	motion		: SV_Target3;
+};
+
+float2 pack_normal(float3 normal)	// gbuf_pack_normal in common_functions.h
+{
+	return float2(normal.z, 0.5 * (normal.x + 1) * (normal.y < 0 ? -1 : 1));
+}
+
+float pack(float hemi, float material)	// gbuf_pack_hemi_mtl
+{
+	const uint number	= uint(material / 1.333333333 * 31);
+	uint packed			= MUST_BE_SET + (uint(saturate(hemi) * 255.9) << 13) + ((number & 31) << 21);
+	if (!(packed & USABLE_BIT_13))
+		packed	|= USABLE_BIT_14;
+	if (number & 16)
+		packed	|= USABLE_BIT_15;
+	return asfloat(packed);
+}
+
+float get_height(float2 place, float level)		// 0 is the bottom, 1 the top
+{
+	const float4 texel	= textures[NonUniformResourceIndex(bump_rest)].SampleLevel(smooth_wrap, place, level);
+	return saturate((((mode & PAINTED) ? dot(texel.rgb, 0.3333) : texel.w) - heights.x) / (heights.y - heights.x));
+}
+
+// How deep the relief is here, in widths of the texture: where it would hide less than a pixel or two, there is none.
+float get_deep(float2 place, out float level, out float2 texels)
+{
+	const Texture2D<float4> drawing	= textures[NonUniformResourceIndex(bump_rest)];
+	const float lod		= drawing.CalculateLevelOfDetail(smooth_wrap, place);
+	drawing.GetDimensions(texels.x, texels.y);
+	// the strokes and the dirt of a picture are no hills
+	level	= (mode & PAINTED) ? max(lod, 0) + 1 : lod + mip_bias;
+	const float deep	= relief * saturate((heights.y - heights.x) * 1.5) * ((mode & PAINTED) ? 0.5 : 1);
+	return deep * smoothstep(1, 3, deep * max(texels.x, texels.y) * exp2(-lod));
+}
+
+// The slope of a painted wall, as the bumps have it.
+float3 get_painted(float2 place)
+{
+	float level;
+	float2 texels;
+	const float deep	= get_deep(place, level, texels);
+	const float2 step	= exp2(level) / texels;
+	const float2 rise	= float2(get_height(place + float2(step.x, 0), level) -
+		get_height(place - float2(step.x, 0), level),
+								 get_height(place + float2(0, step.y), level) -
+								 get_height(place - float2(0, step.y), level));
+	return float3(clamp(-rise * deep / (step * 2), -1.2, 1.2), 1);
+}
+
+// The look goes on into the surface until it meets what is as high as it still is itself. The middle of the heights
+// lies in the triangle. In open how much light gets to that place: what lies deeper than all around it is dark.
+float2 find_relief(float2 place, float3 back, out float open)
+{
+	float level;
+	float2 texels;
+	const float deep	= get_deep(place, level, texels);
+	open	= 1;
+	if (deep <= 0)
+		return place;
+	const float hidden	= deep * max(texels.x, texels.y) * exp2(-max(level, 0));	// pixels, looked at from the side
+	const uint steps	= uint(min(lerp(32, 10, saturate(back.z)), 4 + hidden * 2));
+	const float2 whole	= -back.xy / max(back.z, 0.25) * deep;		// the way from the top to the bottom
+	const float down	= 1.0 / steps;
+	float2 at			= place - whole * 0.5;
+	float ray = 1, found = get_height(at, level), before = found;
+	for (uint i = 0; i < steps && found < ray; ++i)
+	{
+		before	= found;
+		ray		-= down;
+		at		+= whole * down;
+		found	= get_height(at, level);
+	}
+	const float under	= found - ray, over = ray + down - before;		// between the last two of them
+	at		-= whole * down * saturate(under / max(under + over, 0.0001));
+	if (!(mode & PAINTED))		// it is painted dark already
+		open	= saturate(1 - max(get_height(at, level + 4) - get_height(at, level), 0) * 1.6 * deep / relief);
+	return at;
+}
+
+// The rays start from it. That of the rasterizer is too coarse far away, above all when something right before the eye
+// has drawn the near plane in: they would start inside of the houses.
+float get_depth(surface_point p)
+{
+	return to_depth.x + to_depth.y / p.to_eye.z;
+}
+
+#if defined(SHINE)
+float main(surface_point p) : SV_Target0
+{
+	return material;	// CDeferred::DrawShine
+}
+#elif defined(LOD)
+surface main(surface_point p)
+{
+	const float share	= p.right.y;
+	const float4 color	= lerp(get_texel(base, p.place), get_texel(base, p.light_place), share);
+	clip(color.a * p.right.x - 96.0 / 255);
+	const float4 light	= lerp(textures[bump].Sample(smooth_wrap, p.place),
+		textures[bump].Sample(smooth_wrap, p.light_place), share);
+	const float3 normal	= normalize(light.xyz * 2 - 1);
+	surface o;
+	o.position	= float4(pack_normal(normal), p.to_eye.z + normal.z * VIRTUAL_HEIGHT / 2,
+		pack(light.w * p.to_eye.w, material));
+	o.color		= float4(color.rgb, DULL);
+	o.depth		= get_depth(p);
+	o.motion	= 0;
+	return o;
+}
+#else
+surface main(surface_point p)
+{
+	float2 place	= p.place;
+	float open		= 1;
+	if (mode & PARALLAX)
+	{
+		// to the eye, as the bumps lie
+		const float3 back	= normalize(-(p.right * p.to_eye.x + p.up * p.to_eye.y + p.ahead * p.to_eye.z));
+		if ((mode & RELIEF) && relief > 0)
+			place	= find_relief(place, back, open);
+		else
+			place	+= (get_texel(bump_rest, place).w - 0.5) * height * back.xy;
+	}
+	float4 color	= get_texel(base, place);
+	color.rgb		*= open;
+#ifdef HAS_HOLES
+	clip(color.a - get_edge(p.place, p.position.xy));
+#endif
+	float3 bumps	= float3(0, 0, 1);
+	float gloss		= DULL;
+	float hemi		= p.to_eye.w;
+#ifdef GROUND
+	hemi	= color.a;
+	if (mode & DETAIL)
+	{
+		const float2 often	= p.place * detail_scale;
+		float4 shares		= get_texel(detail, place);
+		shares	/= dot(shares, 1);
+		float3 mixed = 0;
+		float4 packed = 0;		// the bumps, and the gloss in x
+		for (int i = 0; i < 4; ++i)
+		{
+			mixed	+= get_texel(grounds[i], often).rgb * shares[i];
+			// sharper it draws worms
+			packed	+= textures[NonUniformResourceIndex(ground_bumps[i])].Sample(smooth_wrap, often) * shares[i];
+		}
+		color.rgb	*= mixed * 2;
+		bumps		= (packed.wzy - 0.5) * float3(1, 1, 0.5);
+		gloss		= packed.x;
+	}
+#else
+	if (mode & BUMP)
+	{
+		const float4 packed	= get_texel(bump, place);
+		bumps	= packed.wzy + get_texel(bump_rest, place).xyz - 1;
+		gloss	= packed.x * packed.x;
+	}
+	if ((mode & PAINTED) && relief > 0)
+		bumps	= get_painted(place);
+	if (mode & DETAIL)
+	{
+		const float2 often	= ((mode & RELIEF) && relief > 0 ? place : p.place) * detail_scale;
+		const float4 fine	= get_texel(detail, often);
+		color.rgb	*= fine.rgb * 2;
+		if (mode & DETAIL_BUMP)
+		{
+			const float4 packed	= get_texel(detail_bump, often);
+			bumps	+= packed.wzy + get_texel(detail_bump_rest, often).xyz - 1;
+			gloss	*= packed.x * 2;
+		}
+		else if (mode & BUMP)
+			gloss	*= fine.w * 2;
+	}
+	if (material > POLISHED)
+	{
+		// the grain lies under the glaze, that is nearly even; only the seams between the tiles have none
+		const float glaze	= (mode & RELIEF) ? smoothstep(0.3, 0.6,
+			get_height(place, textures[NonUniformResourceIndex(bump_rest)].CalculateLevelOfDetail(smooth_wrap, place) +
+			mip_bias)) : 0.8;
+		bumps.xy	*= lerp(1, 0.2, glaze);
+		gloss		= lerp(gloss, max(gloss, 0.3), glaze);
+	}
+	if (mode & BUMP)
+		bumps.z	*= 0.5;		// as sload() does it
+#endif
+	const float3 normal	= normalize(float3(dot(p.right, bumps), dot(p.up, bumps), dot(p.ahead, bumps)));
+
+	if (mode & LIGHT_MAP)
+	{
+		const float4 light	= textures[NonUniformResourceIndex(light_map)].Sample(linear_clamp, p.light_place);
+		hemi	= light.a;		// get_hemi() in common_functions.h
+	}
+	surface o;
+	o.position	= float4(pack_normal(normal), p.to_eye.z + ((mode & BUMP) ? 0 : normal.z * VIRTUAL_HEIGHT / 2),
+		pack(hemi, material));
+	o.color		= float4(color.rgb, gloss);
+	o.depth		= get_depth(p);
+	o.motion	= 0;
+#ifdef MODEL
+	if (p.before.z > 0)
+		o.motion	= float4((p.position.xy - jitter) / size - (p.before.xy / p.before.z * float2(0.5, -0.5) + 0.5),
+			length(p.to_eye_before), length(p.to_eye.xyz));
+#endif
+	return o;
+}
+#endif

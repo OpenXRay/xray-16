@@ -39,6 +39,8 @@ void CheckAndSetupRenderer()
 
     if (strstr(Core.Params, "-rgl"))
         Console->Execute("renderer renderer_rgl");
+    else if (strstr(Core.Params, "-r5"))
+        Console->Execute("renderer renderer_r5");
     else if (strstr(Core.Params, "-r4"))
         Console->Execute("renderer renderer_r4");
     else if (strstr(Core.Params, "-r3"))
@@ -61,7 +63,7 @@ void CheckAndSetupRenderer()
 
 extern void msCreate(pcstr name);
 
-void CEngine::Initialize(GameModule* game, const std::array<RendererModule*, 2>& modules)
+void CEngine::Initialize(GameModule* game, const std::array<RendererModule*, 3>& modules)
 {
     ZoneScoped;
 #ifdef DEBUG

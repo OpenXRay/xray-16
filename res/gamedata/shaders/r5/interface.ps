@@ -1,0 +1,42 @@
+// DX12: a pixel of the interface: what stub_default.ps and the others of hud\ do. With MENU the menu comes to the
+// screen, as distort.ps does it.
+#include "r5\interface.h"
+
+// There is no depth buffer here, and the scene may have less pixels than the screen: true if something of it is before
+// this.
+bool is_covered(float4 position)
+{
+	float2 pixels;
+	textures[bend].GetDimensions(pixels.x, pixels.y);
+	return position.z > textures[bend][uint2(position.xy / size * pixels)].r;
+}
+
+[RootSignature(ROOT)]
+float4 main(interface_point p) : SV_Target0
+{
+#ifdef MENU
+	static const float	FAR		= 0.05;				// def_distort
+	static const float	EVEN	= 127 / 255.0;		// where nothing is bent: CInterface::Render
+	float2 place	= p.place;
+	if (mode & BENT)
+		place	+= (textures[bend].SampleLevel(linear_clamp, place, 0).xy - EVEN) * FAR;
+	return float4(textures[base].SampleLevel(linear_clamp, place, 0).rgb, 1);
+#else
+	if ((mode & IN_WORLD) && bend != NOTHING && is_covered(p.position))
+		discard;
+	if (mode & PLAIN)
+		return p.color;
+	const float4 wrapped	= textures[base].Sample(smooth_wrap, p.place),
+		clamped = textures[base].Sample(smooth_clamp, p.place);
+	const float4 texel		= (mode & CLAMPED) ? clamped : wrapped;
+	if (mode & FILM)
+		return float4(texel.rgb, 1);
+	if (mode & LETTERS)
+		return float4(p.color.rgb, texel.a * p.color.a);
+	if (mode & INVERTED)
+		return float4(texel.rgb, 1 - texel.a);
+	if (mode & FADED)
+		return float4(lerp(texel.rgb, p.color.rgb, p.color.a), texel.a * p.color.a);
+	return texel * p.color;
+#endif
+}

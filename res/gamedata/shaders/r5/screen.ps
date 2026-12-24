@@ -1,0 +1,13 @@
+// DX12: the finished picture on its way to the window, with the gamma, the brightness and the contrast of the options.
+#include "r5\screen.h"
+
+Texture2D<float4>			picture		: register(t0);
+// for each value that a colour of the picture can have: CHW12::SetGammaControl
+StructuredBuffer<float3>	curve		: register(t1);
+
+[RootSignature(ROOT)]
+float4 main(float4 position : SV_Position) : SV_Target0
+{
+	const uint3 value	= uint3(picture[uint2(position.xy)].rgb * 255 + 0.5);
+	return float4(curve[value.r].r, curve[value.g].g, curve[value.b].b, 1);
+}

@@ -17,6 +17,9 @@ class ECORE_API CParticleEffect : public dxParticleCustom
 {
     //		friend void ParticleRenderStream( LPVOID lpvParams );
     friend class CPEDef;
+#ifdef USE_DXR
+    friend class RENDER_NAMESPACE::CForward;
+#endif
 
 protected:
     float m_fElapsedLimit;

@@ -47,6 +47,13 @@
       <AdditionalManifestFiles>as-invoker-manifest-part.xml %(AdditionalManifestFiles)</AdditionalManifestFiles>
     </Manifest>
   </ItemDefinitionGroup>
+  <!-- xrRender_R5 is linked in here, but the game has to start without DirectX 12 as well -->
+  <ItemDefinitionGroup Condition="$(Configuration.Contains('Master Gold'))">
+    <Link>
+      <AdditionalDependencies>delayimp.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <DelayLoadDLLs>d3d12.dll;%(DelayLoadDLLs)</DelayLoadDLLs>
+    </Link>
+  </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="entry_point.cpp" />
     <ClCompile Include="stdafx.cpp">
@@ -68,6 +75,9 @@
     </ProjectReference>
     <ProjectReference Include="..\Layers\xrRenderPC_R4\xrRender_R4.vcxproj">
       <Project>{ac9b12ed-a2d7-4337-a981-5bd8430e96d8}</Project>
+    </ProjectReference>
+    <ProjectReference Include="..\Layers\xrRenderPC_R5\xrRender_R5.vcxproj">
+      <Project>{5d3f0c52-7c1b-4e0e-9b52-6a2f3e1d8c57}</Project>
     </ProjectReference>
     <ProjectReference Include="..\xrGame\xrGame.vcxproj">
       <Project>{200652a6-043e-4634-8837-87983b3bd5e0}</Project>
@@ -103,6 +113,12 @@
       <FileType>Document</FileType>
     </CopyFileToFolders>
     <CopyFileToFolders Include="$(WindowsSdkDir)Redist\D3D\$(PlatformShortName)\d3dcompiler_47.dll">
+      <FileType>Document</FileType>
+    </CopyFileToFolders>
+    <CopyFileToFolders Condition="Exists('$(WindowsSdkDir)Redist\D3D\$(PlatformShortName)\dxcompiler.dll')" Include="$(WindowsSdkDir)Redist\D3D\$(PlatformShortName)\dxcompiler.dll">
+      <FileType>Document</FileType>
+    </CopyFileToFolders>
+    <CopyFileToFolders Condition="Exists('$(WindowsSdkDir)Redist\D3D\$(PlatformShortName)\dxil.dll')" Include="$(WindowsSdkDir)Redist\D3D\$(PlatformShortName)\dxil.dll">
       <FileType>Document</FileType>
     </CopyFileToFolders>
     <CopyFileToFolders Include="..\..\Externals\AGS_SDK\ags_lib\lib\amd_ags_$(PlatformShortName).dll">

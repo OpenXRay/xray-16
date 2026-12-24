@@ -1,0 +1,87 @@
+// DX12: smoke, dust, fire, glass, fences. DISTORT: hot air and anomalies, they only bend what is behind them. DROPS:
+// the rain, into a picture of its own that post_mix.cs lays over the smooth one. WAVES: of glass only where it is, for
+// the rays, as water.ps does it; the distance is below zero.
+#include "r5\forward.h"
+#include "r5\smoke.h"
+#include "r5\tone.h"
+
+float get_contrast(float x)		// Contrast(x, 2) of common_functions.h
+{
+	const float side	= saturate(2 * (x > 0.5 ? 1 - x : x));
+	const float y		= 0.5 * side * side;
+	return x > 0.5 ? 1 - y : y;
+}
+
+float4 main(particle_point p, bool is_front : SV_IsFrontFace) : SV_Target
+{
+#ifdef WAVES
+	const float3 normal	= normalize(cross(ddx(p.from_eye), ddy(p.from_eye)));
+	if (is_covered(p.position))
+		discard;
+	return float4(dot(normal, p.from_eye) > 0 ? -normal : normal, -length(p.from_eye));
+#else
+	// over a fence the picture repeats, the edge of a flame must not
+#ifdef DISTORT
+	// a sharper one would bend more
+	const float4 texel	= (mode & TRIANGLES) ? textures[base].Sample(linear_wrap, p.place) :
+		textures[base].Sample(linear_clamp, p.place);
+#else
+	const float4 texel	= (mode & TRIANGLES) ? get_texel(base, smooth_wrap, p.place) :
+		get_texel(base, smooth_clamp, p.place);
+#endif
+	if (is_covered(p.position) || (mode & (is_front ? NO_FRONT : NO_BACK)))
+		discard;
+	if (mode & PLAIN)	// portal.vs
+		return float4(lerp(fog_color, p.color.rgb, p.clear) * exposure[uint2(0, 0)], p.clear);
+#ifdef DISTORT
+	return float4(texel.rgb, texel.a * dot(p.color.rgb, 0.33));
+#elif defined(DROPS)
+	// A drop is a small lens: nearly all sides are seen in it at once, most of all the sky. So it is bright before the
+	// land and lost before the sky, whatever colour the weather has for it, and the texture: that of the splashes is
+	// grey. What a lamp or a lightning throws on it, it scatters.
+	static const float	SCATTERS	= 0.3;	// share of the light in the air
+	static const float	DENSE		= 3;	// the streaks of the texture are thin, the splashes only at their edge
+	static const float	NEAR		= 2.5;	// metres: nearer a streak would be as wide as a finger
+	const float covers	= (1 - exp(-DENSE * texel.a * p.color.a)) * saturate(p.distance / NEAR);
+	if (covers <= 0)
+		discard;
+	float3 shown		= horizon * exposure[uint2(0, 0)];
+	if (mode & LIT)
+		shown	= max(shown, get_pressed(get_smoke(smoke, linear_clamp, p.position.xy / size, p.position.w).rgb *
+			SCATTERS));
+	return float4(shown, 1) * covers;
+#else
+	float4 color	= p.color * ((mode & COLORLESS) ? texel.aaaa : texel);
+	const float4 seen	= mirror[uint2(p.position.xy)];
+	const bool is_seen	= (mode & GLASS) && seen.a >= 4;	// mirror_rays.cs
+	if ((mode & GLASS) && !is_seen)
+		color.rgb	= lerp(fog_color, color.rgb, texel.a);
+	if (mode & LIT)
+	{
+		const float4 light	= get_smoke(smoke, linear_clamp, p.position.xy / size, p.position.w);
+		// a surface sees only half of it
+		color.rgb	= lerp(color.rgb, get_pressed(color.rgb * light.rgb * ((mode & FOGGED) ? 0.5 : 1)), light.a);
+	}
+	else if (mode & FOGGED)		// the light of the day, if the rays shall not bring any
+		color.rgb	*= saturate(ambient + hemi_color * 0.5 + sun_color * 0.3);
+	if (!(mode & HARD))
+	{
+		// it fades where it touches something. What reaches before a thing in the hands stays
+		const float room	= get_room(p.position, p.distance) - 0.1;
+		color	*= room < -0.2 ? 1 : get_contrast(saturate(room * 1.3));
+	}
+	if (is_seen)
+	{
+		// what is mirrored comes on top of what is seen through it
+		const float reflects	= get_reflected(abs(dot(normalize(p.from_eye),
+			normalize(cross(ddx(p.from_eye), ddy(p.from_eye))))));
+		const float covered		= color.a + reflects * reflects * (1 - color.a);
+		color	= float4((color.rgb * color.a * (1 - reflects * reflects) +
+			get_pressed(seen.rgb * exposure[uint2(0, 0)]) * reflects) / max(covered, 0.001), covered);
+	}
+	color	= float4(lerp(fog_color, color.rgb, p.clear), color.a * p.clear * p.clear);
+	clip(color.a - 0.01 / 255);
+	return color;
+#endif
+#endif
+}

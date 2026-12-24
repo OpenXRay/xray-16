@@ -9,7 +9,11 @@
 
 #if defined(USE_DX11)
 #include "Layers/xrRender/FHierrarhyVisual.h"
+#ifdef USE_DXR
+#include "Layers/xrRenderPC_R5/FogVolume.h"
+#else
 #include "Layers/xrRenderDX11/3DFluid/dx113DFluidVolume.h"
+#endif
 #endif
 
 namespace xray::render::RENDER_NAMESPACE
@@ -66,6 +70,7 @@ void CRender::level_Load(IReader* fs)
             FS.r_close(geom);
         }
 
+#ifndef USE_DXR // nothing would be drawn with these
         //...and alternate/fast geometry
         if (CStreamReader* geom = FS.rs_open("$level$", "level.geomX"))
         {
@@ -73,6 +78,7 @@ void CRender::level_Load(IReader* fs)
             FS.r_close(geom);
             m_fast_geom_loaded = true;
         }
+#endif
 
         // Visuals
         g_pGamePersistent->LoadTitle("st_loading_spatial_db");
@@ -83,6 +89,12 @@ void CRender::level_Load(IReader* fs)
         // Details
         g_pGamePersistent->LoadTitle("st_loading_details");
         Details->Load();
+#ifdef USE_DXR
+        Wind.Load();
+        Deferred.Load();
+        Forward.Load();
+        Rays.Load();
+#endif
     }
 
     // Sectors
@@ -119,6 +131,13 @@ void CRender::level_Unload()
 
     // HOM
     HOM.Unload();
+
+#ifdef USE_DXR
+    Rays.Unload();
+    Forward.Unload();
+    Deferred.Unload();
+    Wind.Unload();
+#endif
 
     //*** Details
     Details->Unload();
@@ -497,7 +516,12 @@ void CRender::Load3DFluid()
             u32 cnt = F->r_u32();
             for (u32 i = 0; i < cnt; ++i)
             {
+#ifdef USE_DXR
+                CFogVolume* pVolume = xr_new<CFogVolume>();
+                Visuals.push_back(pVolume); // its sector does not delete it
+#else
                 dx113DFluidVolume* pVolume = xr_new<dx113DFluidVolume>();
+#endif
                 pVolume->Load("", F, 0);
 
                 auto& dsgraph = get_imm_context();

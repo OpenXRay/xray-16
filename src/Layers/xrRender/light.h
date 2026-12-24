@@ -38,6 +38,11 @@ public:
     float m_volumetric_intensity;
     float m_volumetric_distance;
 
+#ifdef USE_DXR
+    shared_str pattern; // the texture that a spot throws
+    float time_start; // Device.fTimeGlobal when it was switched on
+#endif
+
 #if RENDER == R_R1
     Flight ldata;
 #else

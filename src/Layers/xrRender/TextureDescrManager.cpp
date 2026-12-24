@@ -332,4 +332,10 @@ BOOL CTextureDescrMngr::GetDetailTexture(const shared_str& tex_name, LPCSTR& res
     }
     return FALSE;
 }
+
+float CTextureDescrMngr::GetDetailScale(const shared_str& tex_name) const
+{
+    const map_CS::const_iterator I = m_detail_scalers.find(tex_name);
+    return I != m_detail_scalers.end() && I->second ? I->second->scale : 1.f;
+}
 } // namespace xray::render::RENDER_NAMESPACE

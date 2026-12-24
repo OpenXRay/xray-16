@@ -8,6 +8,10 @@ namespace xray::render::RENDER_NAMESPACE
 {
 class FTreeVisual : public dxRender_Visual, public IRender_Mesh
 {
+#ifdef USE_DXR
+    friend class CWind;
+#endif
+
 private:
     struct _5color
     {
@@ -52,6 +56,9 @@ private:
 class FTreeVisual_PM : public FTreeVisual
 {
     typedef FTreeVisual inherited;
+#ifdef USE_DXR
+    friend struct SLevelTriangles;
+#endif
 
 private:
     FSlideWindowItem* pSWI;

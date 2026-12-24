@@ -48,6 +48,57 @@
 	<string id="renderer_rgl">
 		<text>Rozsz. pe³ne oœw. dynam. (OpenGL)</text>
 	</string>
+	<string id="renderer_r5">
+		<text>Œledzenie promieni (DirectX 12)</text>
+	</string>
+	<string id="ui_mm_r5_scene_height">
+		<text>Ostroœæ sceny</text>
+	</string>
+	<string id="ui_mm_r5_aa">
+		<text>Wyg³adzanie</text>
+	</string>
+	<string id="ui_mm_r5_bounce_rays">
+		<text>Œwiat³o odbite</text>
+	</string>
+	<string id="ui_mm_r5_bounce_lumscale">
+		<text>Si³a odbitego</text>
+	</string>
+	<string id="ui_mm_r5_mirror_rays">
+		<text>Odbicia</text>
+	</string>
+	<string id="ui_mm_r5_air_rays">
+		<text>Œwiat³o w mgle</text>
+	</string>
+	<string id="ui_mm_r5_air_haze">
+		<text>Mgie³ka</text>
+	</string>
+	<string id="ui_mm_r5_smoke_rays">
+		<text>Œwiat³o na dymie</text>
+	</string>
+	<string id="ui_mm_r5_sun_size">
+		<text>Cienie s³oñca</text>
+	</string>
+	<string id="ui_mm_r5_light_size">
+		<text>Cienie lamp</text>
+	</string>
+	<string id="ui_mm_r5_cloud_shade">
+		<text>Cienie chmur</text>
+	</string>
+	<string id="ui_mm_r5_relief">
+		<text>Relief œcian</text>
+	</string>
+	<string id="ui_mm_r5_contrast">
+		<text>Kontrast œwiat³a</text>
+	</string>
+	<string id="ui_mm_r5_glow">
+		<text>Poœwiata</text>
+	</string>
+	<string id="ui_mm_r2_mblur">
+		<text>Rozmycie ruchu</text>
+	</string>
+	<string id="ui_mm_r__actor_shadow">
+		<text>W³asny cieñ</text>
+	</string>
 	<string id="ui_mm_window_mode">
 		<text>Tryb wyœwietlania</text>
 	</string>

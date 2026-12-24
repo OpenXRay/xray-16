@@ -51,6 +51,57 @@
 	<string id="renderer_rgl">
 		<text>Enhanced full dyn. lighting (OpenGL)</text>
 	</string>
+	<string id="renderer_r5">
+		<text>Ray traced lighting (DirectX 12)</text>
+	</string>
+	<string id="ui_mm_r5_scene_height">
+		<text>Scene sharpness</text>
+	</string>
+	<string id="ui_mm_r5_aa">
+		<text>Smoothing</text>
+	</string>
+	<string id="ui_mm_r5_bounce_rays">
+		<text>Bounced light</text>
+	</string>
+	<string id="ui_mm_r5_bounce_lumscale">
+		<text>Bounce strength</text>
+	</string>
+	<string id="ui_mm_r5_mirror_rays">
+		<text>Reflections</text>
+	</string>
+	<string id="ui_mm_r5_air_rays">
+		<text>Light in the air</text>
+	</string>
+	<string id="ui_mm_r5_air_haze">
+		<text>Haze</text>
+	</string>
+	<string id="ui_mm_r5_smoke_rays">
+		<text>Light on smoke</text>
+	</string>
+	<string id="ui_mm_r5_sun_size">
+		<text>Soft sun shadows</text>
+	</string>
+	<string id="ui_mm_r5_light_size">
+		<text>Soft lamp shadows</text>
+	</string>
+	<string id="ui_mm_r5_cloud_shade">
+		<text>Cloud shadows</text>
+	</string>
+	<string id="ui_mm_r5_relief">
+		<text>Wall relief</text>
+	</string>
+	<string id="ui_mm_r5_contrast">
+		<text>Light contrast</text>
+	</string>
+	<string id="ui_mm_r5_glow">
+		<text>Glow</text>
+	</string>
+	<string id="ui_mm_r2_mblur">
+		<text>Motion blur</text>
+	</string>
+	<string id="ui_mm_r__actor_shadow">
+		<text>Own shadow</text>
+	</string>
 	<string id="ui_mm_window_mode">
 		<text>Window mode</text>
 	</string>
