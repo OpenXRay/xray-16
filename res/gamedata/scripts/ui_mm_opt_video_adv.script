@@ -6,6 +6,7 @@ r2.5	= 3
 r3		= 4
 r4		= 5
 rgl		= 6
+r5		= 7
 Команда називається r2_ssao. Для DX10 і DX11 потрібно додати нову опцію - st_opt_ultra, але лише коли r2_ssao_mode==hdao.
 ]]
 class "opt_video_adv" (CUIWindow)
@@ -55,6 +56,27 @@ function mode_ge_4(render_id)
 	return render_id>=5
 end
 
+function mode_5(render_id)
+	return render_id==7
+end
+
+-- R5 finds shadows, light and reflections by rays: what only tunes the maps of the others does nothing there
+function mode_no_rays(render_id)
+	return not mode_5(render_id)
+end
+
+function mode_ge_2a_no_rays(render_id)
+	return mode_ge_2a(render_id) and mode_no_rays(render_id)
+end
+
+function mode_ge_25_no_rays(render_id)
+	return mode_ge_25(render_id) and mode_no_rays(render_id)
+end
+
+function mode_ge_3_no_rays(render_id)
+	return mode_ge_3(render_id) and mode_no_rays(render_id)
+end
+
 function opt_video_adv:InitControls(x, y, xml, handler)
 	local ctl
     local _st
@@ -85,7 +107,7 @@ function opt_video_adv:InitControls(x, y, xml, handler)
 	_st = xml:InitStatic("video_adv:templ_item", nil)
 	xml:InitStatic("video_adv:cap_aniso", _st)
 	xml:InitTrackBar("video_adv:track_aniso", _st)
-	table.insert(handler.m_preconditions, {func=all_modes, control=_st})
+	table.insert(handler.m_preconditions, {func=mode_no_rays, control=_st})
 
 	_st = xml:InitStatic("video_adv:templ_item", nil)
 	xml:InitStatic("video_adv:cap_ssample", _st)
@@ -95,7 +117,7 @@ function opt_video_adv:InitControls(x, y, xml, handler)
 	_st = xml:InitStatic("video_adv:templ_item", nil)
 	xml:InitStatic("video_adv:cap_ssample", _st)
 	ctl = xml:InitComboBox("video_adv:combo_ssample", _st)
-	table.insert(handler.m_preconditions, {func=mode_ge_3, control=_st})
+	table.insert(handler.m_preconditions, {func=mode_ge_3_no_rays, control=_st})
 
 --  XXX: Fix UI size
 --	_st = xml:InitStatic("video_adv:templ_item", nil)
@@ -121,17 +143,17 @@ function opt_video_adv:InitControls(x, y, xml, handler)
 	_st = xml:InitStatic("video_adv:templ_item", nil)
 	xml:InitStatic("video_adv:cap_light_distance", _st)
 	ctl = xml:InitTrackBar("video_adv:track_light_distance", _st)
-	table.insert(handler.m_preconditions, {func=mode_ge_2a, control=_st})
+	table.insert(handler.m_preconditions, {func=mode_ge_2a_no_rays, control=_st})
 
 	_st = xml:InitStatic("video_adv:templ_item", nil)
 	xml:InitStatic("video_adv:cap_particles_distance", _st)
 	ctl = xml:InitTrackBar("video_adv:track_particles_distance", _st)
-	table.insert(handler.m_preconditions, {func=all_modes, control=_st})
+	table.insert(handler.m_preconditions, {func=mode_no_rays, control=_st})
 
 	_st = xml:InitStatic("video_adv:templ_item", nil)
 	xml:InitStatic("video_adv:cap_r2_smap_size", _st)
 	ctl = xml:InitComboBox("video_adv:list_r2_smap_size", _st)
-	table.insert(handler.m_preconditions, {func=all_modes, control=_st})
+	table.insert(handler.m_preconditions, {func=mode_no_rays, control=_st})
 
 	_st = xml:InitStatic("video_adv:templ_item", nil)
 	xml:InitStatic("video_adv:cap_npc_torch", _st)
@@ -154,17 +176,17 @@ function opt_video_adv:InitControls(x, y, xml, handler)
 	_st = xml:InitStatic("video_adv:templ_item", nil)
 	xml:InitStatic("video_adv:cap_r2_steep_parallax", _st)
 	ctl = xml:InitCheck("video_adv:check_r2_steep_parallax", _st)
-	table.insert(handler.m_preconditions, {func=mode_ge_25, control=_st})
+	table.insert(handler.m_preconditions, {func=mode_ge_25_no_rays, control=_st})
 
 	_st = xml:InitStatic("video_adv:templ_item", nil)
 	xml:InitStatic("video_adv:cap_r2_sun_quality", _st)
 	ctl = xml:InitComboBox("video_adv:list_r2_sun_quality", _st)
-	table.insert(handler.m_preconditions, {func=mode_ge_25, control=_st})
+	table.insert(handler.m_preconditions, {func=mode_ge_25_no_rays, control=_st})
 
 	_st = xml:InitStatic("video_adv:templ_item", nil)
 	xml:InitStatic("video_adv:cap_sun_shafts", _st)
 	ctl = xml:InitComboBox("video_adv:combo_sun_shafts", _st)
-	table.insert(handler.m_preconditions, {func=mode_ge_25, control=_st})
+	table.insert(handler.m_preconditions, {func=mode_ge_25_no_rays, control=_st})
 
 	_st = xml:InitStatic("video_adv:templ_item", nil)
 	_st:SetWndSize(vector2():set(_st:GetWidth(), 106))
@@ -172,23 +194,23 @@ function opt_video_adv:InitControls(x, y, xml, handler)
 	ctl = xml:InitTab("video_adv:radio_tab_ao_options", _st)
 	handler.tab_ao_opt = ctl
 	handler:Register(ctl, "tab_ao_opt")
-	table.insert(handler.m_preconditions, {func=mode_ge_25, control=_st})
+	table.insert(handler.m_preconditions, {func=mode_ge_25_no_rays, control=_st})
 
 	_st = xml:InitStatic("video_adv:templ_item", nil)
 	xml:InitStatic("video_adv:cap_ssao", _st)
 	ctl = xml:InitComboBox("video_adv:combo_ssao", _st)
 	handler.combo_ssao = ctl
-	table.insert(handler.m_preconditions, {func=mode_ge_25, control=_st})
+	table.insert(handler.m_preconditions, {func=mode_ge_25_no_rays, control=_st})
 
 	_st = xml:InitStatic("video_adv:templ_item", nil)
 	xml:InitStatic("video_adv:cap_soft_water", _st)
 	ctl = xml:InitCheck("video_adv:check_soft_water", _st)
-	table.insert(handler.m_preconditions, {func=mode_ge_25, control=_st})
+	table.insert(handler.m_preconditions, {func=mode_ge_25_no_rays, control=_st})
 
 	_st = xml:InitStatic("video_adv:templ_item", nil)
 	xml:InitStatic("video_adv:cap_soft_particles", _st)
 	ctl = xml:InitCheck("video_adv:check_soft_particles", _st)
-	table.insert(handler.m_preconditions, {func=mode_ge_25, control=_st})
+	table.insert(handler.m_preconditions, {func=mode_ge_25_no_rays, control=_st})
 
 	_st = xml:InitStatic("video_adv:templ_item", nil)
 	xml:InitStatic("video_adv:cap_dof", _st)
@@ -198,27 +220,27 @@ function opt_video_adv:InitControls(x, y, xml, handler)
 	_st = xml:InitStatic("video_adv:templ_item", nil)
 	xml:InitStatic("video_adv:cap_volumetric_light", _st)
 	ctl = xml:InitCheck("video_adv:check_volumetric_light", _st)
-	table.insert(handler.m_preconditions, {func=mode_ge_25, control=_st})
+	table.insert(handler.m_preconditions, {func=mode_ge_25_no_rays, control=_st})
 
 -- r3_dynamic_wet_surfaces	>r25
 	_st = xml:InitStatic("video_adv:templ_item", nil)
 	xml:InitStatic("video_adv:cap_r3_dynamic_wet_surfaces", _st)
 	ctl = xml:InitCheck ("video_adv:check_r3_dynamic_wet_surfaces", _st)
-	table.insert(handler.m_preconditions, {func=mode_ge_3, control=_st})
+	table.insert(handler.m_preconditions, {func=mode_ge_3_no_rays, control=_st})
 
 	_st = xml:InitStatic("video_adv:templ_item", nil)
 	xml:InitStatic("video_adv:cap_r3_dynamic_wet_surfaces_near", _st)
 	ctl = xml:InitTrackBar("video_adv:track_r3_dynamic_wet_surfaces_near", _st)
 	handler.track_r3_dyn_wet_surf_near = ctl
 	handler:Register(ctl, "track_r3_dyn_wet_surf_near")
-	table.insert(handler.m_preconditions, {func=mode_ge_3, control=_st})
+	table.insert(handler.m_preconditions, {func=mode_ge_3_no_rays, control=_st})
 
 	_st = xml:InitStatic("video_adv:templ_item", nil)
 	xml:InitStatic("video_adv:cap_r3_dynamic_wet_surfaces_far", _st)
 	ctl = xml:InitTrackBar("video_adv:track_r3_dynamic_wet_surfaces_far", _st)
 	handler.track_r3_dyn_wet_surf_far = ctl
 	handler:Register(ctl, "track_r3_dyn_wet_surf_far")
-	table.insert(handler.m_preconditions, {func=mode_ge_3, control=_st})
+	table.insert(handler.m_preconditions, {func=mode_ge_3_no_rays, control=_st})
 
 -- r3_volumetric_smoke		>r25
 	_st = xml:InitStatic("video_adv:templ_item", nil)
@@ -242,6 +264,27 @@ function opt_video_adv:InitControls(x, y, xml, handler)
 	xml:InitStatic("video_adv:cap_r4_tessellation", _st)
 	ctl = xml:InitCheck("video_adv:check_r4_tessellation", _st)
 	table.insert(handler.m_preconditions, {func=mode_4, control=_st})
+
+-- r5_* and what else only r5 shows here. The console knows r5_* only while r5 runs: who has just chosen it gets them
+-- after the restart
+	if get_console():get_integer("r5_scene_height") > 0 then
+		local controls = {
+			"track_r5_scene_height", "check_r5_aa", "check_r5_bounce_rays", "track_r5_bounce_lumscale",
+			"check_r5_mirror_rays", "check_r5_air_rays", "track_r5_air_haze", "check_r5_smoke_rays",
+			"track_r5_sun_size", "track_r5_light_size", "track_r5_cloud_shade", "track_r5_relief", "track_r5_contrast",
+			"track_r5_glow", "track_r2_mblur", "check_r__actor_shadow"
+		}
+		for _, id in ipairs(controls) do
+			_st = xml:InitStatic("video_adv:templ_item", nil)
+			xml:InitStatic("video_adv:cap_" .. string.sub(id, 7), _st)
+			if string.sub(id, 1, 5) == "track" then
+				xml:InitTrackBar("video_adv:" .. id, _st)
+			else
+				xml:InitCheck("video_adv:" .. id, _st)
+			end
+			table.insert(handler.m_preconditions, {func=mode_5, control=_st})
+		end
+	end
 ---------
 	_st = xml:InitStatic("video_adv:templ_item", nil)
 	xml:InitStatic("video_adv:cap_vsync", _st)

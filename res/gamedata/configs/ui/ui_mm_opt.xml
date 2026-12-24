@@ -506,6 +506,123 @@
 				<e r="210" g="210" b="210"/>
 			</text_color>
         </btn_to_simply>
+        <cap_r2_mblur x="20" y="3" width="135" height="24">
+            <text r="170" g="170" b="170" font="letterica16" align="r" vert_align="c">ui_mm_r2_mblur</text>
+        </cap_r2_mblur>
+        <track_r2_mblur x="180" y="6" width="235" height="16" step="0.05">
+            <options_item entry="r2_mblur" group="mm_opt_video_adv"/>
+        </track_r2_mblur>
+
+        <cap_r__actor_shadow x="20" y="3" width="135" height="24">
+            <text r="170" g="170" b="170" font="letterica16" align="r" vert_align="c">ui_mm_r__actor_shadow</text>
+        </cap_r__actor_shadow>
+        <check_r__actor_shadow x="167" y="0" width="44" height="29">
+	        <texture>ui_inGame2_checkbox</texture>
+            <options_item entry="r__actor_shadow" group="mm_opt_video_adv"/>
+        </check_r__actor_shadow>
+
+        <cap_r5_scene_height x="20" y="3" width="135" height="24">
+            <text r="170" g="170" b="170" font="letterica16" align="r" vert_align="c">ui_mm_r5_scene_height</text>
+        </cap_r5_scene_height>
+        <track_r5_scene_height x="180" y="6" width="235" height="16" step="60" is_integer="1">
+            <options_item entry="r5_scene_height" group="mm_opt_video_adv" depend="vid"/>
+        </track_r5_scene_height>
+
+        <cap_r5_aa x="20" y="3" width="135" height="24">
+            <text r="170" g="170" b="170" font="letterica16" align="r" vert_align="c">ui_mm_r5_aa</text>
+        </cap_r5_aa>
+        <check_r5_aa x="167" y="0" width="44" height="29">
+	        <texture>ui_inGame2_checkbox</texture>
+            <options_item entry="r5_aa" group="mm_opt_video_adv"/>
+        </check_r5_aa>
+
+        <cap_r5_bounce_rays x="20" y="3" width="135" height="24">
+            <text r="170" g="170" b="170" font="letterica16" align="r" vert_align="c">ui_mm_r5_bounce_rays</text>
+        </cap_r5_bounce_rays>
+        <check_r5_bounce_rays x="167" y="0" width="44" height="29">
+	        <texture>ui_inGame2_checkbox</texture>
+            <options_item entry="r5_bounce_rays" group="mm_opt_video_adv"/>
+        </check_r5_bounce_rays>
+
+        <cap_r5_bounce_lumscale x="20" y="3" width="135" height="24">
+            <text r="170" g="170" b="170" font="letterica16" align="r" vert_align="c">ui_mm_r5_bounce_lumscale</text>
+        </cap_r5_bounce_lumscale>
+        <track_r5_bounce_lumscale x="180" y="6" width="235" height="16" min="0" max="3" step="0.1">
+            <options_item entry="r5_bounce_lumscale" group="mm_opt_video_adv"/>
+        </track_r5_bounce_lumscale>
+
+        <cap_r5_mirror_rays x="20" y="3" width="135" height="24">
+            <text r="170" g="170" b="170" font="letterica16" align="r" vert_align="c">ui_mm_r5_mirror_rays</text>
+        </cap_r5_mirror_rays>
+        <check_r5_mirror_rays x="167" y="0" width="44" height="29">
+	        <texture>ui_inGame2_checkbox</texture>
+            <options_item entry="r5_mirror_rays" group="mm_opt_video_adv"/>
+        </check_r5_mirror_rays>
+
+        <cap_r5_air_rays x="20" y="3" width="135" height="24">
+            <text r="170" g="170" b="170" font="letterica16" align="r" vert_align="c">ui_mm_r5_air_rays</text>
+        </cap_r5_air_rays>
+        <check_r5_air_rays x="167" y="0" width="44" height="29">
+	        <texture>ui_inGame2_checkbox</texture>
+            <options_item entry="r5_air_rays" group="mm_opt_video_adv"/>
+        </check_r5_air_rays>
+
+        <cap_r5_air_haze x="20" y="3" width="135" height="24">
+            <text r="170" g="170" b="170" font="letterica16" align="r" vert_align="c">ui_mm_r5_air_haze</text>
+        </cap_r5_air_haze>
+        <track_r5_air_haze x="180" y="6" width="235" height="16" min="0" max="3" step="0.1">
+            <options_item entry="r5_air_haze" group="mm_opt_video_adv"/>
+        </track_r5_air_haze>
+
+        <cap_r5_smoke_rays x="20" y="3" width="135" height="24">
+            <text r="170" g="170" b="170" font="letterica16" align="r" vert_align="c">ui_mm_r5_smoke_rays</text>
+        </cap_r5_smoke_rays>
+        <check_r5_smoke_rays x="167" y="0" width="44" height="29">
+	        <texture>ui_inGame2_checkbox</texture>
+            <options_item entry="r5_smoke_rays" group="mm_opt_video_adv"/>
+        </check_r5_smoke_rays>
+
+        <cap_r5_sun_size x="20" y="3" width="135" height="24">
+            <text r="170" g="170" b="170" font="letterica16" align="r" vert_align="c">ui_mm_r5_sun_size</text>
+        </cap_r5_sun_size>
+        <track_r5_sun_size x="180" y="6" width="235" height="16" min="0" max="2" step="0.01">
+            <options_item entry="r5_sun_size" group="mm_opt_video_adv"/>
+        </track_r5_sun_size>
+
+        <cap_r5_light_size x="20" y="3" width="135" height="24">
+            <text r="170" g="170" b="170" font="letterica16" align="r" vert_align="c">ui_mm_r5_light_size</text>
+        </cap_r5_light_size>
+        <track_r5_light_size x="180" y="6" width="235" height="16" min="0" max="0.3" step="0.01">
+            <options_item entry="r5_light_size" group="mm_opt_video_adv"/>
+        </track_r5_light_size>
+
+        <cap_r5_cloud_shade x="20" y="3" width="135" height="24">
+            <text r="170" g="170" b="170" font="letterica16" align="r" vert_align="c">ui_mm_r5_cloud_shade</text>
+        </cap_r5_cloud_shade>
+        <track_r5_cloud_shade x="180" y="6" width="235" height="16" step="0.05">
+            <options_item entry="r5_cloud_shade" group="mm_opt_video_adv"/>
+        </track_r5_cloud_shade>
+
+        <cap_r5_relief x="20" y="3" width="135" height="24">
+            <text r="170" g="170" b="170" font="letterica16" align="r" vert_align="c">ui_mm_r5_relief</text>
+        </cap_r5_relief>
+        <track_r5_relief x="180" y="6" width="235" height="16" step="0.005">
+            <options_item entry="r5_relief" group="mm_opt_video_adv"/>
+        </track_r5_relief>
+
+        <cap_r5_contrast x="20" y="3" width="135" height="24">
+            <text r="170" g="170" b="170" font="letterica16" align="r" vert_align="c">ui_mm_r5_contrast</text>
+        </cap_r5_contrast>
+        <track_r5_contrast x="180" y="6" width="235" height="16" step="0.05">
+            <options_item entry="r5_contrast" group="mm_opt_video_adv"/>
+        </track_r5_contrast>
+
+        <cap_r5_glow x="20" y="3" width="135" height="24">
+            <text r="170" g="170" b="170" font="letterica16" align="r" vert_align="c">ui_mm_r5_glow</text>
+        </cap_r5_glow>
+        <track_r5_glow x="180" y="6" width="235" height="16" step="0.05">
+            <options_item entry="r5_glow" group="mm_opt_video_adv"/>
+        </track_r5_glow>
     </video_adv>
 
     <tab_sound>

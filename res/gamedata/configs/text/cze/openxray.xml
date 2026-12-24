@@ -51,6 +51,57 @@
 	<string id="renderer_rgl">
 		<text>Pokroèilé dynamické osvìtlení (OpenGL)</text>
 	</string>
+	<string id="renderer_r5">
+		<text>Sledování paprskù (DirectX 12)</text>
+	</string>
+	<string id="ui_mm_r5_scene_height">
+		<text>Ostrost scény</text>
+	</string>
+	<string id="ui_mm_r5_aa">
+		<text>Vyhlazování</text>
+	</string>
+	<string id="ui_mm_r5_bounce_rays">
+		<text>Odražené svìtlo</text>
+	</string>
+	<string id="ui_mm_r5_bounce_lumscale">
+		<text>Síla odraženého</text>
+	</string>
+	<string id="ui_mm_r5_mirror_rays">
+		<text>Odrazy</text>
+	</string>
+	<string id="ui_mm_r5_air_rays">
+		<text>Paprsky v oparu</text>
+	</string>
+	<string id="ui_mm_r5_air_haze">
+		<text>Opar</text>
+	</string>
+	<string id="ui_mm_r5_smoke_rays">
+		<text>Svìtlo na kouøi</text>
+	</string>
+	<string id="ui_mm_r5_sun_size">
+		<text>Stíny slunce</text>
+	</string>
+	<string id="ui_mm_r5_light_size">
+		<text>Stíny lamp</text>
+	</string>
+	<string id="ui_mm_r5_cloud_shade">
+		<text>Stíny mrakù</text>
+	</string>
+	<string id="ui_mm_r5_relief">
+		<text>Reliéf zdí</text>
+	</string>
+	<string id="ui_mm_r5_contrast">
+		<text>Kontrast svìtla</text>
+	</string>
+	<string id="ui_mm_r5_glow">
+		<text>Záøe</text>
+	</string>
+	<string id="ui_mm_r2_mblur">
+		<text>Rozmazání pohybu</text>
+	</string>
+	<string id="ui_mm_r__actor_shadow">
+		<text>Vlastní stín</text>
+	</string>
 	<string id="ui_mm_window_mode">
 		<text>Režim okna</text>
 	</string>

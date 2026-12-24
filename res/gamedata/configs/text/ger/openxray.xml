@@ -45,6 +45,57 @@
 	<string id="renderer_rgl">
 		<text>Erw. Volldyn. Beleuchtung (OpenGL)</text>
 	</string>
+	<string id="renderer_r5">
+		<text>Raytracing (DirectX 12)</text>
+	</string>
+	<string id="ui_mm_r5_scene_height">
+		<text>Schärfe der Szene</text>
+	</string>
+	<string id="ui_mm_r5_aa">
+		<text>Kantenglättung</text>
+	</string>
+	<string id="ui_mm_r5_bounce_rays">
+		<text>Indirektes Licht</text>
+	</string>
+	<string id="ui_mm_r5_bounce_lumscale">
+		<text>Indirekt: Stärke</text>
+	</string>
+	<string id="ui_mm_r5_mirror_rays">
+		<text>Spiegelungen</text>
+	</string>
+	<string id="ui_mm_r5_air_rays">
+		<text>Licht in der Luft</text>
+	</string>
+	<string id="ui_mm_r5_air_haze">
+		<text>Dunst</text>
+	</string>
+	<string id="ui_mm_r5_smoke_rays">
+		<text>Licht auf Rauch</text>
+	</string>
+	<string id="ui_mm_r5_sun_size">
+		<text>Weiche Sonne</text>
+	</string>
+	<string id="ui_mm_r5_light_size">
+		<text>Weiche Lampen</text>
+	</string>
+	<string id="ui_mm_r5_cloud_shade">
+		<text>Wolkenschatten</text>
+	</string>
+	<string id="ui_mm_r5_relief">
+		<text>Wandrelief</text>
+	</string>
+	<string id="ui_mm_r5_contrast">
+		<text>Lichtkontrast</text>
+	</string>
+	<string id="ui_mm_r5_glow">
+		<text>Leuchten</text>
+	</string>
+	<string id="ui_mm_r2_mblur">
+		<text>Bewegungsunschärfe</text>
+	</string>
+	<string id="ui_mm_r__actor_shadow">
+		<text>Eigener Schatten</text>
+	</string>
 	<string id="ui_mm_window_mode">
 		<text>Window mode</text>
 	</string>

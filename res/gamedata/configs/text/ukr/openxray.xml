@@ -51,6 +51,57 @@
 	<string id="renderer_rgl">
 		<text>Покр. повне освітлення (OpenGL)</text>
 	</string>
+	<string id="renderer_r5">
+		<text>Трасування променів (DirectX 12)</text>
+	</string>
+	<string id="ui_mm_r5_scene_height">
+		<text>Чіткість сцени</text>
+	</string>
+	<string id="ui_mm_r5_aa">
+		<text>Згладжування</text>
+	</string>
+	<string id="ui_mm_r5_bounce_rays">
+		<text>Відбите світло</text>
+	</string>
+	<string id="ui_mm_r5_bounce_lumscale">
+		<text>Сила відбитого</text>
+	</string>
+	<string id="ui_mm_r5_mirror_rays">
+		<text>Відбиття</text>
+	</string>
+	<string id="ui_mm_r5_air_rays">
+		<text>Промені в повітрі</text>
+	</string>
+	<string id="ui_mm_r5_air_haze">
+		<text>Серпанок</text>
+	</string>
+	<string id="ui_mm_r5_smoke_rays">
+		<text>Світло на димі</text>
+	</string>
+	<string id="ui_mm_r5_sun_size">
+		<text>М’які тіні сонця</text>
+	</string>
+	<string id="ui_mm_r5_light_size">
+		<text>М’які тіні ламп</text>
+	</string>
+	<string id="ui_mm_r5_cloud_shade">
+		<text>Тіні хмар</text>
+	</string>
+	<string id="ui_mm_r5_relief">
+		<text>Рельєф стін</text>
+	</string>
+	<string id="ui_mm_r5_contrast">
+		<text>Контраст світла</text>
+	</string>
+	<string id="ui_mm_r5_glow">
+		<text>Сяйво</text>
+	</string>
+	<string id="ui_mm_r2_mblur">
+		<text>Розмиття в русі</text>
+	</string>
+	<string id="ui_mm_r__actor_shadow">
+		<text>Власна тінь</text>
+	</string>
 	<string id="ui_mm_window_mode">
 		<text>Режим вікна</text>
 	</string>
