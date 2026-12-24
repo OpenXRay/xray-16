@@ -1,0 +1,40 @@
+// DX12: a mark, for the colour of what it lies on. What is there is doubled and multiplied by it, or covered: the pass
+// knows. As stub_default_ma.ps does it; LEVEL: as simple.ps. SCREEN: the picture on a thing in the hands, as hud3d.ps.
+// BLOOD: its textures are red and black on white or on grey, made to be multiplied, but it covers and is wet.
+#include "r5\marks.h"
+
+#ifdef BLOOD
+static const float	GLOSS	= 0.22;
+static const float	DENSE	= 0.92;
+static const float3	BLOOD_COLOR	= float3(0.36, 0.025, 0.02);
+
+struct mark
+{
+	float4	adds	: SV_Target0;
+	float4	keeps	: SV_Target1;	// of what was there: of the colour and of the gloss
+};
+
+mark main(mark_point p)
+{
+	const float3 picture	= get_texel(base, p.place).rgb;
+	const float bleak		= max(picture.g, picture.b);
+	const float much		= saturate(max((picture.r - bleak) * 2.5, (0.35 - bleak) * 4)) * DENSE *
+		(1 - smoothstep(0.8, 1, p.color.a));
+	mark o;
+	o.adds	= float4(BLOOD_COLOR * (0.45 + picture.r), GLOSS) * much;	// what is black in the texture has only dried
+	o.keeps	= 1 - much;
+	return o;
+}
+#else
+float4 main(mark_point p) : SV_Target0
+{
+#	ifdef LEVEL
+	return textures[base].Sample(linear_clamp, p.place);
+#	elif defined(SCREEN)
+	return get_texel(base, p.place);
+#	else
+	const float4 picture	= get_texel(base, p.place);
+	return float4(lerp(picture.rgb, p.color.rgb, p.color.a), picture.a * p.color.a);
+#	endif
+}
+#endif

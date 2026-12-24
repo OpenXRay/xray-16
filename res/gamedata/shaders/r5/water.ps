@@ -1,0 +1,72 @@
+// DX12: the water over the lit scene. WAVES: only its normal and how far it is from the eye, for the rays. DISTORT: how
+// it bends what is seen through it.
+#include "r5\forward.h"
+#include "r5\tone.h"
+#include "shared\waterconfig.h"
+#include "shared\watermove.h"
+#include "r5\waves.h"
+
+float3 get_normal(water_point p)
+{
+	const float3 a	= get_texel(ripples, smooth_wrap, p.places.xy).xyz;
+	const float3 b	= get_texel(ripples, smooth_wrap, p.places.zw).xyz;
+	return calc_waves(a + b - 1, float3x3(p.right, p.up, p.ahead), p.from_eye.xz + eye_position.xz);
+}
+
+float4 main(water_point p) : SV_Target
+{
+#ifdef WAVES
+	const float3 normal	= get_normal(p);
+	if (is_covered(p.position))
+		discard;
+	return float4(normal, length(p.from_eye));
+#else
+	const float4 surface	= get_texel(base, smooth_wrap, p.place);
+	const float room		= get_room(p.position, p.position.w);	// that the water fills
+#ifdef DISTORT
+	const float2 bent	= (get_texel(bend, smooth_wrap, p.places.xy).xy +
+		get_texel(bend, smooth_wrap, p.places.zw).xy) * 0.5;
+	if (is_covered(p.position))
+		discard;
+	float share			= 1 - surface.a;
+	if (mode & SOFT)
+		share	*= saturate(5 * room);
+	return float4(lerp(0.5, bent, share) * 0.5 + 0.25, (mode & SOFT) ? 0 : 0.08, 0.5);
+#else
+	const float3 normal	= get_normal(p);
+	const float4 leaves	= get_texel(foam, smooth_wrap, p.place);
+	if (is_covered(p.position))
+		discard;
+	const float3 look	= normalize(p.from_eye);
+	float3 back			= reflect(look, normal);
+	back.y				= back.y * 2 - 1;		// fake remapping of water.ps
+	const float power	= pow(saturate(dot(back, look)), 9);
+
+	const float4 seen	= mirror[uint2(p.position.xy)];
+	const float3 shine	= get_pressed(seen.rgb * exposure[uint2(0, 0)]);
+	float reflects		= seen.a * get_reflected(-dot(look, normal));
+
+	float3 color		= surface.rgb * surface.a * p.light * 2;
+	float alpha			= 1;
+	if (mode & SOFT)
+	{
+		alpha	= 0.75 + 0.25 * power;
+		color	= lerp(0.1 * water_light, color, alpha);
+		alpha	= max(1 - exp(-4 * room), min(alpha, saturate(room)));
+		// at the very shore the water is too thin to be seen
+		reflects	*= saturate(room * 8);
+		const float covered	= alpha + reflects * (1 - alpha);
+		color	= (color * alpha * (1 - reflects) + shine * reflects) / max(covered, 0.001);
+		alpha	= covered;
+		// what the water has washed ashore
+		const float deep	= saturate(room * -dot(normalize(float3(p.right.z, p.up.z, p.ahead.z)), look));
+		const float share	= leaves.a * smoothstep(0.025, 0.05, deep) * smoothstep(0.1, 0.075, deep);
+		color	= lerp(color, leaves.rgb * water_light, share);
+		alpha	= lerp(alpha, leaves.a, share) * p.clear * p.clear;
+	}
+	else
+		color	= lerp(color, shine, reflects * (1 - surface.a));
+	return float4(lerp(fog_color, color, p.clear), alpha);
+#endif
+#endif
+}

@@ -1,0 +1,70 @@
+// DX12: a volume of fog. The eye goes through its box in a few steps, the smoothing makes many of them: in every frame
+// they lie elsewhere. The clouds in it are noise that flows and changes, and what lights them is the light in the air
+// that the smoke has as well.
+#include "r5\fog.h"
+#include "r5\smoke.h"
+#include "r5\tone.h"
+#include "r5\noise.h"
+
+static const uint	STEPS	= 6;
+static const float	COLOR	= 0.36;		// grey, as the smoke of the game mostly is: a white one would outshine the sky
+// so much in the clouds that a look through the middle of the box meets about 1 on the average
+static const float	DENSE	= 20;
+// how much brighter the side of a cloud is that looks to the light, and how much darker the other one
+static const float	RELIEF	= 1.1;
+
+// How thick it is there, and how much it looks to the light, from -1 to 1.
+float get_density(volume v, float3 place, float3 at, out float turned)
+{
+	turned	= 0;
+	const float3 squares	= 4 * place * place;
+	const float inside		= saturate(1.9 - 1.9 * sqrt(sqrt(dot(squares, squares))));
+	if (inside <= 0)
+		return 0;
+	const float3 p	= (at - v.flow * timers.x) / v.hill;
+	float3 slope, finer, finest;
+	float clouds	= get_hills(p, slope) * 0.58;
+	const float3 bent	= p + slope.yzx * 0.35;		// the small ones curl around the large ones
+	clouds	+= get_hills(bent * 2.3 + float3(0, timers.x * 0.15, 0), finer) * 0.27;
+	clouds	+= get_hills(bent * 5.1 - float3(timers.x * 0.2, 0, 0), finest) * 0.15;
+	turned	= clamp(dot(slope * 0.58 + finer * 0.6, sun_way) + place.y, -1, 1);
+	// farther from the middle only the higher ones are left, and none at the sides of the box: they end where they
+	// like, and nobody sees that it is one
+	const float much	= max(clouds - lerp(1, 0.2, inside), 0);
+	return much * much * DENSE * exp(-2 * v.weight * place.y);
+}
+
+float4 main(fog_point p) : SV_Target
+{
+	const volume v		= p.fog;
+	const float3 from	= get_place(v, eye_position);
+	const float3 way	= p.place - from;		// to the far side of the box
+	const float3 sides	= min((-0.5 - from) / way, (0.5 - from) / way);		// where it comes in, as a part of that way
+	const float begin	= max(max(sides.x, sides.y), max(sides.z, 0));
+	const float end		= min(get_room(p.position, 0) / p.position.w, 1);
+	if (begin >= end)
+		discard;
+
+	const float step		= (end - begin) / STEPS;
+	const float start		= get_noise(p.position.xy + 5.588238 * moment);
+	const float thickness	= v.thickness * step * length(p.from_eye);
+	float left		= 1;	// of what is behind it
+	float3 light	= 0;
+	for (uint i = 0; i < STEPS && left > 0.02; ++i)
+	{
+		const float part	= begin + (i + start) * step;
+		float turned;
+		const float caught	= left * (1 - exp(-thickness *
+			get_density(v, from + way * part, eye_position + p.from_eye * part, turned)));
+		const float3 there	= get_smoke(smoke, linear_clamp, p.position.xy / size, p.position.w * part).rgb;
+		light	+= there * there * exp2(turned * RELIEF) * caught;		// it is added up as brightness
+		left	-= caught;
+	}
+	clip(1 - left - 0.01 / 255);
+
+	// without the rays it gets the light of the day, as in particle.ps
+	const float3 color	= COLOR * ((mode & LIT) ? sqrt(light / (1 - left)) :
+		saturate(ambient + hemi_color * 0.5 + sun_color * 0.3));
+	const float clear	= get_clear(p.position.w * begin);
+	return float4(lerp(fog_color, (mode & LIT) ? get_pressed(color) : color, clear), (1 - left) * clear * clear);
+}
