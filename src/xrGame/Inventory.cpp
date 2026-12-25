@@ -90,9 +90,7 @@ CInventory::CInventory()
 
     m_iLastSlot = i;
 #ifndef MASTER_GOLD
-    // ShoC system.ltx declares 11 slots, but the 11th (MP artefact slot) has no slot_persistent_ line
-    const bool shocArtefactSlot = ShadowOfChernobylMode && m_iLastSlot + 1 == slotsCount;
-    if (m_iLastSlot != slotsCount && !shocArtefactSlot)
+    if (m_iLastSlot != slotsCount)
     {
         Log("~ Not critical, but check [inventory] section in your system.ltx.");
         Msg("~ slots_count = %u, but real slots count is %u", slotsCount, m_iLastSlot);
@@ -732,9 +730,6 @@ bool CInventory::Action(u16 cmd, u32 flags)
     break;
     case kARTEFACT:
     {
-        // ShoC has no artefact slot (only 10 slots)
-        if (ARTEFACT_SLOT > LastSlot())
-            break;
         b_send_event = true;
         if (flags & CMD_START)
         {

@@ -22,7 +22,6 @@
 #include "clsid_game.h"
 #include "WeaponKnife.h"
 #include "WeaponBinocularsVision.h"
-#include "xrUICore/Static/UIStatic.h"
 #include "xrUICore/Windows/UIWindow.h"
 #include "ui/UIXmlInit.h"
 #include "Torch.h"
@@ -469,7 +468,11 @@ void CWeapon::Load(LPCSTR section)
     {
         m_zoom_params.m_fScopeZoomFactor = pSettings->r_float(cNameSect(), "scope_zoom_factor");
         if (!GEnv.isDedicatedServer)
-            LoadScope(pSettings->r_string(cNameSect(), "scope_texture"));
+        {
+            m_UIScope = xr_new<CUIWindow>("Scope UI");
+            shared_str scope_tex_name = pSettings->r_string(cNameSect(), "scope_texture");
+            LoadScope(scope_tex_name);
+        }
     }
 
     if (m_eSilencerStatus == ALife::eAddonAttachable)
@@ -528,31 +531,13 @@ void CWeapon::Load(LPCSTR section)
     m_flags.set(FUsingCondition, READ_IF_EXISTS(pSettings, r_bool, section, "use_condition", true));
 }
 
-void CWeapon::LoadScope(const shared_str& texture)
+void CWeapon::LoadScope(const shared_str& section)
 {
-    xr_delete(m_UIScope);
-
-    // ShoC uses a texture path where later games use a node in scopes.xml.
-    if (ShadowOfChernobylMode)
-    {
-        string_path path;
-        if (!texture.size() || !FS.exist(path, "$game_textures$", texture.c_str(), ".dds"))
-        {
-            Msg("! Missing scope texture for '%s'", cNameSect().c_str());
-            return;
-        }
-
-        auto* scope = xr_new<CUIStatic>("Scope UI");
-        scope->SetWndRect({ 0, 0, UI_BASE_WIDTH, UI_BASE_HEIGHT });
-        scope->SetStretchTexture(true);
-        scope->InitTexture(texture.c_str());
-        m_UIScope = scope;
+    if (ShadowOfChernobylMode) // XXX: temporary check for SOC mode, to be removed
         return;
-    }
-
     pWpnScopeXml.Init();
-    m_UIScope = xr_new<CUIWindow>("Scope UI");
-    CUIXmlInit::InitWindow(*pWpnScopeXml, texture.c_str(), 0, m_UIScope);
+    R_ASSERT(m_UIScope);
+    CUIXmlInit::InitWindow(*pWpnScopeXml, section.c_str(), 0, m_UIScope);
 }
 
 void CWeapon::LoadFireParams(LPCSTR section)

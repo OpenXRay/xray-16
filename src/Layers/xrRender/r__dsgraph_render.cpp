@@ -27,11 +27,13 @@ bool cmp_ssa(const T &lhs, const T &rhs)
     return lhs.ssa > rhs.ssa;
 }
 
-// Sort by descending SSA. Equal areas must compare equivalent for std::sort.
+// Sorting by SSA and changes minimizations
 template <typename T>
 bool cmp_pass(const T& left, const T& right)
 {
-    return left->second.ssa > right->second.ssa;
+    if (left->first->equal(*right->first))
+        return false;
+    return left->second.ssa >= right->second.ssa;
 }
 
 void R_dsgraph_structure::render_graph(u32 _priority)
@@ -43,6 +45,7 @@ void R_dsgraph_structure::render_graph(u32 _priority)
 
     // **************************************************** NORMAL
     // Perform sorting based on ScreenSpaceArea
+    // Sorting by SSA and changes minimizations
     // Render several passes
     {
         ZoneScopedN("dsgraph_render_static");
@@ -84,6 +87,7 @@ void R_dsgraph_structure::render_graph(u32 _priority)
 
     // **************************************************** MATRIX
     // Perform sorting based on ScreenSpaceArea
+    // Sorting by SSA and changes minimizations
     // Render several passes
     {
         ZoneScopedN("dsgraph_render_dynamic");

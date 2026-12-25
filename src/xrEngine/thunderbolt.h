@@ -140,7 +140,6 @@ private:
 
 private:
     static bool RayPick(const Fvector& s, const Fvector& d, float& range);
-    float CalcOutdoorFactor() const;
     void Bolt(const CEnvDescriptorMixer& currentEnv);
 
 public:

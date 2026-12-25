@@ -21,9 +21,8 @@ void CControlMovementBase::load(LPCSTR section)
 {
     load_velocity(section, "Velocity_Stand", eVelocityParameterStand);
     load_velocity(section, "Velocity_WalkFwdNormal", eVelocityParameterWalkNormal);
-    // SoC configs have no mob home velocities, without a fallback they would be zero and monsters walk in place
-    load_velocity(section, "Velocity_WalkSmelling", eVelocityParameterWalkSmelling, "Velocity_WalkFwdNormal");
-    load_velocity(section, "Velocity_WalkGrowl", eVelocityParameterWalkGrowl, "Velocity_WalkFwdNormal");
+    load_velocity(section, "Velocity_WalkSmelling", eVelocityParameterWalkSmelling);
+    load_velocity(section, "Velocity_WalkGrowl", eVelocityParameterWalkGrowl);
     load_velocity(section, "Velocity_RunFwdNormal", eVelocityParameterRunNormal);
     load_velocity(section, "Velocity_WalkFwdDamaged", eVelocityParameterWalkDamaged);
     load_velocity(section, "Velocity_RunFwdDamaged", eVelocityParameterRunDamaged);
@@ -39,13 +38,11 @@ void CControlMovementBase::load(LPCSTR section)
                                     velocity_param.velocity.angular_path, velocity_param.velocity.angular_real));
 }
 
-void CControlMovementBase::load_velocity(LPCSTR section, LPCSTR line, u32 velocity_id, LPCSTR fallback_line)
+void CControlMovementBase::load_velocity(LPCSTR section, LPCSTR line, u32 velocity_id)
 {
     SVelocityParam velocity_param;
     if (pSettings->line_exist(section, line))
         velocity_param.Load(section, line);
-    else if (fallback_line && pSettings->line_exist(section, fallback_line))
-        velocity_param.Load(section, fallback_line);
     m_velocities.insert(std::make_pair(velocity_id, velocity_param));
 
     m_man->path_builder().detail().add_velocity(

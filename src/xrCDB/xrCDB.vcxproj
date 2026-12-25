@@ -64,7 +64,6 @@
     <ClInclude Include="Frustum.h" />
     <ClInclude Include="ISpatial.h" />
     <ClInclude Include="StdAfx.h" />
-    <ClInclude Include="ray_aabb.h" />
     <ClInclude Include="xrCDB.h" />
     <ClInclude Include="xrXRC.h" />
     <ClInclude Include="xr_area.h" />

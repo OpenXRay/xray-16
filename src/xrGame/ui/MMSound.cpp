@@ -1,7 +1,6 @@
 #include "StdAfx.h"
 
 #include "MMSound.h"
-#include "level_sounds.h"
 #include "xrUICore/XML/xrUIXmlParser.h"
 
 CMMSound::CMMSound() {}
@@ -64,7 +63,7 @@ void CMMSound::music_Play()
     string_path stereo;
     strconcat(stereo, m_play_list[i].c_str(), ".ogg");
 
-    if (!SoundFileExists(stereo) || !m_music[0].create(stereo, st_Music, sg_SourceType))
+    if (!m_music[0].create(stereo, st_Music, sg_SourceType))
     {
         string_path left, right;
         strconcat(left, m_play_list[i].c_str(), "_l.ogg");

@@ -53,13 +53,7 @@ bool CStateGroupEatingAbstract::check_start_conditions()
     const float dist = nearest_bone_pos.distance_to(this->object->Position());
     const float dist_to_corpse = this->object->db().m_fDistToCorpse;
 
-    // A draggable corpse gets pulled closer before eating. Corpses without capture_used_bones
-    // (all ShoC models) stay at the approach distance, so eating has to start from there,
-    // otherwise the monster loops approaching the corpse and walks in place
-    const bool draggable = this->object->ability_can_drag() && this->object->check_eated_corpse_draggable();
-    const float margin = draggable ? -0.5f : 0.1f;
-
-    if (dist < dist_to_corpse + margin)
+    if (dist + 0.5f < dist_to_corpse)
         return true;
     return false;
 }

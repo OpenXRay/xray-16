@@ -16,8 +16,7 @@
 
 void CControllerPsyHit::load(LPCSTR section)
 {
-    // SoC configs don't have this line; same default as CController::Load
-    m_min_tube_dist = READ_IF_EXISTS(pSettings, r_float, section, "tube_condition_min_distance", 10.f);
+    m_min_tube_dist = pSettings->r_float(section, "tube_condition_min_distance");
 }
 
 void CControllerPsyHit::reinit()

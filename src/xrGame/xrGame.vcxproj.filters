@@ -5724,18 +5724,6 @@
     <ClInclude Include="ui\UISecondTaskWnd.h">
       <Filter>UI\Common\PDA\Tasks</Filter>
     </ClInclude>
-    <ClInclude Include="ui\UIArticlesWnd.h">
-      <Filter>UI\Common\PDA</Filter>
-    </ClInclude>
-    <ClInclude Include="ui\UIPdaContactsWnd.h">
-      <Filter>UI\Common\PDA</Filter>
-    </ClInclude>
-    <ClInclude Include="ui\UIStalkersRankingWnd.h">
-      <Filter>UI\Common\PDA</Filter>
-    </ClInclude>
-    <ClInclude Include="ui\UIEventsWnd.h">
-      <Filter>UI\Common\PDA</Filter>
-    </ClInclude>
     <ClInclude Include="ui\UITaskWnd.h">
       <Filter>UI\Common\PDA\Tasks</Filter>
     </ClInclude>
@@ -8901,18 +8889,6 @@
     </ClCompile>
     <ClCompile Include="ui\UISecondTaskWnd.cpp">
       <Filter>UI\Common\PDA\Tasks</Filter>
-    </ClCompile>
-    <ClCompile Include="ui\UIArticlesWnd.cpp">
-      <Filter>UI\Common\PDA</Filter>
-    </ClCompile>
-    <ClCompile Include="ui\UIPdaContactsWnd.cpp">
-      <Filter>UI\Common\PDA</Filter>
-    </ClCompile>
-    <ClCompile Include="ui\UIStalkersRankingWnd.cpp">
-      <Filter>UI\Common\PDA</Filter>
-    </ClCompile>
-    <ClCompile Include="ui\UIEventsWnd.cpp">
-      <Filter>UI\Common\PDA</Filter>
     </ClCompile>
     <ClCompile Include="ui\UITaskWnd.cpp">
       <Filter>UI\Common\PDA\Tasks</Filter>

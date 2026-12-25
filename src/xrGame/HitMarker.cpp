@@ -21,10 +21,7 @@ CHitMarker::CHitMarker()
 void CHitMarker::InitShader(LPCSTR tex_name) { hShader2->create("hud" DELIMITER "default", tex_name); }
 void CHitMarker::InitShader_Grenade(LPCSTR tex_name)
 {
-    if (tex_name && *tex_name)
-        hShader_Grenade->create("hud" DELIMITER "default", tex_name);
-    else
-        hShader_Grenade->destroy();
+    hShader_Grenade->create("hud" DELIMITER "default", tex_name); // "hud" DELIMITER "default2"
 }
 
 //--------------------------------------------------------------------
@@ -86,7 +83,7 @@ void CHitMarker::Hit(const Fvector& dir)
 
 bool CHitMarker::AddGrenade_ForMark(CGrenade* grn)
 {
-    if (!grn || !hShader_Grenade->inited())
+    if (!grn)
         return false;
     u16 new_id = grn->ID();
 
