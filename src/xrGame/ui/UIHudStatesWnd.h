@@ -71,6 +71,9 @@ private:
 
     bool m_fake_indicators_update{};
     bool m_b_force_update;
+    // GetBriefInfo() fills ammo totals only when inventory changes, keep them between frames
+    II_BriefInfo m_item_info;
+    const void* m_last_item{};
 
     CZoneList hud_zones_list;
 

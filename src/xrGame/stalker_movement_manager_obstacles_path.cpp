@@ -24,6 +24,7 @@
 #endif // MASTER_GOLD
 
 static const float check_time_delta = 1.f;
+static const u32 pure_fail_retry_time = 1000;
 
 bool stalker_movement_manager_obstacles::simulate_path_navigation()
 {
@@ -159,20 +160,35 @@ void stalker_movement_manager_obstacles::build_level_path()
                 m_static_obstacles.clear();
                 m_saved_current_iteration.clear();
 
-                level_path().invalidate_failed_info();
+                // An obstacle-free search that just failed will most likely
+                // fail again: e.g. SoC stalkers chasing the actor into a zone
+                // their restrictors forbid. Each try walks the whole level
+                // graph, so don't redo it every frame.
+                if (m_pure_fail_time && Device.dwTimeGlobal < m_pure_fail_time + pure_fail_retry_time)
+                    pure_search_result = false;
+                else
+                {
+                    level_path().invalidate_failed_info();
 
-                inherited::build_level_path();
+                    inherited::build_level_path();
 
-                pure_search_result = !level_path().failed();
+                    pure_search_result = !level_path().failed();
+
+                    if (pure_search_result)
+                        m_pure_fail_time = 0;
+                    else
+                    {
+#ifndef MASTER_GOLD
+                        if (!m_pure_fail_time)
+                            Msg("! level_path().failed() during navigation [%s]", object().cName().c_str());
+#endif // #ifndef MASTER_GOLD
+                        m_pure_fail_time = Device.dwTimeGlobal;
+                    }
+                }
             }
 
             if (!pure_search_result)
-            {
-#ifndef MASTER_GOLD
-                Msg("! level_path().failed() during navigation");
-#endif // #ifndef MASTER_GOLD
                 break;
-            }
         }
     } while (!simulate_path_navigation());
 

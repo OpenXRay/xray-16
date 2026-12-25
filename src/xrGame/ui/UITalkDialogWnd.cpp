@@ -131,7 +131,7 @@ void CUITalkDialogWnd::InitTalkDialogWnd()
 
 void CUITalkDialogWnd::Show()
 {
-    InventoryUtilities::SendInfoToActor("ui_talk_show");
+    InventoryUtilities::SendInfoToActor(ShadowOfChernobylMode ? "ui_talk" : "ui_talk_show");
     inherited::Show(true);
     inherited::Enable(true);
 

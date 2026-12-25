@@ -55,21 +55,27 @@ CHW::~CHW()
     Device.seqAppDeactivate.Remove(this);
 }
 
+// macOS keeps fullscreen windows in their own Space and switches it by itself,
+// minimizing would take the window out of the Space
 void CHW::OnAppActivate()
 {
+#ifndef XR_PLATFORM_APPLE
     if (m_window)
     {
         SDL_RestoreWindow(m_window);
     }
+#endif
 }
 
 void CHW::OnAppDeactivate()
 {
+#ifndef XR_PLATFORM_APPLE
     if (m_window)
     {
         if (psDeviceMode.WindowStyle == rsFullscreen || psDeviceMode.WindowStyle == rsFullscreenBorderless)
             SDL_MinimizeWindow(m_window);
     }
+#endif
 }
 
 //////////////////////////////////////////////////////////////////////

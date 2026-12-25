@@ -207,6 +207,10 @@ void CActor::UpdateAvailableDialogs(CPhraseDialogManager* partner)
         auto& infoPortionRegistry = *m_known_info_registry->registry().objects_ptr();
         for (const INFO_DATA& info_data : infoPortionRegistry)
         {
+            // Old saves may contain undeclared ids (e.g. PDA tab names)
+            if ((ShadowOfChernobylMode || ClearSkyMode) && CInfoPortion::IdToIndex(info_data.info_id, -1, true) == -1)
+                continue;
+
             //подгрузить кусочек информации с которым мы работаем
             CInfoPortion info_portion;
             info_portion.Load(info_data.info_id);

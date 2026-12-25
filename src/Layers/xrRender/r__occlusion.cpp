@@ -10,6 +10,12 @@ void R_occlusion::occq_create(u32 limit)
 {
     ZoneScoped;
     enabled = strstr(Core.Params, "-no_occq") ? false : true;
+#if defined(XR_PLATFORM_APPLE) && defined(USE_OGL)
+    // Apple's GL-over-Metal returns unreliable sample counts, so shadow casters
+    // get culled at random and lamp lighting flickers. Opt in with -occq.
+    if (!strstr(Core.Params, "-occq"))
+        enabled = false;
+#endif
     pool.reserve(limit);
     used.reserve(limit);
     fids.reserve(limit);

@@ -123,12 +123,26 @@ GLuint CRender::texture_load(pcstr fRName, u32& ret_msize, GLenum& ret_desc, u32
     GLenum target = GL.translate(texture.target());
 
 
+    // Drop errors left by unrelated GL calls, otherwise glGetError below blames this texture for them
+    while (glGetError() != GL_NO_ERROR)
+    {
+    }
+
     const texture_upload_unit uploadUnit(target);
     glGenTextures(1, &pTexture);
     glBindTexture(target, pTexture);
 
+    glm::tvec3<GLsizei> const tex_extent(texture.extent());
+
+    // Some old textures (e.g. ShoC UI) declare more mips than their size allows,
+    // which makes glTexStorage fail with GL_INVALID_OPERATION
+    const GLsizei max_dim = std::max({ tex_extent.x, tex_extent.y,
+        texture.target() == gli::TARGET_3D ? tex_extent.z : 1 });
+    const size_t max_levels = 1 + static_cast<size_t>(std::floor(std::log2(static_cast<float>(max_dim))));
+    const size_t levels = std::min(texture.levels(), max_levels);
+
     glTexParameteri(target, GL_TEXTURE_BASE_LEVEL, 0);
-    glTexParameteri(target, GL_TEXTURE_MAX_LEVEL, static_cast<GLint>(texture.levels() - 1));
+    glTexParameteri(target, GL_TEXTURE_MAX_LEVEL, static_cast<GLint>(levels - 1));
 
 #ifdef XR_PLATFORM_WEB
     const bool swapRedBlue = !gli::is_compressed(texture.format()) && gli::block_size(texture.format()) == 4
@@ -151,25 +165,24 @@ GLuint CRender::texture_load(pcstr fRName, u32& ret_msize, GLenum& ret_desc, u32
     const auto texels = [&](size_t layer, size_t face, size_t level) { return texture.data(layer, face, level); };
 #endif
 
-    glm::tvec3<GLsizei> const tex_extent(texture.extent());
-
     GLenum err;
     switch (texture.target())
     {
     case gli::TARGET_2D:
     case gli::TARGET_CUBE:
-        glTexStorage2D(target, static_cast<GLint>(texture.levels()), format.Internal,
+        glTexStorage2D(target, static_cast<GLint>(levels), format.Internal,
                        tex_extent.x, tex_extent.y);
         err = glGetError();
         if (err != GL_NO_ERROR)
         {
             VERIFY(err == GL_NO_ERROR);
-            Msg("! OpenGL: 0x%x: Invalid 2D texture: '%s'", err, fn);
+            Msg("! OpenGL: 0x%x: Invalid 2D texture: '%s' [%dx%d, levels %zu/%zu, format 0x%x]", err, fn,
+                tex_extent.x, tex_extent.y, levels, texture.levels(), format.Internal);
         }
         break;
     case gli::TARGET_3D:
     case gli::TARGET_CUBE_ARRAY:
-        glTexStorage3D(target, static_cast<GLint>(texture.levels()), format.Internal,
+        glTexStorage3D(target, static_cast<GLint>(levels), format.Internal,
                        tex_extent.x, tex_extent.y, tex_extent.z);
         err = glGetError();
         if (err != GL_NO_ERROR)
@@ -187,7 +200,7 @@ GLuint CRender::texture_load(pcstr fRName, u32& ret_msize, GLenum& ret_desc, u32
     {
         for (size_t face = 0; face < texture.faces(); ++face)
         {
-            for (size_t level = 0; level < texture.levels(); ++level)
+            for (size_t level = 0; level < levels; ++level)
             {
                 glm::tvec3<GLsizei> const tex_level_extent(texture.extent(level));
                 GLenum sub_target = gli::is_target_cube(texture.target())

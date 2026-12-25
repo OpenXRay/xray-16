@@ -250,6 +250,25 @@ void CGameTaskManager::UpdateActiveTask()
         }
     }
 
+    // ShoC: hidden objective spots appear once the previous objective is completed
+    if (ShadowOfChernobylMode)
+    {
+        for (const SGameTaskKey& key : GetGameTasks())
+        {
+            CGameTask* t = key.game_task;
+            if (t->GetTaskState() != eTaskStateInProgress)
+                continue;
+
+            for (TASK_OBJECTIVE_ID i = 2; i < t->GetObjectivesCount(); ++i)
+            {
+                if (t->ObjectiveState(i) != eTaskStateInProgress || t->ObjectiveState(i - 1) != eTaskStateCompleted)
+                    continue;
+                if (CMapLocation* ml = t->Objective(i).LinkedMapLocation())
+                    ml->EnableSpot();
+            }
+        }
+    }
+
     m_flags.set(eChanged, FALSE);
     m_actual_frame = Device.dwFrame;
 }
@@ -287,6 +306,13 @@ void CGameTaskManager::SetActiveTask(CGameTask* task, TASK_OBJECTIVE_ID objectiv
         ETaskType type = eTaskTypeStoryline;
         if (m_flags.test(eMultipleTasks))
             type = task->GetTaskType();
+
+        // Hide pointer of the previous target, the new one is enabled in UpdateTasks
+        if (CGameTask* prev = ActiveTask(type))
+        {
+            if (CMapLocation* ml = prev->LinkedMapLocation())
+                ml->DisablePointer();
+        }
 
         g_active_task_id[type] = task->m_ID;
         task->SetActiveObjective(objective_id);

@@ -569,13 +569,11 @@ void CMapLocation::UpdateSpotPointer(CUICustomMap* map, CMapSpotPointer* sp)
 
         map->AttachChild(sp);
 
-        Fvector2 tt = map->ConvertLocalToReal(m_position_on_map, map->BoundRect());
-        Fvector ttt;
-        ttt.set(tt.x, 0.0f, tt.y);
-
-        if (IsGameTypeSingle())
+        if (const auto* entity = Level().CurrentEntity(); IsGameTypeSingle() && entity)
         {
-            float dist_to_target = Level().CurrentEntity()->Position().distance_to(ttt);
+            const Fvector2 target_on_map = map->ConvertLocalToReal(m_position_on_map, map->BoundRect());
+            const Fvector target = {target_on_map.x, 0.0f, target_on_map.y};
+            const float dist_to_target = entity->Position().distance_to(target);
             CGameTask* task = Level().GameTaskManager().HasGameTask(this, true);
             if (task)
             {

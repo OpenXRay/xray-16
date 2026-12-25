@@ -3,6 +3,10 @@
 #define LevelSoundsH
 #pragma once
 
+// Checks the sound file the same way the sound loader does, without logging "Can't find sound"
+// (used to pick between stereo and split _l/_r tracks)
+bool SoundFileExists(pcstr name);
+
 struct SStaticSound
 {
     ref_sound m_Source;
