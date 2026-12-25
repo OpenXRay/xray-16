@@ -1334,6 +1334,10 @@
     <ClInclude Include="ui\UITabButtonMP.h" />
     <ClInclude Include="ui\UITalkDialogWnd.h" />
     <ClInclude Include="ui\UITalkWnd.h" />
+    <ClInclude Include="ui\UIArticlesWnd.h" />
+    <ClInclude Include="ui\UIPdaContactsWnd.h" />
+    <ClInclude Include="ui\UIStalkersRankingWnd.h" />
+    <ClInclude Include="ui\UIEventsWnd.h" />
     <ClInclude Include="ui\UITaskWnd.h" />
     <ClInclude Include="ui\UITextVote.h" />
     <ClInclude Include="ui\UITradeBar.h" />
@@ -3218,6 +3222,10 @@
     <ClCompile Include="ui\UITabButtonMP.cpp" />
     <ClCompile Include="ui\UITalkDialogWnd.cpp" />
     <ClCompile Include="ui\UITalkWnd.cpp" />
+    <ClCompile Include="ui\UIArticlesWnd.cpp" />
+    <ClCompile Include="ui\UIPdaContactsWnd.cpp" />
+    <ClCompile Include="ui\UIStalkersRankingWnd.cpp" />
+    <ClCompile Include="ui\UIEventsWnd.cpp" />
     <ClCompile Include="ui\UITaskWnd.cpp" />
     <ClCompile Include="ui\UITextVote.cpp" />
     <ClCompile Include="ui\UITradeBar.cpp" />
