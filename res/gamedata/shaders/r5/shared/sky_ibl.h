@@ -50,6 +50,7 @@ struct SkyProbeCorner
 {
     uint index;
     float weight;
+    float unfilteredWeight;
     float trilinearWeight;
     float visibility;
     float c0;
@@ -109,7 +110,7 @@ bool SkyProbeFindFineBrick(float3 worldPos, float3 N, float3 V, out float3 fineB
     return true;
 }
 
-void SkyProbeFinalizeCorner(inout SkyProbeCorner result, float3 worldPos, float3 N, float visibility, float4 moment)
+void SkyProbeFinalizeCorner(inout SkyProbeCorner result, float3 worldPos, float3 N, float visibility, float4 moment, bool fine)
 {
     float3 toProbe = result.position - worldPos;
     float cosAngle = dot(toProbe, N) / max(length(toProbe), 1e-4);
@@ -125,7 +126,11 @@ void SkyProbeFinalizeCorner(inout SkyProbeCorner result, float3 worldPos, float3
 #endif
     if (weight < 0.2)
         weight *= weight * weight * 25.0;
-    result.weight = max(weight, 1e-7) * result.trilinearWeight;
+    // A common floor cancels during normalization when every fine probe is blocked.
+    // Keep the coarse path unchanged for low-weight, grazing ground samples.
+    result.unfilteredWeight = weight * result.trilinearWeight;
+    result.weight = fine ? result.unfilteredWeight * smoothstep(0.05, 0.25, visibility)
+                         : max(weight, 1e-7) * result.trilinearWeight;
     result.valid = true;
 }
 
@@ -156,7 +161,7 @@ SkyProbeCorner SkyProbeEvaluateFineCorner(float3 worldPos, float3 N, float3 bias
     result.position = sky_probe_origin.xyz + float3(fineCell) * fineSpacing + SkyProbeUnpackOffset(record.visibility[2], fineSpacing);
     float4 moment;
     float visibility = SkyFineProbeChebyshev(record, result.position, biased, fineSpacing, moment);
-    SkyProbeFinalizeCorner(result, worldPos, N, visibility, moment);
+    SkyProbeFinalizeCorner(result, worldPos, N, visibility, moment, true);
     return result;
 }
 
@@ -188,8 +193,13 @@ SkyProbeCorner SkyProbeEvaluateCorner(float3 worldPos, float3 N, float3 biased, 
     result.position = sky_probe_origin.xyz + float3(cell) * spacing + SkyProbeUnpackOffset(record.visibility.z, spacing);
     float4 moment;
     float visibility = SkyProbeChebyshev(record, result.position, biased + N * min(0.03 * spacing, 0.15), spacing, moment);
-    SkyProbeFinalizeCorner(result, worldPos, N, visibility, moment);
+    SkyProbeFinalizeCorner(result, worldPos, N, visibility, moment, false);
     return result;
+}
+
+float SkyProbeCornerSupport(SkyProbeCorner corner)
+{
+    return corner.weight > 0.0 ? corner.visibility * saturate(corner.trilinearWeight * 16.0) : 0.0;
 }
 
 void SkyProbeAccumulateCorner(SkyProbeCorner corner, inout SkyProbeVisibility result, inout float weightSum, inout float bestVis)
@@ -199,16 +209,16 @@ void SkyProbeAccumulateCorner(SkyProbeCorner corner, inout SkyProbeVisibility re
     result.c0 += corner.c0 * corner.weight;
     result.c1 += corner.c1 * corner.weight;
     weightSum += corner.weight;
-    bestVis = max(bestVis, corner.visibility * saturate(corner.trilinearWeight * 16.0));
+    bestVis = max(bestVis, SkyProbeCornerSupport(corner));
 }
 
-void SkyProbeNormalizeVisibility(inout SkyProbeVisibility result, float weightSum, float bestVis)
+void SkyProbeNormalizeVisibility(inout SkyProbeVisibility result, float weightSum, float bestVis, float confidenceLimit)
 {
     if (weightSum > 1e-12)
     {
         result.c0 /= weightSum;
         result.c1 /= weightSum;
-        result.confidence = saturate(bestVis * 4.0);
+        result.confidence = min(saturate(bestVis * 4.0), confidenceLimit);
     }
     result.c0 *= result.confidence;
     result.c1 *= result.confidence;
@@ -222,7 +232,7 @@ SkyProbeVisibility SkyProbeSampleCoarse(float3 worldPos, float3 N, float3 V)
     float weightSum = 0.0, bestVis = 0.0;
     for (uint i = 0u; i < 8u; ++i)
         SkyProbeAccumulateCorner(SkyProbeEvaluateCorner(worldPos, N, biased, i), result, weightSum, bestVis);
-    SkyProbeNormalizeVisibility(result, weightSum, bestVis);
+    SkyProbeNormalizeVisibility(result, weightSum, bestVis, 1.0);
     return result;
 }
 
@@ -238,13 +248,21 @@ SkyProbeVisibility SkyProbeSample(float3 worldPos, float3 N, float3 V)
     uint brick;
     if (SkyProbeFindFineBrick(worldPos, N, V, fineBiased, coarseCell, brick, localBase, localFrac))
     {
-        float weightSum = 0.0, bestVis = 0.0;
+        float weightSum = 0.0, bestVis = 0.0, unfilteredSum = 0.0;
+        bool hasValidFine = false;
         for (uint i = 0u; i < 8u; ++i)
-            SkyProbeAccumulateCorner(SkyProbeEvaluateFineCorner(worldPos, N, fineBiased, coarseCell, brick, localBase, localFrac, i),
-                result, weightSum, bestVis);
-        if (weightSum <= 1e-12)
+        {
+            SkyProbeCorner corner = SkyProbeEvaluateFineCorner(worldPos, N, fineBiased, coarseCell, brick, localBase, localFrac, i);
+            hasValidFine = hasValidFine || corner.valid;
+            unfilteredSum += corner.unfilteredWeight;
+            SkyProbeAccumulateCorner(corner, result, weightSum, bestVis);
+        }
+        // A valid but fully occluded stencil must stay dark, even if the coarse grid sees sky.
+        if (!hasValidFine)
             return SkyProbeSampleCoarse(worldPos, N, V);
-        SkyProbeNormalizeVisibility(result, weightSum, bestVis);
+        // Keep the visibility fade after normalizing. A weak surviving corner cannot certify itself.
+        float confidenceLimit = weightSum / max(unfilteredSum, 1e-12);
+        SkyProbeNormalizeVisibility(result, weightSum, bestVis, confidenceLimit);
         return result;
     }
     return SkyProbeSampleCoarse(worldPos, N, V);

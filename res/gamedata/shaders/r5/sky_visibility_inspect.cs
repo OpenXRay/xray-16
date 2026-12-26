@@ -188,14 +188,11 @@ void main(uint3 dispatchID : SV_DispatchThreadID)
         g_SkyInspectLighting.x);
     float roughness = abs(normal.w);
     float3 reflection = normalize(lerp(reflect(-view, shadingNormal), shadingNormal, roughness * roughness));
-    bool gridClamped = any((biased - sky_probe_origin.xyz) / sky_probe_origin.w < 0.0) ||
-        any((biased - sky_probe_origin.xyz) / sky_probe_origin.w > sky_probe_dims.xyz - 1.0);
     snapshot.metadata.w = hud ? 2u : 4u;
     snapshot.shadingNormal = float4(shadingNormal, roughness);
     snapshot.geometricNormal = float4(geometricNormal, dot(geometricNormal, view));
     snapshot.view = float4(view, length(eye_position - position));
     snapshot.controlOrigin = float4(controlOrigin, 0.001);
-    snapshot.reflection = float4(reflection, gridClamped ? 1.0 : 0.0);
 
     SkyProbeVisibility visibility = SkyProbeSample(position, geometricNormal, view);
     snapshot.sampleSH = float4(visibility.c0, visibility.c1);
@@ -207,14 +204,13 @@ void main(uint3 dispatchID : SV_DispatchThreadID)
     SkyProbeCorner corners[8] = (SkyProbeCorner[8])0;
     if (inspectFine)
     {
-        float fineWeightSum = 0.0;
+        bool hasValidFine = false;
         for (uint j = 0u; j < 8u; ++j)
         {
             corners[j] = SkyProbeEvaluateFineCorner(position, geometricNormal, biased, coarseCell, brick, localBase, localFrac, j);
-            if (corners[j].valid)
-                fineWeightSum += corners[j].weight;
+            hasValidFine = hasValidFine || corners[j].valid;
         }
-        if (fineWeightSum <= 1e-12)
+        if (!hasValidFine)
         {
             inspectFine = false;
             activeSpacing = sky_probe_origin.w;
@@ -226,6 +222,9 @@ void main(uint3 dispatchID : SV_DispatchThreadID)
         for (uint j2 = 0u; j2 < 8u; ++j2)
             corners[j2] = SkyProbeEvaluateCorner(position, geometricNormal, biased, j2);
     }
+    bool gridClamped = any((biased - sky_probe_origin.xyz) / sky_probe_origin.w < 0.0) ||
+        any((biased - sky_probe_origin.xyz) / sky_probe_origin.w > sky_probe_dims.xyz - 1.0);
+    snapshot.reflection = float4(reflection, gridClamped ? 1.0 : 0.0);
     float3 rayOrigin = biased;
     snapshot.biased = float4(biased, length(biased - position));
     snapshot.rayOrigin = snapshot.biased;
@@ -283,7 +282,7 @@ void main(uint3 dispatchID : SV_DispatchThreadID)
             diagnostic.rays[4] = SkyProbeControlRay(rayOrigin, probePosition, 0x01u, true);
             diagnostic.rays[5] = SkyProbeControlRay(controlOrigin, probePosition, 0x01u, true);
             snapshot.summary.x += corner.weight;
-            snapshot.summary.y = max(snapshot.summary.y, corner.visibility * saturate(corner.trilinearWeight * 16.0));
+            snapshot.summary.y = max(snapshot.summary.y, SkyProbeCornerSupport(corner));
             if (corner.visibility < 0.05)
                 floorLimitedWeight += corner.weight;
         }
