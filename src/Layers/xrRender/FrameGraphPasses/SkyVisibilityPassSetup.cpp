@@ -64,9 +64,13 @@ public:
     SkyVisibilityGrid* grid = nullptr;
     RTFrameResources scene;
     VirtualResourceHandle probes;
+    VirtualResourceHandle probeBricks;
+    VirtualResourceHandle fineProbes;
+    VirtualResourceHandle fineCoords;
     SkyVisibilityBakeCB constants = {};
     nvrhi::IBuffer* constantBuffer = nullptr;
-    bool bake = false;
+    bool bakeCoarse = false;
+    bool bakeFine = false;
 };
 
 class SkyVisibilityDebugPassData
@@ -86,7 +90,11 @@ public:
     u32 variant = 0;
 };
 
-static constexpr const char* s_bakeShader = "sky_visibility_bake";
+static constexpr u32 kBakeVariants = 2;
+static constexpr const char* s_bakeShaders[kBakeVariants] =
+{
+    "sky_visibility_bake", "sky_visibility_bake_fine"
+};
 static constexpr const char* s_debugVertexShader = "fullscreen";
 static constexpr u32 kDebugVariants = 2;
 static constexpr const char* s_debugPixelShaders[kDebugVariants] =
@@ -107,10 +115,10 @@ static constexpr const char* s_inspectCacheNames[kInspectVariants] =
     "SkyVisibility_Inspect", "SkyVisibility_InspectRQ"
 };
 
-static nvrhi::ComputePipelineHandle s_bakePipeline;
-static nvrhi::BindingLayoutHandle s_bakeLayout;
+static nvrhi::ComputePipelineHandle s_bakePipeline[kBakeVariants];
+static nvrhi::BindingLayoutHandle s_bakeLayout[kBakeVariants];
+static bool s_bakeAttempted[kBakeVariants] = {};
 static nvrhi::BufferHandle s_bakePlaceholder;
-static bool s_bakeAttempted = false;
 static nvrhi::GraphicsPipelineHandle s_debugPipeline[kDebugVariants];
 static nvrhi::BindingLayoutHandle s_debugLayout[kDebugVariants];
 static bool s_debugAttempted[kDebugVariants] = {};
@@ -119,11 +127,12 @@ static nvrhi::BindingLayoutHandle s_inspectLayout[kInspectVariants];
 static bool s_inspectAttempted[kInspectVariants] = {};
 static bool s_rebakeRequested = false;
 
-static bool LoadBakePipeline(RenderDevice* device)
+static bool LoadBakePipeline(RenderDevice* device, bool fine = false)
 {
-    if (s_bakeAttempted)
-        return s_bakePipeline != nullptr;
-    s_bakeAttempted = true;
+    const u32 variant = fine ? 1u : 0u;
+    if (s_bakeAttempted[variant])
+        return s_bakePipeline[variant] != nullptr;
+    s_bakeAttempted[variant] = true;
     auto* nvDevice = device ? device->GetNVRHIDevice() : nullptr;
     auto* shaderLoader = GEnv.Render ? GEnv.Render->GetShaderLoader() : nullptr;
     auto* backend = device ? device->GetBackend() : nullptr;
@@ -143,17 +152,17 @@ static bool LoadBakePipeline(RenderDevice* device)
             return false;
     }
 
-    auto result = shaderLoader->LoadComputeShader(s_bakeShader);
+    auto result = shaderLoader->LoadComputeShader(s_bakeShaders[variant]);
     if (!result.handle || !result.reflection)
         return false;
-    s_bakeLayout = GetPassResourceCache().GetOrCreateBindingLayoutFromReflection(*result.reflection, nvDevice);
-    if (!s_bakeLayout)
+    s_bakeLayout[variant] = GetPassResourceCache().GetOrCreateBindingLayoutFromReflection(*result.reflection, nvDevice);
+    if (!s_bakeLayout[variant])
         return false;
     nvrhi::ComputePipelineDesc desc;
     desc.CS = result.handle;
-    desc.bindingLayouts = { s_bakeLayout, backend->GetBindlessLayout() };
-    s_bakePipeline = nvDevice->createComputePipeline(desc);
-    return s_bakePipeline != nullptr;
+    desc.bindingLayouts = { s_bakeLayout[variant], backend->GetBindlessLayout() };
+    s_bakePipeline[variant] = nvDevice->createComputePipeline(desc);
+    return s_bakePipeline[variant] != nullptr;
 }
 
 static bool LoadDebugPipeline(RenderDevice* device, u32 variant)
@@ -225,22 +234,23 @@ static VirtualResourceHandle ImportInspectionBuffer(FrameGraph& fg, nvrhi::IBuff
     return fg.ImportBuffer(desc.debugName.c_str(), buffer, desc);
 }
 
-static VirtualResourceHandle ImportProbes(FrameGraph& fg, nvrhi::IBuffer* buffer)
+static VirtualResourceHandle ImportGridBuffer(FrameGraph& fg, const char* name, nvrhi::IBuffer* buffer,
+    u32 stride, bool allowUAV)
 {
     ResourceDesc desc;
     desc.type = ResourceDesc::Type::Buffer;
     desc.bufferSize = buffer->getDesc().byteSize;
-    desc.structStride = SkyVisibilityGrid::kProbeBytes;
-    desc.isUAV = true;
-    desc.allowUAV = true;
+    desc.structStride = stride;
+    desc.isUAV = allowUAV;
+    desc.allowUAV = allowUAV;
     desc.isImported = true;
     desc.isTransient = false;
-    desc.debugName = "sky_visibility_probes";
-    return fg.ImportBuffer("sky_visibility_probes", buffer, desc);
+    desc.debugName = name;
+    return fg.ImportBuffer(name, buffer, desc);
 }
 
 static SkyVisibilityBakeCB BuildBakeConstants(const SkyVisibilityLayout& layout, const RTSceneGeneration& scene,
-    u32 first, u32 count)
+    u32 first, u32 count, bool fine)
 {
     const auto& counts = scene.counts;
     const u32 staticEnd = counts.identityStatic + counts.terrain + counts.transparent + counts.instancedTotal;
@@ -249,7 +259,7 @@ static SkyVisibilityBakeCB BuildBakeConstants(const SkyVisibilityLayout& layout,
     cb.dims[0] = layout.dims[0];
     cb.dims[1] = layout.dims[1];
     cb.dims[2] = layout.dims[2];
-    cb.dims[3] = layout.count;
+    cb.dims[3] = fine ? layout.fineBrickCount * SkyVisibilityGrid::kFineBrickProbes : layout.count;
     cb.first = first;
     cb.count = count;
     cb.rays = layout.rays;
@@ -268,49 +278,87 @@ static SkyVisibilityBakeCB BuildBakeConstants(const SkyVisibilityLayout& layout,
     return cb;
 }
 
-VirtualResourceHandle setupSkyVisibilityBakePass(FrameGraph& fg, RenderDevice* device,
+SkyVisibilityFrame setupSkyVisibilityBakePass(FrameGraph& fg, RenderDevice* device,
     RTAccelStructManager* accelMgr, SkyVisibilityGrid& grid)
 {
+    SkyVisibilityFrame out;
     nvrhi::IBuffer* buffer = grid.GetBuffer();
     if (!device || !buffer)
-        return {};
-    const VirtualResourceHandle probes = ImportProbes(fg, buffer);
+        return out;
+    out.probes = ImportGridBuffer(fg, "sky_visibility_probes", buffer, SkyVisibilityGrid::kProbeBytes, true);
+    if (nvrhi::IBuffer* bricksBuf = grid.GetBricksBuffer())
+        out.probeBricks = ImportGridBuffer(fg, "sky_visibility_probe_bricks", bricksBuf, sizeof(u32), false);
+    nvrhi::IBuffer* fineBuf = grid.GetFineBuffer();
+    const bool fineAllowUAV = fineBuf && fineBuf->getDesc().canHaveUAVs;
+    if (fineBuf)
+        out.fineProbes = ImportGridBuffer(fg, "sky_visibility_fine_probes", fineBuf, SkyVisibilityGrid::kFineProbeBytes, fineAllowUAV);
+    VirtualResourceHandle fineCoordsHandle;
+    if (nvrhi::IBuffer* fineCoordsBuf = grid.GetFineCoordsBuffer())
+        fineCoordsHandle = ImportGridBuffer(fg, "sky_visibility_fine_coords", fineCoordsBuf, sizeof(u32), false);
 
     u32 first = 0;
     u32 count = 0;
-    const u32 budget = static_cast<u32>(std::clamp(ps_r_sky_probe_budget, 256, 1 << 20));
-    bool bake = grid.TakeBakeSlice(budget, first, count) && accelMgr && accelMgr->IsSupported() &&
-        accelMgr->IsReady() && LoadBakePipeline(device);
-    if (!bake && !grid.HasPendingWork())
-        return probes;
+    const u32 maxBudget = static_cast<u32>(std::clamp(ps_r_sky_probe_budget, 256, 1 << 20));
+    const u32 coarseBudget = grid.GetAdaptiveBakeBudget(false, maxBudget);
+    const u32 fineBudget = grid.GetAdaptiveBakeBudget(true, maxBudget);
+    const bool rtReady = accelMgr && accelMgr->IsSupported() && accelMgr->IsReady();
+    bool bakeCoarse = rtReady && grid.TakeBakeSlice(coarseBudget, first, count) && LoadBakePipeline(device, false);
+    bool bakeFine = false;
+    if (!bakeCoarse && rtReady && grid.TakeFineBakeSlice(fineBudget, first, count))
+    {
+        if (LoadBakePipeline(device, true))
+            bakeFine = true;
+        else
+            grid.AbortFineBake("fine bake compute pipeline failed to load");
+    }
+    const bool hasPending = grid.HasPendingWork();
+    if (!bakeCoarse && !bakeFine && !hasPending)
+        return out;
 
     SkyVisibilityBakeCB constants = {};
     nvrhi::IBuffer* constantBuffer = nullptr;
-    if (bake)
+    if (bakeCoarse || bakeFine)
     {
         const auto scene = accelMgr->GetScene();
         constantBuffer = GetPassResourceCache().GetOrCreateVolatileCB("SkyVisibility", "SkyVisibilityBake_CB",
             sizeof(SkyVisibilityBakeCB), device);
-        bake = scene && constantBuffer;
-        if (bake)
-            constants = BuildBakeConstants(grid.GetLayout(), *scene, first, count);
+        if (!scene || !constantBuffer)
+        {
+            bakeCoarse = false;
+            bakeFine = false;
+        }
+        else
+            constants = BuildBakeConstants(grid.GetLayout(), *scene, first, count, bakeFine);
     }
 
     auto& passData = fg.addCallbackPass<SkyVisibilityBakePassData>(
         "SkyVisibility Bake",
-        [&, probes, bake, constants, constantBuffer](FrameGraph& builder, PassHandle passHandle,
-            SkyVisibilityBakePassData& data)
+        [&, out, fineCoordsHandle, fineAllowUAV, hasPending, bakeCoarse, bakeFine, constants, constantBuffer](
+            FrameGraph& builder, PassHandle passHandle, SkyVisibilityBakePassData& data)
         {
             RenderPassBuilder pb(builder, passHandle);
-            data.probes = pb.readWrite(probes, ResourceState::UnorderedAccess);
-            if (bake)
+            data.probes = pb.readWrite(out.probes, ResourceState::UnorderedAccess);
+            data.probeBricks = out.probeBricks;
+            if (hasPending && out.probeBricks.is_valid())
+                data.probeBricks = pb.write(out.probeBricks, ResourceState::CopyDest);
+            data.fineProbes = out.fineProbes;
+            if ((bakeFine || hasPending) && out.fineProbes.is_valid())
+                data.fineProbes = fineAllowUAV
+                    ? pb.readWrite(out.fineProbes, ResourceState::UnorderedAccess)
+                    : pb.write(out.fineProbes, ResourceState::CopyDest);
+            if (fineCoordsHandle.is_valid())
+                data.fineCoords = bakeFine
+                    ? pb.read(fineCoordsHandle, ResourceState::ShaderResource)
+                    : pb.write(fineCoordsHandle, ResourceState::CopyDest);
+            if (bakeCoarse || bakeFine)
                 data.scene = accelMgr->UseScene(builder, pb);
             pb.sideEffects();
             data.device = device;
             data.grid = &grid;
             data.constants = constants;
             data.constantBuffer = constantBuffer;
-            data.bake = bake;
+            data.bakeCoarse = bakeCoarse;
+            data.bakeFine = bakeFine;
         },
         [](const SkyVisibilityBakePassData& data, const FrameGraph& fg, fg::RenderContext* ctx)
         {
@@ -320,27 +368,35 @@ VirtualResourceHandle setupSkyVisibilityBakePass(FrameGraph& fg, RenderDevice* d
                 return;
             xray::profiler::GPUPassScope scope(fg.GetGPUProfiler(), cmdList, "SkyVisibility Bake");
             data.grid->RecordPending(cmdList);
-            if (!data.bake || !s_bakePipeline || !s_bakeLayout)
+            if (!data.bakeCoarse && !data.bakeFine)
+                return;
+            const bool fine = data.bakeFine;
+            const u32 variant = fine ? 1u : 0u;
+            nvrhi::IComputePipeline* pipeline = s_bakePipeline[variant].Get();
+            nvrhi::IBindingLayout* layout = s_bakeLayout[variant].Get();
+            if (!pipeline || !layout)
                 return;
 
             const auto scene = RTAccelStructManager::ResolveScene(fg, data.scene);
             auto* probes = fg.GetPhysicalBuffer(data.probes);
+            auto* fineProbes = fine && data.fineProbes.is_valid() ? fg.GetPhysicalBuffer(data.fineProbes) : nullptr;
+            auto* fineCoords = fine && data.fineCoords.is_valid() ? fg.GetPhysicalBuffer(data.fineCoords) : nullptr;
             auto* staticGlobals = GetPassResourceCache().GetOrCreateVolatileCB("Frame", "StaticGlobals",
                 sizeof(StaticGlobals), data.device);
             if (!scene.tlas || !scene.batchInfo || !scene.vertices || !scene.indices || !scene.materials ||
                 !scene.terrainMaterials || !scene.grassMaterials || !scene.variants || !scene.textures ||
-                !probes || !staticGlobals)
+                !probes || !staticGlobals || (fine && (!fineProbes || !fineCoords)))
             {
                 Msg("! [SkyVisibility] bake skipped: scene bindings unavailable");
                 return;
             }
             auto* shaderLoader = GEnv.Render ? GEnv.Render->GetShaderLoader() : nullptr;
-            auto* reflection = shaderLoader ? shaderLoader->GetCachedReflection(s_bakeShader, ".cs") : nullptr;
+            auto* reflection = shaderLoader ? shaderLoader->GetCachedReflection(s_bakeShaders[variant], ".cs") : nullptr;
             if (!reflection)
                 return;
 
             nvrhi::IBuffer* placeholder = s_bakePlaceholder.Get();
-            BindingSetBuilder bsb(*reflection, nvDevice, "SkyVisibility_Bake");
+            BindingSetBuilder bsb(*reflection, nvDevice, fine ? "SkyVisibility_BakeFine" : "SkyVisibility_Bake");
             bsb.ConstantBuffer("SkyVisibilityBakeParams", data.constantBuffer)
                .ConstantBuffer("static_globals", staticGlobals)
                .AccelStruct("g_SceneTLAS", scene.tlas)
@@ -354,29 +410,42 @@ VirtualResourceHandle setupSkyVisibilityBakePass(FrameGraph& fg, RenderDevice* d
                .BufferSRV("g_Materials", scene.materials)
                .BufferSRV("g_GrassMaterials", scene.grassMaterials)
                .BufferSRV("g_TerrainMaterials", scene.terrainMaterials)
-               .BufferSRV("g_Variants", scene.variants)
-               .BufferUAV("u_SkyProbes", probes);
-            auto bindingSet = GetPassResourceCache().GetOrCreateBindingSet(bsb.Build(), s_bakeLayout, nvDevice);
+               .BufferSRV("g_Variants", scene.variants);
+            if (fine)
+            {
+                bsb.BufferSRV("g_SkyFineBrickCoords", fineCoords)
+                   .BufferUAV("u_SkyFineProbes", fineProbes);
+            }
+            else
+                bsb.BufferUAV("u_SkyProbes", probes);
+            auto bindingSet = GetPassResourceCache().GetOrCreateBindingSet(bsb.Build(), layout, nvDevice);
             if (!bindingSet)
                 return;
 
             cmdList->writeBuffer(data.constantBuffer, &data.constants, sizeof(data.constants));
             nvrhi::ComputeState cs;
-            cs.pipeline = s_bakePipeline;
+            cs.pipeline = pipeline;
             cs.bindings = { bindingSet };
             cs.addBindingSet(scene.textures);
             cmdList->setComputeState(cs);
             cmdList->dispatch((data.constants.count + 63) / 64, 1, 1);
-            data.grid->CommitBakeSlice(cmdList, data.constants.first, data.constants.count);
+            if (fine)
+                data.grid->CommitFineBakeSlice(cmdList, data.constants.first, data.constants.count);
+            else
+                data.grid->CommitBakeSlice(cmdList, data.constants.first, data.constants.count);
         });
-    return passData.probes;
+    out.probes = passData.probes;
+    out.probeBricks = passData.probeBricks;
+    out.fineProbes = passData.fineProbes;
+    return out;
 }
 
 SkyVisibilityInspection setupSkyVisibilityInspectPass(FrameGraph& fg, RenderDevice* device,
-    RTAccelStructManager* accelMgr, SkyVisibilityGrid& grid, VirtualResourceHandle probes,
+    RTAccelStructManager* accelMgr, SkyVisibilityGrid& grid, const SkyVisibilityFrame& skyProbes,
     VirtualResourceHandle depth, VirtualResourceHandle normal, VirtualResourceHandle material,
     VirtualResourceHandle lightingResult, const DeferredLightPassState* deferred, const LightingFrameState* lighting)
 {
+    const VirtualResourceHandle probes = skyProbes.probes;
     SkyVisibilityInspection result;
     if (ps_r_sky_probe_debug != 3)
         return result;
@@ -425,6 +494,10 @@ SkyVisibilityInspection setupSkyVisibilityInspectPass(FrameGraph& fg, RenderDevi
             data.normal = pb.read(normal, ResourceState::ShaderResource);
             data.material = pb.read(material, ResourceState::ShaderResource);
             data.probes = pb.read(probes, ResourceState::ShaderResource);
+            if (skyProbes.probeBricks.is_valid())
+                data.probeBricks = pb.read(skyProbes.probeBricks, ResourceState::ShaderResource);
+            if (skyProbes.fineProbes.is_valid())
+                data.fineProbes = pb.read(skyProbes.fineProbes, ResourceState::ShaderResource);
             if (lightingResult.is_valid())
                 pb.read(lightingResult, ResourceState::ShaderResource);
             if (variant)
@@ -446,6 +519,8 @@ SkyVisibilityInspection setupSkyVisibilityInspectPass(FrameGraph& fg, RenderDevi
             auto* nvDevice = data.device ? data.device->GetNVRHIDevice() : nullptr;
             auto* output = fg.GetPhysicalBuffer(data.output);
             auto* probes = fg.GetPhysicalBuffer(data.probes);
+            auto* probeBricks = data.probeBricks.is_valid() ? fg.GetPhysicalBuffer(data.probeBricks) : nullptr;
+            auto* fineProbes = data.fineProbes.is_valid() ? fg.GetPhysicalBuffer(data.fineProbes) : nullptr;
             auto* depth = fg.GetPhysicalTexture(data.depth);
             auto* normal = fg.GetPhysicalTexture(data.normal);
             auto* material = fg.GetPhysicalTexture(data.material);
@@ -472,6 +547,8 @@ SkyVisibilityInspection setupSkyVisibilityInspectPass(FrameGraph& fg, RenderDevi
                .Texture("g_GBufferNormal", normal)
                .Texture("g_GBufferMaterial", material)
                .BufferSRV("g_SkyProbes", probes)
+               .BufferSRV("g_SkyProbeBricks", probeBricks)
+               .BufferSRV("g_SkyFineProbes", fineProbes)
                .BufferUAV("u_SkyProbeInspection", output);
             if (tlas)
                 bsb.AccelStruct("g_SkyProbeTLAS", tlas);
@@ -634,10 +711,13 @@ bool ConsumeSkyVisibilityRebake()
 
 void ShutdownSkyVisibility()
 {
-    s_bakePipeline = nullptr;
-    s_bakeLayout = nullptr;
+    for (u32 variant = 0; variant < kBakeVariants; ++variant)
+    {
+        s_bakePipeline[variant] = nullptr;
+        s_bakeLayout[variant] = nullptr;
+        s_bakeAttempted[variant] = false;
+    }
     s_bakePlaceholder = nullptr;
-    s_bakeAttempted = false;
     for (u32 variant = 0; variant < kDebugVariants; ++variant)
     {
         s_debugPipeline[variant] = nullptr;

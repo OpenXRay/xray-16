@@ -55,6 +55,8 @@ public:
     framegraph::VirtualResourceHandle specular;
     framegraph::VirtualResourceHandle dfg;
     framegraph::VirtualResourceHandle probes;
+    framegraph::VirtualResourceHandle probeBricks;
+    framegraph::VirtualResourceHandle fineProbes;
     nvrhi::ITexture* texture = nullptr;
     u64 revision = 0;
     bool sourceReady = false;

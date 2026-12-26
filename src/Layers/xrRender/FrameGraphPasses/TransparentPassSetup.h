@@ -69,6 +69,8 @@ struct TransparentPassData {
     framegraph::VirtualResourceHandle skySpecular;
     framegraph::VirtualResourceHandle skyDFG;
     framegraph::VirtualResourceHandle skyProbes;
+    framegraph::VirtualResourceHandle skyProbeBricks;
+    framegraph::VirtualResourceHandle skyFineProbes;
     LocalShadowOutput localShadow;
     framegraph::VirtualResourceHandle depth;
     framegraph::VirtualResourceHandle color;
