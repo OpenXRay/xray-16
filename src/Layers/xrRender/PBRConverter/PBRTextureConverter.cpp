@@ -741,6 +741,16 @@ TextureInventory BuildTextureInventory(const TextureScanConfig& config) {
                     thmParams.Clear();
                     thmParams.Load(*thmReader);
                     FS.r_close(thmReader);
+                    {
+                        bool detActive = thmParams.detail_name.size() > 0 &&
+                            thmParams.flags.is_any(STextureParams::flDiffuseDetail | STextureParams::flBumpDetail);
+                        xr_string detLower = detActive ? thmParams.detail_name.c_str() : "";
+                        std::transform(detLower.begin(), detLower.end(), detLower.begin(), ::tolower);
+                        const float matVal = static_cast<float>(thmParams.material) + thmParams.material_weight;
+                        if ((detActive && detLower.find("metall") != xr_string::npos) || matVal >= 2.0f) {
+                            asset.thm_metal_prior = 1.0f;
+                        }
+                    }
                     if ((thmParams.bump_mode == STextureParams::tbmUse ||
                          thmParams.bump_mode == STextureParams::tbmUseParallax) &&
                         thmParams.bump_name.size() > 0) {
@@ -757,6 +767,7 @@ TextureInventory BuildTextureInventory(const TextureScanConfig& config) {
             if (!resolvedBump) {
                 TryResolveBump(base_name + "_bump");
             }
+            asset.has_authored_bump = asset.has_normal;
         }
     }
 
@@ -930,6 +941,7 @@ static xr_vector<u8> NearestNeighborUpscaleRGBA(
 struct DecompressedPair {
     xr_vector<u8> diffuseRGBA;
     xr_vector<u8> normalRGBA;
+    xr_vector<u8> heightGray;
     u32 width = 0;
     u32 height = 0;
     bool success = false;
@@ -964,6 +976,7 @@ static DecompressedPair DecompressAndPrepare(
                 errRGBA = NearestNeighborUpscaleRGBA(errRGBA, errWidth, errHeight, normalWidth, normalHeight);
             }
             const u32 pxCount = normalWidth * normalHeight;
+            result.heightGray.resize(pxCount);
             for (u32 i = 0; i < pxCount; ++i) {
                 const u32 p = i * 4;
                 const int nx = static_cast<int>(result.normalRGBA[p + 3]) + static_cast<int>(errRGBA[p + 0]) - 128;
@@ -972,6 +985,7 @@ static DecompressedPair DecompressAndPrepare(
                 result.normalRGBA[p + 3] = static_cast<u8>(std::clamp(nx, 0, 255));
                 result.normalRGBA[p + 2] = static_cast<u8>(std::clamp(ny, 0, 255));
                 result.normalRGBA[p + 1] = static_cast<u8>(std::clamp(nz, 0, 255));
+                result.heightGray[i] = errRGBA[p + 3];
             }
         }
     }
@@ -999,6 +1013,13 @@ static DecompressedPair DecompressAndPrepare(
         Msg("~ [PBRTextureConverter] Upscaling normal map: %ux%u → %ux%u",
             normalWidth, normalHeight, diffuseWidth, diffuseHeight);
         result.normalRGBA = NearestNeighborUpscaleRGBA(result.normalRGBA, normalWidth, normalHeight, diffuseWidth, diffuseHeight);
+        if (!result.heightGray.empty()) {
+            xr_vector<u8> upH(diffuseWidth * diffuseHeight);
+            for (u32 y = 0; y < diffuseHeight; ++y)
+                for (u32 x = 0; x < diffuseWidth; ++x)
+                    upH[y * diffuseWidth + x] = result.heightGray[(y * normalHeight / diffuseHeight) * normalWidth + (x * normalWidth / diffuseWidth)];
+            result.heightGray = std::move(upH);
+        }
     }
 
     result.width = diffuseWidth;
@@ -1012,11 +1033,12 @@ static ConvertedPBRTextures PackOutputs(PBRPipelineOutputs& outputs, const xr_ve
     result.width = width;
     result.height = height;
 
+    const bool applySig = !outputs.outputs_are_probabilities;
     xr_vector<u8> aiAlbedoRGB = outputs.albedo.ToImageData(false);
-    result.metallicData = outputs.metallic.ToImageData(true);
-    result.roughnessData = outputs.roughness.ToImageData(true);
-    result.aoData = outputs.ao.ToImageData(true);
-    result.parallaxData = outputs.parallax.ToImageData(true);
+    result.metallicData = outputs.metallic.ToImageData(applySig);
+    result.roughnessData = outputs.roughness.ToImageData(applySig);
+    result.aoData = outputs.ao.ToImageData(applySig);
+    result.parallaxData = outputs.parallax.ToImageData(applySig);
 
     const u32 pixelCount = width * height;
     result.albedoData.resize(pixelCount * 4);
@@ -1212,6 +1234,8 @@ struct PreparedTexture {
     resources::DDSData normalData;
     resources::DDSData normalErrorData;
     bool hasNormalError = false;
+    bool hasAuthoredBump = true;
+    float thmMetalPrior = 0.0f;
     u32 alphaRef;
 };
 
@@ -1417,6 +1441,8 @@ bool ConvertTexturesToPBR(
             prepared.albedo_path = asset.base_name + "_albedo.dds";
             prepared.diffuseData = std::move(diffuseData);
             prepared.normalData = std::move(normalData);
+            prepared.hasAuthoredBump = asset.has_authored_bump;
+            prepared.thmMetalPrior = asset.thm_metal_prior;
             if (asset.has_normal_error) {
                 xr_string err_vfs_path = StripDDSExtension(asset.normal_error.relative_path);
                 if (resources::DDSLoader::LoadFromFile(err_vfs_path.c_str(), prepared.normalErrorData)) {
@@ -1560,11 +1586,17 @@ bool ConvertTexturesToPBR(
             }
 
             if (!large) {
+                PBRProcessMetadata meta;
+                meta.has_bump = prepared.hasAuthoredBump;
+                meta.thm_metal_prior = prepared.thmMetalPrior;
+                meta.height_data = decompressed.heightGray.empty() ? nullptr : decompressed.heightGray.data();
+
                 PBRPipelineOutputs outputs = g_ai_pipeline->Process(
                     decompressed.diffuseRGBA.data(),
                     decompressed.normalRGBA.data(),
                     decompressed.width,
-                    decompressed.height
+                    decompressed.height,
+                    &meta
                 );
 
                 auto t_infer_end = std::chrono::high_resolution_clock::now();
