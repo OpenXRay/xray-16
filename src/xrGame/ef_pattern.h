@@ -40,7 +40,7 @@ private:
     u32 m_dwParameterCount;
     SEFHeader m_tEFHeader;
 
-    IC u32 dwfGetPatternIndex(u32* dwpTest, int iPatternIndex)
+    IC u32 dwfGetPatternIndex(const u32* dwpTest, int iPatternIndex) const
     {
         SPattern& tPattern = m_tpPatterns[iPatternIndex];
         u32 dwIndex = dwpTest[tPattern.dwaVariableIndexes[0]];
@@ -50,17 +50,21 @@ private:
         return (dwIndex + m_dwaPatternIndexes[iPatternIndex]);
     }
 
-    float ffEvaluate();
+    float ffEvaluate(const u32* variableValues) const;
 
 public:
     u32 m_dwVariableCount;
     u32 m_dwFunctionType;
     u32* m_dwaVariableTypes;
-    u32* m_dwaVariableValues;
 
     CPatternFunction(LPCSTR caEFFileName, CEF_Storage* storage);
     virtual ~CPatternFunction();
 
     virtual void vfLoadEF(LPCSTR caEFFileName);
-    virtual float ffGetValue();
+
+    template <typename P>
+    float ffGetValueImpl(const P& params) const;
+
+    virtual float ffGetValue(const CNonALifeParams& params) const;
+    virtual float ffGetValue(const CALifeParams& params) const;
 };

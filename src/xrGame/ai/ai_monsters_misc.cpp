@@ -31,35 +31,36 @@ bool bfGetActionSuccessProbability(GroupHierarchyHolder::MEMBER_REGISTRY& Member
 {
     int i = 0, j = 0, I = (int)Members.size(), J = (int)VisibleEnemies.size();
     xr_vector<const CEntityAlive*>::const_iterator II = VisibleEnemies.begin();
+    CNonALifeParams params;
     for (; (i < I) && (j < J);)
     {
-        ai().ef_storage().non_alife().member() = smart_cast<CEntityAlive*>(Members[i]);
-        if (!(ai().ef_storage().non_alife().member()) || !(ai().ef_storage().non_alife().member()->g_Alive()))
+        params.member() = smart_cast<CEntityAlive*>(Members[i]);
+        if (!(params.member()) || !(params.member()->g_Alive()))
         {
             ++i;
             continue;
         }
-        ai().ef_storage().non_alife().enemy() = *II;
-        if (!(ai().ef_storage().non_alife().enemy()) || !(ai().ef_storage().non_alife().enemy()->g_Alive()))
+        params.enemy() = *II;
+        if (!(params.enemy()) || !(params.enemy()->g_Alive()))
         {
             ++j;
             ++II;
             continue;
         }
-        float fProbability = fSuccessProbabilityFunction.ffGetValue() / 100.f, fCurrentProbability;
+        float fProbability = fSuccessProbabilityFunction.ffGetValue(params) / 100.f, fCurrentProbability;
         if (fProbability > fMinProbability)
         {
             fCurrentProbability = fProbability;
             for (++j; (i < I) && (j < J); ++j)
             {
-                ai().ef_storage().non_alife().enemy() = *II;
-                if (!(ai().ef_storage().non_alife().enemy()) || !(ai().ef_storage().non_alife().enemy()->g_Alive()))
+                params.enemy() = *II;
+                if (!(params.enemy()) || !(params.enemy()->g_Alive()))
                 {
                     ++j;
                     ++II;
                     continue;
                 }
-                fProbability = fSuccessProbabilityFunction.ffGetValue() / 100.f;
+                fProbability = fSuccessProbabilityFunction.ffGetValue(params) / 100.f;
                 if (fCurrentProbability * fProbability < fMinProbability)
                 {
                     ++i;
@@ -74,13 +75,13 @@ bool bfGetActionSuccessProbability(GroupHierarchyHolder::MEMBER_REGISTRY& Member
             fCurrentProbability = 1.0f - fProbability;
             for (++i; (i < I) && (j < J); ++i)
             {
-                ai().ef_storage().non_alife().member() = smart_cast<CEntityAlive*>(Members[i]);
-                if (!(ai().ef_storage().non_alife().member()) || !(ai().ef_storage().non_alife().member()->g_Alive()))
+                params.member() = smart_cast<CEntityAlive*>(Members[i]);
+                if (!(params.member()) || !(params.member()->g_Alive()))
                 {
                     ++i;
                     continue;
                 }
-                fProbability = 1.0f - fSuccessProbabilityFunction.ffGetValue() / 100.f;
+                fProbability = 1.0f - fSuccessProbabilityFunction.ffGetValue(params) / 100.f;
                 if (fCurrentProbability * fProbability < (1.f - fMinProbability))
                 {
                     ++II;
@@ -156,9 +157,9 @@ u32 dwfChooseAction(u32 dwActionRefreshRate, float fMinProbability0, float fMinP
                         Members.push_back(Group.members()[k]);
                 }
         }
-
-    ai().ef_storage().non_alife().member_item() = 0;
-    ai().ef_storage().non_alife().enemy_item() = 0;
+    CNonALifeParams params;
+    params.member_item() = 0;
+    params.enemy_item() = 0;
 
     WRITE_QUERY_TO_LOG("\nNew query");
     if (bfGetActionSuccessProbability(

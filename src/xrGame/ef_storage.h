@@ -7,7 +7,7 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #pragma once
-
+#include "ef_base.h"
 #define AI_MAX_EVALUATION_FUNCTION_COUNT 128
 
 class CGameObject;
@@ -49,57 +49,24 @@ class CEnemyMaxHealth;
 class CEnemyAnomalyType;
 class CEnemyDistanceToGraphPoint;
 
-template <typename T1, typename T2>
-class CEF_Params
-{
-private:
-    T1* m_member;
-    T1* m_enemy;
-    T2* m_member_item;
-    T2* m_enemy_item;
-
-public:
-    IC CEF_Params() { clear(); }
-    IC void clear()
-    {
-        m_member = 0;
-        m_enemy = 0;
-        m_member_item = 0;
-        m_enemy_item = 0;
-    }
-
-    IC T1*& member() { return (m_member); }
-    IC T1*& enemy() { return (m_enemy); }
-    IC T2*& member_item() { return (m_member_item); }
-    IC T2*& enemy_item() { return (m_enemy_item); }
-};
-
-typedef CEF_Params<const CEntityAlive, const CGameObject> CNonALifeParams;
-typedef CEF_Params<CSE_ALifeSchedulable, const CSE_ALifeObject> CALifeParams;
-
 class CEF_Storage;
 
 template <typename T>
 struct CEnemyFunction : public T
 {
     IC CEnemyFunction(CEF_Storage* storage) : T(storage) {}
+
     template <typename P>
-    IC float get_value(P& params)
+    IC float get_value(const P& params) const
     {
-        P save = params;
-        params.member() = params.enemy();
-        params.member_item() = params.enemy_item();
-        float value = T::ffGetValue();
-        params = save;
-        return (value);
+        P enemy_params;
+        enemy_params.member() = params.enemy();
+        enemy_params.member_item() = params.enemy_item();
+        return T::ffGetValue(enemy_params);
     }
 
-    virtual float ffGetValue()
-    {
-        if (this->ef_storage().non_alife().member())
-            return (get_value(this->ef_storage().non_alife()));
-        return (get_value(this->ef_storage().alife()));
-    }
+    virtual float ffGetValue(const CNonALifeParams& params) const { return get_value(params); }
+    virtual float ffGetValue(const CALifeParams& params) const { return get_value(params); }
 };
 
 class CEF_Storage
@@ -180,12 +147,7 @@ public:
     CEF_Storage();
     virtual ~CEF_Storage();
     CBaseFunction* function(LPCSTR function) const;
-    IC void alife_evaluation(bool value);
-    IC CNonALifeParams& non_alife();
-    IC CALifeParams& alife();
 
 private:
     DECLARE_SCRIPT_REGISTER_FUNCTION();
 };
-
-#include "ef_storage_inline.h"

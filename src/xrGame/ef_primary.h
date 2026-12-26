@@ -12,6 +12,19 @@
 
 class CDistanceFunction : public CBaseFunction
 {
+private:
+    template <typename P>
+    IC u32 dwfGetDiscreteValueImpl(const P& params, u32 dwDiscretizationValue) const
+    {
+        float fTemp = ffGetValue(params);
+        if (fTemp <= m_fMinResultValue)
+            return (0);
+        else if (fTemp >= m_fMaxResultValue)
+            return (dwDiscretizationValue - 1);
+        else
+            return (1);
+    }
+
 public:
     typedef CBaseFunction inherited;
 
@@ -24,17 +37,18 @@ public:
     };
 
     virtual ~CDistanceFunction() {}
-    virtual float ffGetValue();
 
-    virtual u32 dwfGetDiscreteValue(u32 dwDiscretizationValue)
+    virtual float ffGetValue(const CNonALifeParams& params) const;
+    virtual float ffGetValue(const CALifeParams& params) const;
+
+    virtual u32 dwfGetDiscreteValue(const CNonALifeParams& params, u32 dwDiscretizationValue = 2) const
     {
-        float fTemp = ffGetValue();
-        if (fTemp <= m_fMinResultValue)
-            return (0);
-        else if (fTemp >= m_fMaxResultValue)
-            return (dwDiscretizationValue - 1);
-        else
-            return (1);
+        return dwfGetDiscreteValueImpl(params, dwDiscretizationValue);
+    }
+
+    virtual u32 dwfGetDiscreteValue(const CALifeParams& params, u32 dwDiscretizationValue = 2) const
+    {
+        return dwfGetDiscreteValueImpl(params, dwDiscretizationValue);
     }
 };
 
@@ -51,7 +65,11 @@ public:
         OUT_MESSAGE("* Evaluation function \"%s\" is successfully initalized", m_caName);
     };
 
-    virtual float ffGetValue();
+    virtual float ffGetValue(const CNonALifeParams& params) const;
+    virtual float ffGetValue(const CALifeParams& params) const;
+
+    virtual u32 dwfGetDiscreteValue(const CNonALifeParams& params, u32 dwDiscretizationValue = 2) const;
+    virtual u32 dwfGetDiscreteValue(const CALifeParams& params, u32 dwDiscretizationValue = 2) const;
 };
 
 class CPersonalMoraleFunction : public CBaseFunction
@@ -68,7 +86,8 @@ public:
     };
 
     virtual ~CPersonalMoraleFunction() {}
-    virtual float ffGetValue();
+    virtual float ffGetValue(const CNonALifeParams& params) const;
+    virtual float ffGetValue(const CALifeParams& params) const;
 };
 
 class CPersonalCreatureTypeFunction : public CBaseFunction
@@ -85,7 +104,8 @@ public:
     };
 
     virtual ~CPersonalCreatureTypeFunction() {}
-    virtual float ffGetValue();
+    virtual float ffGetValue(const CNonALifeParams& params) const;
+    virtual float ffGetValue(const CALifeParams& params) const;
 };
 
 class CPersonalWeaponTypeFunction : public CBaseFunction
@@ -102,9 +122,12 @@ public:
     };
 
     virtual ~CPersonalWeaponTypeFunction() {}
-    u32 dwfGetWeaponType();
-    float ffGetTheBestWeapon();
-    virtual float ffGetValue();
+    u32 dwfGetWeaponType(const CNonALifeParams& params) const;
+    u32 dwfGetWeaponType(const CALifeParams& params) const;
+    float ffGetTheBestWeapon(const CNonALifeParams& params) const;
+    float ffGetTheBestWeapon(const CALifeParams& params) const;
+    virtual float ffGetValue(const CNonALifeParams& params) const;
+    virtual float ffGetValue(const CALifeParams& params) const;
 };
 
 class CPersonalAccuracyFunction : public CBaseFunction
@@ -121,7 +144,8 @@ public:
     };
 
     virtual ~CPersonalAccuracyFunction() {}
-    virtual float ffGetValue();
+    virtual float ffGetValue(const CNonALifeParams& params) const;
+    virtual float ffGetValue(const CALifeParams& params) const;
 };
 
 class CPersonalIntelligenceFunction : public CBaseFunction
@@ -138,7 +162,8 @@ public:
     };
 
     virtual ~CPersonalIntelligenceFunction() {}
-    virtual float ffGetValue();
+    virtual float ffGetValue(const CNonALifeParams& params) const;
+    virtual float ffGetValue(const CALifeParams& params) const;
 };
 
 class CPersonalRelationFunction : public CBaseFunction
@@ -155,7 +180,8 @@ public:
     };
 
     virtual ~CPersonalRelationFunction() {}
-    virtual float ffGetValue();
+    virtual float ffGetValue(const CNonALifeParams& params) const;
+    virtual float ffGetValue(const CALifeParams& params) const;
 };
 
 class CPersonalGreedFunction : public CBaseFunction
@@ -172,7 +198,8 @@ public:
     };
 
     virtual ~CPersonalGreedFunction() {}
-    virtual float ffGetValue();
+    virtual float ffGetValue(const CNonALifeParams& params) const;
+    virtual float ffGetValue(const CALifeParams& params) const;
 };
 
 class CPersonalAggressivenessFunction : public CBaseFunction
@@ -189,7 +216,8 @@ public:
     };
 
     virtual ~CPersonalAggressivenessFunction() {}
-    virtual float ffGetValue();
+    virtual float ffGetValue(const CNonALifeParams& params) const;
+    virtual float ffGetValue(const CALifeParams& params) const;
 };
 
 class CEnemyMoraleFunction : public CBaseFunction
@@ -206,7 +234,8 @@ public:
     };
 
     virtual ~CEnemyMoraleFunction() {}
-    virtual float ffGetValue();
+    virtual float ffGetValue(const CNonALifeParams& params) const;
+    virtual float ffGetValue(const CALifeParams& params) const;
 };
 
 class CEnemyEquipmentCostFunction : public CBaseFunction
@@ -223,7 +252,8 @@ public:
     };
 
     virtual ~CEnemyEquipmentCostFunction() {}
-    virtual float ffGetValue();
+    virtual float ffGetValue(const CNonALifeParams& params) const;
+    virtual float ffGetValue(const CALifeParams& params) const;
 };
 
 class CEnemyRukzakWeightFunction : public CBaseFunction
@@ -240,7 +270,8 @@ public:
     };
 
     virtual ~CEnemyRukzakWeightFunction() {}
-    virtual float ffGetValue();
+    virtual float ffGetValue(const CNonALifeParams& params) const;
+    virtual float ffGetValue(const CALifeParams& params) const;
 };
 
 class CEnemyAnomalityFunction : public CBaseFunction
@@ -257,7 +288,8 @@ public:
     };
 
     virtual ~CEnemyAnomalityFunction() {}
-    virtual float ffGetValue();
+    virtual float ffGetValue(const CNonALifeParams& params) const;
+    virtual float ffGetValue(const CALifeParams& params) const;
 };
 
 class CGraphPointType0 : public CBaseFunction
@@ -274,7 +306,8 @@ public:
     };
 
     virtual ~CGraphPointType0() {}
-    virtual float ffGetValue();
+    virtual float ffGetValue(const CNonALifeParams& params) const;
+    virtual float ffGetValue(const CALifeParams& params) const;
 };
 
 class CPersonalEyeRange : public CBaseFunction
@@ -291,7 +324,8 @@ public:
     };
 
     virtual ~CPersonalEyeRange() {}
-    virtual float ffGetValue();
+    virtual float ffGetValue(const CNonALifeParams& params) const;
+    virtual float ffGetValue(const CALifeParams& params) const;
 };
 
 class CPersonalMaxHealth : public CBaseFunction
@@ -308,8 +342,10 @@ public:
     };
 
     virtual ~CPersonalMaxHealth() {}
-    virtual float ffGetValue();
-    virtual u32 dwfGetDiscreteValue(u32 dwDiscretizationValue = 1);
+    virtual float ffGetValue(const CNonALifeParams& params) const;
+    virtual float ffGetValue(const CALifeParams& params) const;
+    virtual u32 dwfGetDiscreteValue(const CNonALifeParams& params, u32 dwDiscretizationValue = 1) const;
+    virtual u32 dwfGetDiscreteValue(const CALifeParams& params, u32 dwDiscretizationValue = 1) const;
 };
 
 class CEquipmentType : public CBaseFunction
@@ -326,7 +362,8 @@ public:
     };
 
     virtual ~CEquipmentType() {}
-    virtual float ffGetValue();
+    virtual float ffGetValue(const CNonALifeParams& params) const;
+    virtual float ffGetValue(const CALifeParams& params) const;
 };
 
 class CItemDeterioration : public CBaseFunction
@@ -343,7 +380,8 @@ public:
     };
 
     virtual ~CItemDeterioration() {}
-    virtual float ffGetValue();
+    virtual float ffGetValue(const CNonALifeParams& params) const;
+    virtual float ffGetValue(const CALifeParams& params) const;
 };
 
 class CEquipmentPreference : public CBaseFunction
@@ -360,7 +398,8 @@ public:
     };
 
     virtual ~CEquipmentPreference() {}
-    virtual float ffGetValue();
+    virtual float ffGetValue(const CNonALifeParams& params) const;
+    virtual float ffGetValue(const CALifeParams& params) const;
 };
 
 class CMainWeaponType : public CBaseFunction
@@ -377,7 +416,8 @@ public:
     };
 
     virtual ~CMainWeaponType() {}
-    virtual float ffGetValue();
+    virtual float ffGetValue(const CNonALifeParams& params) const;
+    virtual float ffGetValue(const CALifeParams& params) const;
 };
 
 class CMainWeaponPreference : public CBaseFunction
@@ -394,7 +434,8 @@ public:
     };
 
     virtual ~CMainWeaponPreference() {}
-    virtual float ffGetValue();
+    virtual float ffGetValue(const CNonALifeParams& params) const;
+    virtual float ffGetValue(const CALifeParams& params) const;
 };
 
 class CItemValue : public CBaseFunction
@@ -411,7 +452,8 @@ public:
     };
 
     virtual ~CItemValue() {}
-    virtual float ffGetValue();
+    virtual float ffGetValue(const CNonALifeParams& params) const;
+    virtual float ffGetValue(const CALifeParams& params) const;
 };
 
 class CWeaponAmmoCount : public CBaseFunction
@@ -428,8 +470,10 @@ public:
     };
 
     virtual ~CWeaponAmmoCount() {}
-    virtual float ffGetValue();
-    virtual u32 dwfGetDiscreteValue(u32 dwDiscretizationValue = 1);
+    virtual float ffGetValue(const CNonALifeParams& params) const;
+    virtual float ffGetValue(const CALifeParams& params) const;
+    virtual u32 dwfGetDiscreteValue(const CNonALifeParams& params, u32 dwDiscretizationValue = 1) const;
+    virtual u32 dwfGetDiscreteValue(const CALifeParams& params, u32 dwDiscretizationValue = 1) const;
 };
 
 class CEnemyAnomalyType : public CBaseFunction
@@ -446,7 +490,8 @@ public:
     };
 
     virtual ~CEnemyAnomalyType() {}
-    virtual float ffGetValue();
+    virtual float ffGetValue(const CNonALifeParams& params) const;
+    virtual float ffGetValue(const CALifeParams& params) const;
 };
 
 class CDetectorType : public CBaseFunction
@@ -463,7 +508,8 @@ public:
     };
 
     virtual ~CDetectorType() {}
-    virtual float ffGetValue();
+    virtual float ffGetValue(const CNonALifeParams& params) const;
+    virtual float ffGetValue(const CALifeParams& params) const;
 };
 
 class CEnemyDistanceToGraphPoint : public CBaseFunction
@@ -480,5 +526,6 @@ public:
     };
 
     virtual ~CEnemyDistanceToGraphPoint() {}
-    virtual float ffGetValue();
+    virtual float ffGetValue(const CNonALifeParams& params) const;
+    virtual float ffGetValue(const CALifeParams& params) const;
 };
