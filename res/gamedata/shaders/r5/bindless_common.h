@@ -22,18 +22,26 @@ struct MaterialData
     float alphaRef;
     uint flags;
     uint shaderVariant;
+    uint bumpErrorIndex;
+    uint _pad0;
+    uint _pad1;
+    uint _pad2;
 };
 
-#define MAT_FLAG_ALPHA_TEST    (1 << 0)
-#define MAT_FLAG_EMISSIVE      (1 << 2)
-#define MAT_FLAG_HAS_DETAIL    (1 << 3)
-#define MAT_FLAG_HAS_NORMAL    (1 << 4)
-#define MAT_FLAG_HAS_PBR       (1 << 5)
-#define MAT_FLAG_TERRAIN       (1 << 6)
-#define MAT_FLAG_HAS_PBR_LAYER (1 << 7)
-#define MAT_FLAG_ALPHA_BLEND   (1 << 8)
-#define MAT_FLAG_WATER         (1 << 9)
-#define MAT_FLAG_FOLIAGE       (1 << 10)
+#define MAT_FLAG_ALPHA_TEST     (1 << 0)
+#define MAT_FLAG_EMISSIVE       (1 << 2)
+#define MAT_FLAG_HAS_DETAIL     (1 << 3)
+#define MAT_FLAG_HAS_NORMAL     (1 << 4)
+#define MAT_FLAG_HAS_PBR        (1 << 5)
+#define MAT_FLAG_TERRAIN        (1 << 6)
+#define MAT_FLAG_HAS_PBR_LAYER  (1 << 7)
+#define MAT_FLAG_ALPHA_BLEND    (1 << 8)
+#define MAT_FLAG_WATER          (1 << 9)
+#define MAT_FLAG_FOLIAGE        (1 << 10)
+#define MAT_FLAG_HAS_BUMP_ERROR (1 << 11)
+#define MAT_FLAG_THM_MAT_SHIFT  12u
+#define MAT_FLAG_THM_MAT_MASK   (3u << 12)
+#define MAT_FLAG_HAS_THM_MAT    (1 << 14)
 
 struct TerrainMaterialData
 {
@@ -140,6 +148,7 @@ struct BumpSample
 {
     float3 normal;
     float gloss;
+    float rawGloss;
     float variance;
 };
 
@@ -150,8 +159,33 @@ BumpSample DecodeBump(float4 Nu)
     BumpSample result;
     result.normal = (len > 1e-4) ? (n / len) : float3(0.0, 0.0, 1.0);
     result.gloss = Nu.r * Nu.r;
+    result.rawGloss = Nu.r;
     result.variance = (1.0 - min(len, 1.0)) / max(len, 1e-4);
     return result;
+}
+
+BumpSample DecodeBumpCorrected(float4 Nu, float4 NuE)
+{
+    // X-Ray _bump# stores DXT5 normal quantization error centered at 0.5 in RGB.
+    float3 n = (float3(Nu.a, Nu.b, Nu.g) + NuE.rgb - 1.0) * 2.0;
+    float len = length(n);
+    BumpSample result;
+    result.normal = (len > 1e-4) ? (n / len) : float3(0.0, 0.0, 1.0);
+    result.gloss = Nu.r * Nu.r;
+    result.rawGloss = Nu.r;
+    result.variance = (1.0 - min(len, 1.0)) / max(len, 1e-4);
+    return result;
+}
+
+float LegacyBumpRoughness(float rawR, uint matFlags)
+{
+    if (rawR <= 1e-4)
+        return 1.0;
+    // Legacy X-Ray .thm material slice 0 uses half-strength Blinn specular (c = 0.5).
+    float c = ((matFlags & MAT_FLAG_HAS_THM_MAT) != 0u &&
+        (((matFlags & MAT_FLAG_THM_MAT_MASK) >> MAT_FLAG_THM_MAT_SHIFT) == 0u)) ? 0.5 : 1.0;
+    // Peak-matched GGX roughness: D_GGX(0) ~ 1 / (pi * r^4) matched to legacy R^2 * c.
+    return clamp(sqrt(0.1 / max(rawR * sqrt(c), 1e-4)), 0.3, 1.0);
 }
 
 static const float4 BUMP_FLAT = float4(0.0, 1.0, 0.5, 0.5);
@@ -161,7 +195,13 @@ BumpSample SampleNormal(MaterialData mat, float2 uv)
 {
     if (mat.normalIndex == INVALID_TEXTURE_INDEX)
         return DecodeBump(BUMP_FLAT);
-    return DecodeBump(GetBindlessTexture(mat.normalIndex).Sample(smp_linear, uv));
+    float4 Nu = GetBindlessTexture(mat.normalIndex).Sample(smp_linear, uv);
+    if (mat.bumpErrorIndex != INVALID_TEXTURE_INDEX)
+    {
+        float4 NuE = GetBindlessTexture(mat.bumpErrorIndex).Sample(smp_linear, uv);
+        return DecodeBumpCorrected(Nu, NuE);
+    }
+    return DecodeBump(Nu);
 }
 
 float4 SampleDetail(MaterialData mat, float2 uv)

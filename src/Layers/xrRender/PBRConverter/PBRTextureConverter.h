@@ -20,10 +20,12 @@ struct LegacyTextureAsset {
     FileLocation specular;
     FileLocation gloss;
     FileLocation normal;
+    FileLocation normal_error;
 
     bool has_specular = false;
     bool has_gloss = false;
     bool has_normal = false;
+    bool has_normal_error = false;
 
     u32 diffuse_width = 0;
     u32 diffuse_height = 0;
