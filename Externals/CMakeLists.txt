@@ -70,6 +70,10 @@ else()
     set(NVRHI_WITH_DX11 OFF CACHE BOOL "No D3D11 off-Windows")
     set(NVRHI_WITH_DX12 OFF CACHE BOOL "No D3D12 off-Windows")
     set(NVRHI_WITH_VULKAN ON CACHE BOOL "Enable Vulkan backend")
+    # NVRHI Vulkan's RTXMU integration has a use-after-free in rtxmu::VkAccelStructManager::PostBuildRelease
+    # when dynamic BLASes (grass/skinned) are destroyed while their rtxmuId is still queued in
+    # rtxmuBuildIds / asBuildsCompleted / rtxmuCompactionIds.
+    set(NVRHI_WITH_RTXMU OFF CACHE BOOL "Disable RTXMU on Vulkan due to NVRHI PostBuildRelease UAF" FORCE)
 endif()
 set(NVRHI_WITH_VALIDATION ON CACHE BOOL "Enable validation layer for development")
 set(NVRHI_INSTALL OFF CACHE BOOL "Disable NVRHI install rules")
