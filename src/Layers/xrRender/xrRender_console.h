@@ -23,6 +23,7 @@ enum
     ssao_mode_default,
     ssao_mode_hdao,
     ssao_mode_hbao,
+    ssao_mode_gtao,
 };
 
 extern ECORE_API u32 ps_r_sun_quality; //	=	0;
@@ -247,7 +248,16 @@ extern ECORE_API float ps_r_exposure_max_ev;
 extern ECORE_API float ps_r_exposure_speed_up;
 extern ECORE_API float ps_r_exposure_speed_down;
 extern ECORE_API float ps_r_bloom_intensity;
+extern ECORE_API int   ps_r_mfx;
+extern ECORE_API float ps_r_mfx_scale;
+extern ECORE_API int   ps_r_mfx_denoise;
+extern ECORE_API int   ps_r_mfx_framegen;
+extern ECORE_API int   ps_r_mfx_flip;
 extern ECORE_API int   ps_r_hdr_output;
+extern ECORE_API int   ps_r_volumetric_fog;
+extern ECORE_API int   ps_r_volumetric_lights;
+extern ECORE_API float ps_r_fog_density;
+extern ECORE_API int   ps_r_local_ibl;
 extern ECORE_API float ps_r_hdr_paper_white;
 extern ECORE_API float ps_r_hdr_peak;
 extern ECORE_API float ps_r_sky_energy;
@@ -318,6 +328,11 @@ extern ECORE_API float ps_r_smoke_max_width;
 extern ECORE_API float ps_r_smoke_gravity;
 extern ECORE_API float ps_r_smoke_buoyancy;
 extern ECORE_API float ps_r_smoke_turbulence;
+
+extern ECORE_API int   ps_r_taa;
+extern ECORE_API float ps_r_taa_sharpness;
+extern ECORE_API float ps_r_ao_intensity;
+extern ECORE_API float ps_r_ao_radius;
 
 extern void xrRender_initconsole();
 }

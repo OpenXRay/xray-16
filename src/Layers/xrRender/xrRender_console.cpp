@@ -83,13 +83,14 @@ const xr_token qsmapsize_token[] =
     { nullptr, 0 }
 };
 
-u32 ps_r_ssao_mode = ssao_mode_default;
+u32 ps_r_ssao_mode = ssao_mode_gtao;
 const xr_token qssao_mode_token[] =
 {
     { "disabled", ssao_mode_off },
     { "default",  ssao_mode_default },
     { "hdao",     ssao_mode_hdao },
     { "hbao",     ssao_mode_hbao },
+    { "gtao",     ssao_mode_gtao },
     { nullptr,    0 }
 };
 
@@ -193,7 +194,7 @@ float ps_r2_ssaLOD_A = 64.f;
 float ps_r2_ssaLOD_B = 48.f;
 
 // R2-specific
-Flags32 ps_r2_ls_flags = {R2FLAG_SUN
+Flags32 ps_r2_ls_flags = {R2FLAG_SUN | R2FLAG_SUN_DETAILS
     //| R2FLAG_SUN_IGNORE_PORTALS
     | R2FLAG_EXP_DONT_TEST_UNSHADOWED | R2FLAG_USE_NVSTENCIL | R2FLAG_EXP_SPLIT_SCENE | R2FLAG_EXP_MT_CALC |
     R3FLAG_DYN_WET_SURF | R3FLAG_VOLUMETRIC_SMOKE
@@ -297,15 +298,28 @@ u32   ps_r_tonemap             = 1;
 const xr_token r_tonemap_token[] = {{"none", 0}, {"neutral", 1}, {"agx", 2}, {"aces", 3}, {nullptr, 0}};
 int   ps_r_exposure_auto       = 1;
 float ps_r_exposure_compensation = 0.0f;
-float ps_r_exposure_min_ev     = -2.0f;
-float ps_r_exposure_max_ev     = 1.0f;
+float ps_r_exposure_min_ev     = -1.5f;
+float ps_r_exposure_max_ev     = 2.5f;
 float ps_r_exposure_speed_up   = 1.0f;
 float ps_r_exposure_speed_down = 3.0f;
 float ps_r_bloom_intensity     = 0.04f;
+int   ps_r_mfx                 = 1; // MetalFX temporal upscaling
+float ps_r_mfx_scale           = 1.5f; // display size / render size
+int   ps_r_mfx_denoise         = 1; // MetalFX denoiser replaces the RTGI SVGF filter
+int   ps_r_mfx_framegen        = 0; // MetalFX frame interpolation
+int   ps_r_mfx_flip            = 0; // debug: 1 flip jitter X, 2 flip jitter Y, 4 negate motion
+int   ps_r_taa                 = 1; // Native TAA (independent of upscalers)
+float ps_r_taa_sharpness       = 0.25f;
+float ps_r_ao_intensity        = 1.0f;
+float ps_r_ao_radius           = 1.25f;
 int   ps_r_hdr_output          = 0;
+int   ps_r_volumetric_fog      = 1;
+int   ps_r_volumetric_lights   = 1;
+float ps_r_fog_density         = 1.0f;
+int   ps_r_local_ibl           = 1;
 float ps_r_hdr_paper_white     = 1.0f;
 float ps_r_hdr_peak            = 0.0f;
-float ps_r_sky_energy          = 1.0f;
+float ps_r_sky_energy          = 1.5f;
 float ps_r_sky_ground_albedo   = 0.25f;
 int   ps_r_sky_ibl             = 1;
 int   ps_r_vis_debug           = 0;
@@ -332,10 +346,10 @@ int   ps_r_vsm_mark_half       = 1;
 float ps_r_vsm_bias            = 0.0003f;
 float ps_r_vsm_bias_dyn        = 0.00002f;
 float ps_r_vsm_bias_min        = 0.00003f;
-int   ps_r_vsm_soft            = 8;
-int   ps_r_vsm_soft_search     = 4;
-float ps_r_vsm_soft_angle      = 0.2f;
-float ps_r_vsm_soft_range      = 15.0f;
+int   ps_r_vsm_soft            = 10;
+int   ps_r_vsm_soft_search     = 5;
+float ps_r_vsm_soft_angle      = 0.50f;
+float ps_r_vsm_soft_range      = 32.0f;
 float ps_r_vsm_soft_clamp      = 0.28f;
 int   ps_r_vsm_cache           = 1;
 int   ps_r_vsm_refresh_budget  = 16;
@@ -501,6 +515,27 @@ public:
     virtual void Execute(LPCSTR /*args*/) { xray::render::fg::passes::RequestSkyVisibilityRebake(); }
 };
 
+class CCC_HdrOutput : public CCC_Integer
+{
+public:
+    CCC_HdrOutput(LPCSTR N, int* V, int _min, int _max) : CCC_Integer(N, V, _min, _max) {}
+    void Info(TInfo& I) override { xr_strcpy(I, "0 SDR swapchain, 1 HDR/EDR swapchain"); }
+};
+
+class CCC_HdrPaperWhite : public CCC_Float
+{
+public:
+    CCC_HdrPaperWhite(LPCSTR N, float* V, float _min, float _max) : CCC_Float(N, V, _min, _max) {}
+    void Info(TInfo& I) override { xr_strcpy(I, "SDR/UI brightness, 1 = display SDR white"); }
+};
+
+class CCC_HdrPeak : public CCC_Float
+{
+public:
+    CCC_HdrPeak(LPCSTR N, float* V, float _min, float _max) : CCC_Float(N, V, _min, _max) {}
+    void Info(TInfo& I) override { xr_strcpy(I, "highlight ceiling; 0 = display EDR headroom"); }
+};
+
 class CCC_SSAO_Mode : public CCC_Token
 {
 public:
@@ -551,6 +586,18 @@ public:
             ps_r2_ls_flags_ext.set(R2FLAGEXT_SSAO_HBAO, 1);
             ps_r2_ls_flags_ext.set(R2FLAGEXT_SSAO_HDAO, 0);
             ps_r2_ls_flags_ext.set(R2FLAGEXT_SSAO_OPT_DATA, 1);
+            break;
+        }
+        case ssao_mode_gtao:
+        {
+            if (ps_r_ssao == 0)
+            {
+                ps_r_ssao = 3;
+            }
+            ps_r2_ls_flags_ext.set(R2FLAGEXT_SSAO_HBAO, 0);
+            ps_r2_ls_flags_ext.set(R2FLAGEXT_SSAO_HDAO, 0);
+            ps_r2_ls_flags_ext.set(R2FLAGEXT_SSAO_OPT_DATA, 0);
+            ps_r2_ls_flags_ext.set(R2FLAGEXT_SSAO_HALF_DATA, 0);
             break;
         }
         }
@@ -1056,6 +1103,7 @@ void xrRender_initconsole()
     CMD4(CCC_Float, "r_rt_gi_intensity", &ps_r_rt_gi_intensity, 0.0f, 4.0f);
     CMD4(CCC_Integer, "r_rt_gi_bounces", &ps_r_rt_gi_bounces, 1, 16);
     CMD4(CCC_Integer, "r_rt_gi_samples", &ps_r_rt_gi_samples, 1, 8);
+    CMD4(CCC_Integer, "r_rt_gi_scale", &ps_r_rt_gi_scale, 0, 4);
     CMD4(CCC_Float, "r_rt_gi_ray_distance", &ps_r_rt_gi_ray_distance, 1.0f, 10000.0f);
     CMD4(CCC_Float, "r_rt_scene_radius", &ps_r_rt_scene_radius, 1.0f, 10000.0f);
     CMD4(CCC_Float, "r_rt_grass_radius", &ps_r_rt_grass_radius, 0.0f, 256.0f);
@@ -1091,9 +1139,22 @@ void xrRender_initconsole()
     CMD4(CCC_Float, "r_exposure_speed_up", &ps_r_exposure_speed_up, 0.05f, 20.0f);
     CMD4(CCC_Float, "r_exposure_speed_down", &ps_r_exposure_speed_down, 0.05f, 20.0f);
     CMD4(CCC_Float, "r_bloom_intensity", &ps_r_bloom_intensity, 0.0f, 1.0f);
-    CMD4(CCC_Integer, "r_hdr_output", &ps_r_hdr_output, 0, 1);
-    CMD4(CCC_Float, "r_hdr_paper_white", &ps_r_hdr_paper_white, 0.25f, 4.0f);
-    CMD4(CCC_Float, "r_hdr_peak", &ps_r_hdr_peak, 0.0f, 64.0f);
+    CMD4(CCC_Integer, "r_mfx", &ps_r_mfx, 0, 1);
+    CMD4(CCC_Float, "r_mfx_scale", &ps_r_mfx_scale, 1.0f, 3.0f);
+    CMD4(CCC_Integer, "r_mfx_denoise", &ps_r_mfx_denoise, 0, 1);
+    CMD4(CCC_Integer, "r_mfx_framegen", &ps_r_mfx_framegen, 0, 1);
+    CMD4(CCC_Integer, "r_mfx_flip", &ps_r_mfx_flip, 0, 7);
+    CMD4(CCC_Integer, "r_taa", &ps_r_taa, 0, 1);
+    CMD4(CCC_Float, "r_taa_sharpness", &ps_r_taa_sharpness, 0.0f, 1.0f);
+    CMD4(CCC_Float, "r_ao_intensity", &ps_r_ao_intensity, 0.0f, 2.0f);
+    CMD4(CCC_Float, "r_ao_radius", &ps_r_ao_radius, 0.2f, 5.0f);
+    CMD4(CCC_HdrOutput, "r_hdr_output", &ps_r_hdr_output, 0, 1);
+    CMD4(CCC_HdrPaperWhite, "r_hdr_paper_white", &ps_r_hdr_paper_white, 0.25f, 4.0f);
+    CMD4(CCC_HdrPeak, "r_hdr_peak", &ps_r_hdr_peak, 0.0f, 64.0f);
+    CMD4(CCC_Integer, "r_volumetric_fog", &ps_r_volumetric_fog, 0, 1);
+    CMD4(CCC_Integer, "r_volumetric_lights", &ps_r_volumetric_lights, 0, 1);
+    CMD4(CCC_Float, "r_fog_density", &ps_r_fog_density, 0.0f, 4.0f);
+    CMD4(CCC_Integer, "r_local_ibl", &ps_r_local_ibl, 0, 1);
     CMD4(CCC_Float, "r_sky_energy", &ps_r_sky_energy, 0.0f, 128.0f);
     CMD4(CCC_Float, "r_sky_ground_albedo", &ps_r_sky_ground_albedo, 0.0f, 1.0f);
     CMD4(CCC_Integer, "r_sky_ibl", &ps_r_sky_ibl, 0, 1);

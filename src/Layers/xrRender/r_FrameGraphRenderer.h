@@ -430,6 +430,20 @@ private:
 
     nvrhi::TextureHandle m_sceneDepth;
     fg::RenderView m_mainView;
+    // Internal resolution and projection jitter for MetalFX temporal upscaling.
+    struct UpscaleFrame
+    {
+        bool active = false;       // external spatial/temporal upscaler active (e.g. MetalFX; never active at native 1.0x)
+        bool taaActive = false;    // native TAA active (decoupled from upscalers)
+        bool jitterActive = false; // camera projection jitter active (either upscaler or native TAA)
+        u32 renderWidth = 0, renderHeight = 0, displayWidth = 0, displayHeight = 0;
+        float jitterX = 0.0f, jitterY = 0.0f;
+        float prevJitterX = 0.0f, prevJitterY = 0.0f;
+        u32 sequence = 0;
+        Fmatrix project = Fidentity, viewProj = Fidentity, invViewProj = Fidentity;
+    };
+    UpscaleFrame m_upscale;
+    bool m_framegenFollowup = false;
 
 
     nvrhi::TextureHandle m_inspectorPreview;
@@ -507,6 +521,7 @@ private:
     static bool ShadowCasterMayReachView(const ShadowCasterRegion& region, const Fsphere& bounds);
 
     void SetupFrame();
+    void PrepareUpscale();
 
     struct FrameSetup;
     void SetupFrameGraphPasses();

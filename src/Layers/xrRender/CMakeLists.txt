@@ -115,6 +115,18 @@ target_sources(xrRender PRIVATE
     FrameGraphPasses/DecalPassSetup.cpp
     FrameGraphPasses/DistortionApplyPassSetup.h
     FrameGraphPasses/DistortionApplyPassSetup.cpp
+    FrameGraphPasses/FogApplyPassSetup.h
+    FrameGraphPasses/FogApplyPassSetup.cpp
+    FrameGraphPasses/VolumetricPassSetup.h
+    FrameGraphPasses/VolumetricPassSetup.cpp
+    FrameGraphPasses/FxaaPassSetup.h
+    FrameGraphPasses/FxaaPassSetup.cpp
+    FrameGraphPasses/TaaPassSetup.h
+    FrameGraphPasses/TaaPassSetup.cpp
+    FrameGraphPasses/AoPassSetup.h
+    FrameGraphPasses/AoPassSetup.cpp
+    FrameGraphPasses/GlowPassSetup.h
+    FrameGraphPasses/GlowPassSetup.cpp
     FrameGraphPasses/BloomPassSetup.h
     FrameGraphPasses/BloomPassSetup.cpp
     FrameGraphPasses/DisplayPassSetup.h
@@ -148,6 +160,8 @@ target_sources(xrRender PRIVATE
     FrameGraphPasses/MotionVectorPassSetup.cpp
     FrameGraphPasses/ReSTIRGIPassSetup.h
     FrameGraphPasses/ReSTIRGIPassSetup.cpp
+    FrameGraphPasses/MetalFXPassSetup.h
+    FrameGraphPasses/MetalFXPassSetup.cpp
     FrameGraphPasses/WorldCachePassSetup.h
     FrameGraphPasses/WorldCachePassSetup.cpp
     FrameGraphPasses/SkyVisibilityPassSetup.h
@@ -380,10 +394,12 @@ if(APPLE AND NVRHI_WITH_METAL3)
     target_sources(xrRender PRIVATE
         Backend/MetalBackend.h
         Backend/MetalBackend.mm
+        Backend/MetalFXBridge.h
+        Backend/MetalFXBridge.mm
         Backend/MetalPresentation.h
         Backend/MetalPresentation.cpp
     )
-    set_source_files_properties(Backend/MetalBackend.mm PROPERTIES
+    set_source_files_properties(Backend/MetalBackend.mm Backend/MetalFXBridge.mm PROPERTIES
         COMPILE_OPTIONS "-fobjc-arc"
         SKIP_PRECOMPILE_HEADERS ON
         SKIP_UNITY_BUILD_INCLUSION ON
@@ -410,12 +426,14 @@ if(APPLE AND NVRHI_WITH_METAL3)
     find_library(XRAY_QUARTZCORE_FRAMEWORK QuartzCore REQUIRED)
     find_library(XRAY_COREGRAPHICS_FRAMEWORK CoreGraphics REQUIRED)
     find_library(XRAY_APPKIT_FRAMEWORK AppKit REQUIRED)
+    find_library(XRAY_METALFX_FRAMEWORK MetalFX REQUIRED)
     target_link_libraries(xrRender PRIVATE
         ${XRAY_METAL_FRAMEWORK}
         ${XRAY_FOUNDATION_FRAMEWORK}
         ${XRAY_QUARTZCORE_FRAMEWORK}
         ${XRAY_COREGRAPHICS_FRAMEWORK}
         ${XRAY_APPKIT_FRAMEWORK}
+        ${XRAY_METALFX_FRAMEWORK}
     )
     if(NOT NVRHI_BUILD_SHARED)
         target_link_libraries(xrRender PRIVATE nvrhi_metal3)

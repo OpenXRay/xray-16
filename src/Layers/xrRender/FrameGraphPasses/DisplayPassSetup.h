@@ -45,7 +45,7 @@ class ExposureHistogramConstants
 public:
     u32 sceneWidth = 0;
     u32 sceneHeight = 0;
-    u32 pad0 = 0;
+    u32 stride = 2;
     u32 pad1 = 0;
 };
 

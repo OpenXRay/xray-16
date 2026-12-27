@@ -60,6 +60,7 @@ public:
     void CaptureSurfaceHistory(framegraph::FrameGraph& graph,
         framegraph::VirtualResourceHandle depth, framegraph::VirtualResourceHandle normal,
         framegraph::VirtualResourceHandle historyDepth, framegraph::VirtualResourceHandle historyNormal);
+    void MarkSurfacesRecorded();
 
     u32 phase{};
     u32 portal_traverse_flags{};

@@ -96,7 +96,7 @@ Fvector4 HudShadowSphere(const Fvector4& sphere)
 void GetSunLightData(SunLightData& outSun) {
     auto* sun = static_cast<light*>(Lights.sun._get());
     if (sun) {
-        outSun.color = SrgbToLinear(Fvector().set(sun->color.r, sun->color.g, sun->color.b));
+        outSun.color = SrgbToLinear(Fvector().set(sun->color.r, sun->color.g, sun->color.b)).mul(PI);
         outSun.direction = sun->direction;
     }
 }
