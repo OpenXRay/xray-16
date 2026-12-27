@@ -20,10 +20,14 @@ struct LegacyTextureAsset {
     FileLocation specular;
     FileLocation gloss;
     FileLocation normal;
+    FileLocation normal_error;
 
     bool has_specular = false;
     bool has_gloss = false;
     bool has_normal = false;
+    bool has_normal_error = false;
+    bool has_authored_bump = false;
+    float thm_metal_prior = 0.0f;
 
     u32 diffuse_width = 0;
     u32 diffuse_height = 0;

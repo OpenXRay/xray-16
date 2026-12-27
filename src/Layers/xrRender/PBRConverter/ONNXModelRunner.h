@@ -106,6 +106,12 @@ struct PBRPipelineConfig {
     bool verbose = false;
 };
 
+struct PBRProcessMetadata {
+    bool has_bump = true;
+    float thm_metal_prior = 0.0f;
+    const u8* height_data = nullptr; // optional single-channel height (width * height) from _bump#.A
+};
+
 struct PBRPipelineOutputs {
     Tensor albedo;
     Tensor metallic;
@@ -114,6 +120,7 @@ struct PBRPipelineOutputs {
     Tensor parallax;
     Tensor normal;
 
+    bool outputs_are_probabilities = false;
     bool success = false;
 };
 
@@ -125,8 +132,15 @@ public:
     bool Initialize(const PBRPipelineConfig& config);
 
     bool IsInitialized() const { return initialized_; }
+    bool IsUnifiedV2Mode() const { return unified_v2_mode_; }
 
-    PBRPipelineOutputs Process(const u8* diffuse, const u8* normal, u32 width, u32 height);
+    PBRPipelineOutputs Process(
+        const u8* diffuse,
+        const u8* normal,
+        u32 width,
+        u32 height,
+        const PBRProcessMetadata* metadata = nullptr
+    );
 
     struct Stage1Result {
         Tensor albedo;
@@ -155,8 +169,11 @@ private:
     xr_string unet_ao_path_;
     xr_string unet_metallic_path_;
     xr_string unet_roughness_path_;
+    xr_string pbr_v2_path_;
     xr_string trt_cache_path_;
+    bool unified_v2_mode_ = false;
 
+    ONNXModelRunner cached_pbr_v2_;
     ONNXModelRunner cached_unet_albedo_uncond_;
     ONNXModelRunner cached_segformer_;
     ONNXModelRunner cached_unet_albedo_;
@@ -208,6 +225,13 @@ private:
         const Tensor& seg_features
     );
     bool NeedsSingleModelProcessing(u32 width, u32 height) const;
+    PBRPipelineOutputs ProcessUnifiedV2(
+        const u8* diffuse,
+        const u8* normal,
+        u32 width,
+        u32 height,
+        const PBRProcessMetadata* metadata
+    );
 };
 
 bool AreAIModelsAvailable(const char* model_dir = "ai_models");

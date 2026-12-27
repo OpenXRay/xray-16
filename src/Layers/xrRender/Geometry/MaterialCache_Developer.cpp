@@ -162,6 +162,7 @@ u32 MaterialCache::RegisterDeveloperMaterial(const char* key, const char* shader
     materialData.alphaRef = materialInfo.GetAlphaReference();
     materialData.flags = materialInfo.GetMaterialFlags() | fg::bindless::MAT_FLAG_HAS_PBR;
     materialData.shaderVariant = materialInfo.shaderVariant;
+    materialData.bumpErrorIndex = fg::bindless::INVALID_TEXTURE_INDEX;
 
     if (materialID != UINT32_MAX)
         materialBuffer.UpdateMaterial(materialID, materialData);

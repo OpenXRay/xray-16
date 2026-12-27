@@ -2,6 +2,7 @@
 #include "MaterialCache.h"
 #include "Layers/xrRender/ResourceManager/FGResourceManager.h"
 #include "Layers/xrRender/ResourceManager/TextureManager.h"
+#include "Layers/xrRender/ResourceManager/DDSLoader.h"
 #include "Layers/xrRender/SH_Texture.h"
 #include "Layers/xrRender/Shader.h"
 #include "Layers/xrRender/fgUIShader.h"
@@ -345,6 +346,7 @@ u32 MaterialCache::RegisterDecalMaterial(const shared_str& textureName)
         material.alphaRef = 0.0f;
         material.flags = 0;
         material.shaderVariant = 0;
+        material.bumpErrorIndex = INVALID_TEXTURE_INDEX;
         materialID = MaterialBuffer::Instance().RegisterMaterial(material);
     }
 
@@ -1292,6 +1294,7 @@ u32 MaterialCache::RegisterBindlessMaterial(MaterialPSO* matPSO)
     matData.alphaRef = 0.5f;
     matData.flags = 0;
     matData.shaderVariant = 0;
+    matData.bumpErrorIndex = INVALID_TEXTURE_INDEX;
 
     u32 materialID = materialBuffer.RegisterMaterial(matData);
     matPSO->bindlessMaterialID = materialID;
@@ -1594,6 +1597,7 @@ u32 MaterialCache::PreRegisterBindlessMaterial(dxRender_Visual* visual)
     matData.alphaRef = 0.5f;
     matData.flags = 0;
     matData.shaderVariant = 0;
+    matData.bumpErrorIndex = INVALID_TEXTURE_INDEX;
 
     if (visual->textureName.size() > 0) {
         matData.detailScale = GetDetailScale(visual->textureName);
@@ -1668,6 +1672,7 @@ u32 MaterialCache::PreRegisterParticleMaterial(const shared_str& textureName, bo
     matData.alphaRef = 0.01f / 255.0f;
     matData.flags = 0;
     matData.shaderVariant = 0;
+    matData.bumpErrorIndex = INVALID_TEXTURE_INDEX;
 
     u32 materialID = materialBuffer.RegisterMaterial(matData);
 
@@ -1732,6 +1737,17 @@ void MaterialCache::FinalizePendingMaterials()
         }
 
         auto& texDescMgr = TextureDescr;
+        {
+            const float thmMat = texDescMgr.GetMaterial(diffuseName);
+            const u32 thmSlice = static_cast<u32>(std::clamp(static_cast<int>(std::floor(thmMat)), 0, 3));
+            const u32 newFlags = (matData.flags & ~MAT_FLAG_THM_MAT_MASK) |
+                ((thmSlice << MAT_FLAG_THM_MAT_SHIFT) & MAT_FLAG_THM_MAT_MASK) | MAT_FLAG_HAS_THM_MAT;
+            if (newFlags != matData.flags) {
+                matData.flags = newFlags;
+                updated = true;
+            }
+        }
+
         shared_str bumpName = texDescMgr.GetBumpName(diffuseName);
         if (bumpName.size() && bumpName[0]) {
             const u32 descriptorIndex = AcquireMaterialTexture(bumpName.c_str(), fg::TextureColorSpace::Linear);
@@ -1739,6 +1755,16 @@ void MaterialCache::FinalizePendingMaterials()
                 matData.normalIndex = descriptorIndex;
                 matData.flags |= MAT_FLAG_HAS_NORMAL;
                 updated = true;
+
+                string_path bumpErrorName;
+                strconcat(sizeof(bumpErrorName), bumpErrorName, bumpName.c_str(), "#");
+                if (resources::DDSLoader::TextureExists(bumpErrorName)) {
+                    const u32 errIndex = AcquireMaterialTexture(bumpErrorName, fg::TextureColorSpace::Linear);
+                    if (errIndex != INVALID_TEXTURE_INDEX) {
+                        matData.bumpErrorIndex = errIndex;
+                        matData.flags |= MAT_FLAG_HAS_BUMP_ERROR;
+                    }
+                }
             }
         }
 

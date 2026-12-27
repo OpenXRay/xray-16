@@ -15,7 +15,13 @@ BumpSample SampleNormalGrad(MaterialData mat, float2 uv, float2 uvDdx, float2 uv
 {
     if (mat.normalIndex == INVALID_TEXTURE_INDEX)
         return DecodeBump(BUMP_FLAT);
-    return DecodeBump(GetBindlessTexture(mat.normalIndex).SampleGrad(smp_linear, uv, uvDdx, uvDdy));
+    float4 Nu = GetBindlessTexture(mat.normalIndex).SampleGrad(smp_linear, uv, uvDdx, uvDdy);
+    if (mat.bumpErrorIndex != INVALID_TEXTURE_INDEX)
+    {
+        float4 NuE = GetBindlessTexture(mat.bumpErrorIndex).SampleGrad(smp_linear, uv, uvDdx, uvDdy);
+        return DecodeBumpCorrected(Nu, NuE);
+    }
+    return DecodeBump(Nu);
 }
 
 float4 SampleDetailGrad(MaterialData mat, float2 uv, float2 uvDdx, float2 uvDdy)
@@ -37,14 +43,14 @@ MaterialSurface EvalStandardMaterial(MaterialData mat, float3 diffuse, float2 uv
     MaterialSurface s;
     s.albedo = diffuse;
     s.N = normalize(vertexNormal);
-    float gloss = 0.0;
+    float rawGloss = 0.0;
     float variance = 0.0;
     if (mat.flags & MAT_FLAG_HAS_NORMAL)
     {
         BumpSample bump = SampleNormalGrad(mat, uv, uvDdx, uvDdy);
         float3x3 TBN = float3x3(normalize(tangent), normalize(bitangent), s.N);
         s.N = normalize(mul(bump.normal, TBN));
-        gloss = bump.gloss;
+        rawGloss = bump.rawGloss;
         variance = bump.variance;
     }
     if (mat.flags & MAT_FLAG_HAS_DETAIL)
@@ -53,7 +59,7 @@ MaterialSurface EvalStandardMaterial(MaterialData mat, float3 diffuse, float2 uv
         s.albedo = ApplyDetailModulation(s.albedo, detailSample.rgb);
     }
     s.metallic = 0.0;
-    s.roughness = 1.0 - gloss;
+    s.roughness = LegacyBumpRoughness(rawGloss, mat.flags);
     s.ao = 1.0;
     if (mat.flags & MAT_FLAG_HAS_PBR)
     {

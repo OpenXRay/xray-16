@@ -106,7 +106,7 @@ void RTAccelStructManager::AppendMaterialTextures(u32 materialID, bool terrain)
         const auto& materials = bindless::MaterialBuffer::Instance();
         R_ASSERT(materialID < materials.GetMaterialCount());
         const auto& material = *materials.GetMaterial(materialID);
-        for (u32 index : { material.diffuseIndex, material.normalIndex, material.detailIndex, material.pbrIndex })
+        for (u32 index : { material.diffuseIndex, material.normalIndex, material.detailIndex, material.pbrIndex, material.bumpErrorIndex })
             append(index);
     }
 }

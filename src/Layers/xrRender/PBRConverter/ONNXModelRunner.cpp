@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <complex>
 #include <numeric>
 #include <thread>
 #include <unordered_map>
@@ -553,102 +554,219 @@ Tensor PreprocessingUtils::ComputeMeanCurvature(const Tensor& normal_map) {
     return curvature;
 }
 
+namespace {
+
+using Cpx = std::complex<double>;
+constexpr double kPi = 3.14159265358979323846;
+
+static void FFTRadix2(std::vector<Cpx>& a, bool inverse) {
+    const size_t n = a.size();
+    for (size_t i = 1, j = 0; i < n; ++i) {
+        size_t bit = n >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) std::swap(a[i], a[j]);
+    }
+    for (size_t len = 2; len <= n; len <<= 1) {
+        const double ang = 2.0 * kPi / static_cast<double>(len) * (inverse ? 1.0 : -1.0);
+        const Cpx wlen(std::cos(ang), std::sin(ang));
+        for (size_t i = 0; i < n; i += len) {
+            Cpx w(1.0, 0.0);
+            const size_t half = len >> 1;
+            for (size_t j = 0; j < half; ++j) {
+                const Cpx u = a[i + j];
+                const Cpx v = a[i + j + half] * w;
+                a[i + j] = u + v;
+                a[i + j + half] = u - v;
+                w *= wlen;
+            }
+        }
+    }
+    if (inverse) {
+        const double invN = 1.0 / static_cast<double>(n);
+        for (auto& x : a) x *= invN;
+    }
+}
+
+static void FFT1D(std::vector<Cpx>& a, bool inverse) {
+    const size_t n = a.size();
+    if (n <= 1) return;
+    if ((n & (n - 1)) == 0) {
+        FFTRadix2(a, inverse);
+        return;
+    }
+    size_t m = 1;
+    while (m < 2 * n - 1) m <<= 1;
+    std::vector<Cpx> chirp(n), fa(m, Cpx(0.0, 0.0)), fb(m, Cpx(0.0, 0.0));
+    const double sign = inverse ? 1.0 : -1.0;
+    for (size_t k = 0; k < n; ++k) {
+        const double angle = sign * kPi * static_cast<double>((k * k) % (2 * n)) / static_cast<double>(n);
+        chirp[k] = Cpx(std::cos(angle), std::sin(angle));
+        fa[k] = a[k] * chirp[k];
+        fb[k] = std::conj(chirp[k]);
+        if (k > 0) fb[m - k] = std::conj(chirp[k]);
+    }
+    FFTRadix2(fa, false);
+    FFTRadix2(fb, false);
+    for (size_t k = 0; k < m; ++k) fa[k] *= fb[k];
+    FFTRadix2(fa, true);
+    const double scale = inverse ? (1.0 / static_cast<double>(n)) : 1.0;
+    for (size_t k = 0; k < n; ++k) a[k] = fa[k] * chirp[k] * scale;
+}
+
+static void FFT2D(std::vector<Cpx>& grid, size_t H, size_t W, bool inverse) {
+    std::vector<Cpx> buf(std::max(H, W));
+    buf.resize(W);
+    for (size_t y = 0; y < H; ++y) {
+        std::copy(grid.begin() + y * W, grid.begin() + (y + 1) * W, buf.begin());
+        FFT1D(buf, inverse);
+        std::copy(buf.begin(), buf.end(), grid.begin() + y * W);
+    }
+    buf.resize(H);
+    for (size_t x = 0; x < W; ++x) {
+        for (size_t y = 0; y < H; ++y) buf[y] = grid[y * W + x];
+        FFT1D(buf, inverse);
+        for (size_t y = 0; y < H; ++y) grid[y * W + x] = buf[y];
+    }
+}
+
+} // namespace
+
 Tensor PreprocessingUtils::ComputePoissonCoarse(const Tensor& normal_map) {
     const u32 H = normal_map.height();
     const u32 W = normal_map.width();
+    const u32 HW = H * W;
 
     Tensor blurred = Tensor::Create(1, 3, H, W);
     for (u32 c = 0; c < 3; ++c) {
-        for (u32 h = 1; h < H - 1; ++h) {
-            for (u32 w = 1; w < W - 1; ++w) {
+        const u32 cOff = c * HW;
+        for (u32 h = 0; h < H; ++h) {
+            for (u32 w = 0; w < W; ++w) {
                 float neighbors[9];
                 int idx = 0;
                 for (int dy = -1; dy <= 1; ++dy) {
+                    const u32 yy = static_cast<u32>(std::clamp(static_cast<int>(h) + dy, 0, static_cast<int>(H) - 1));
                     for (int dx = -1; dx <= 1; ++dx) {
-                        neighbors[idx++] = normal_map.data[c * H * W + (h + dy) * W + (w + dx)];
+                        const u32 xx = static_cast<u32>(std::clamp(static_cast<int>(w) + dx, 0, static_cast<int>(W) - 1));
+                        neighbors[idx++] = normal_map.data[cOff + yy * W + xx];
                     }
                 }
                 std::nth_element(neighbors, neighbors + 4, neighbors + 9);
-                blurred.data[c * H * W + h * W + w] = neighbors[4];
+                blurred.data[cOff + h * W + w] = neighbors[4];
             }
         }
     }
 
-    Tensor height = Tensor::Create(1, 1, H, W);
+    const size_t pH = static_cast<size_t>(H) * 2;
+    const size_t pW = static_cast<size_t>(W) * 2;
+    std::vector<Cpx> gx_pad(pH * pW, Cpx(0.0, 0.0));
+    std::vector<Cpx> gy_pad(pH * pW, Cpx(0.0, 0.0));
 
-    for (u32 h = 0; h < H; ++h) {
-        for (u32 w = 0; w < W; ++w) {
-            const u32 idx = h * W + w;
+    for (u32 y = 0; y < H; ++y) {
+        const size_t yr = pH - 1 - y;
+        for (u32 x = 0; x < W; ++x) {
+            const u32 idx = y * W + x;
+            const float nx = blurred.data[0 * HW + idx];
+            const float ny = blurred.data[1 * HW + idx];
+            const float nz = std::clamp(blurred.data[2 * HW + idx], 1e-3f, 1.0f);
+            const double gx = std::clamp(static_cast<double>(nx / nz), -10.0, 10.0);
+            const double gy = std::clamp(static_cast<double>(ny / nz), -10.0, 10.0);
+            const size_t xr = pW - 1 - x;
 
-            const float nx = blurred.data[0 * H * W + idx] * 2.0f - 1.0f;
-            const float ny = blurred.data[1 * H * W + idx] * 2.0f - 1.0f;
-            const float nz = std::max(blurred.data[2 * H * W + idx] * 2.0f - 1.0f, 1e-3f);
+            gx_pad[y  * pW + x ] = Cpx( gx, 0.0);
+            gx_pad[y  * pW + xr] = Cpx(-gx, 0.0);
+            gx_pad[yr * pW + x ] = Cpx( gx, 0.0);
+            gx_pad[yr * pW + xr] = Cpx(-gx, 0.0);
 
-            const float grad_x = std::clamp(nx / nz, -10.0f, 10.0f);
-            const float grad_y = std::clamp(ny / nz, -10.0f, 10.0f);
-
-            float accumulated = 0.0f;
-            if (w > 0) accumulated += height.data[h * W + (w - 1)] + grad_x;
-            if (h > 0 && w == 0) accumulated += height.data[(h - 1) * W + w] + grad_y;
-            height.data[idx] = accumulated * 0.5f;
+            gy_pad[y  * pW + x ] = Cpx( gy, 0.0);
+            gy_pad[y  * pW + xr] = Cpx( gy, 0.0);
+            gy_pad[yr * pW + x ] = Cpx(-gy, 0.0);
+            gy_pad[yr * pW + xr] = Cpx(-gy, 0.0);
         }
     }
 
-    float min_h = *std::min_element(height.data.begin(), height.data.end());
-    float max_h = *std::max_element(height.data.begin(), height.data.end());
-    float range_h = max_h - min_h;
+    FFT2D(gx_pad, pH, pW, false);
+    FFT2D(gy_pad, pH, pW, false);
 
-    if (range_h > 1e-6f) {
-        for (auto& val : height.data) {
-            val = (val - min_h) / range_h;
+    std::vector<Cpx> H_freq(pH * pW, Cpx(0.0, 0.0));
+    const double twoPi = 2.0 * kPi;
+    for (size_t fy_i = 0; fy_i < pH; ++fy_i) {
+        const double fy = (fy_i <= pH / 2)
+            ? static_cast<double>(fy_i) / static_cast<double>(pH)
+            : static_cast<double>(static_cast<ptrdiff_t>(fy_i) - static_cast<ptrdiff_t>(pH)) / static_cast<double>(pH);
+        const double wy = twoPi * fy;
+        for (size_t fx_i = 0; fx_i < pW; ++fx_i) {
+            if (fy_i == 0 && fx_i == 0) continue;
+            const double fx = (fx_i <= pW / 2)
+                ? static_cast<double>(fx_i) / static_cast<double>(pW)
+                : static_cast<double>(static_cast<ptrdiff_t>(fx_i) - static_cast<ptrdiff_t>(pW)) / static_cast<double>(pW);
+            const double wx = twoPi * fx;
+            const double denom = wx * wx + wy * wy;
+            const size_t k = fy_i * pW + fx_i;
+            const Cpx div = Cpx(0.0, wx) * gx_pad[k] + Cpx(0.0, wy) * gy_pad[k];
+            H_freq[k] = div / denom;
         }
+    }
+
+    FFT2D(H_freq, pH, pW, true);
+
+    Tensor height = Tensor::Create(1, 1, H, W);
+    for (u32 y = 0; y < H; ++y) {
+        for (u32 x = 0; x < W; ++x) {
+            height.data[y * W + x] = static_cast<float>(H_freq[y * pW + x].real());
+        }
+    }
+
+    const float min_h = *std::min_element(height.data.begin(), height.data.end());
+    const float max_h = *std::max_element(height.data.begin(), height.data.end());
+    const float range_h = max_h - min_h + 1e-6f;
+    for (auto& val : height.data) {
+        val = (val - min_h) / range_h;
     }
 
     std::vector<float> sorted_values = height.data;
     std::sort(sorted_values.begin(), sorted_values.end());
-    const size_t p1_idx = static_cast<size_t>(sorted_values.size() * 0.01f);
-    const size_t p99_idx = static_cast<size_t>(sorted_values.size() * 0.99f);
+    const size_t p1_idx = static_cast<size_t>(sorted_values.size() * 0.01);
+    const size_t p99_idx = std::min(sorted_values.size() - 1, static_cast<size_t>(sorted_values.size() * 0.99));
     const float p1 = sorted_values[p1_idx];
     const float p99 = sorted_values[p99_idx];
 
     for (auto& val : height.data) {
-        val = std::clamp(val, p1, p99);
-        val = (val - p1) / (p99 - p1 + 1e-6f);
+        val = (std::clamp(val, p1, p99) - p1) / (p99 - p1 + 1e-6f);
+    }
+
+    constexpr int kRadius = 7;
+    constexpr float kSigma = 5.0f;
+    float k1d[15];
+    float kSum = 0.0f;
+    for (int i = -kRadius; i <= kRadius; ++i) {
+        k1d[i + kRadius] = std::exp(-static_cast<float>(i * i) / (2.0f * kSigma * kSigma));
+        kSum += k1d[i + kRadius];
+    }
+    for (int i = 0; i < 15; ++i) k1d[i] /= kSum;
+
+    Tensor tmp = Tensor::Create(1, 1, H, W);
+    for (u32 y = 0; y < H; ++y) {
+        for (u32 x = 0; x < W; ++x) {
+            float acc = 0.0f;
+            for (int k = -kRadius; k <= kRadius; ++k) {
+                const u32 xx = static_cast<u32>(std::clamp(static_cast<int>(x) + k, 0, static_cast<int>(W) - 1));
+                acc += height.data[y * W + xx] * k1d[k + kRadius];
+            }
+            tmp.data[y * W + x] = acc;
+        }
     }
 
     Tensor blurred_height = Tensor::Create(1, 1, H, W);
-    const int kernel_radius = 7;
-    const float sigma = 5.0f;
-
-    float kernel[15][15];
-    float kernel_sum = 0.0f;
-    for (int ky = -kernel_radius; ky <= kernel_radius; ++ky) {
-        for (int kx = -kernel_radius; kx <= kernel_radius; ++kx) {
-            const float dist_sq = static_cast<float>(kx * kx + ky * ky);
-            kernel[ky + kernel_radius][kx + kernel_radius] = std::exp(-dist_sq / (2.0f * sigma * sigma));
-            kernel_sum += kernel[ky + kernel_radius][kx + kernel_radius];
-        }
-    }
-    for (int ky = 0; ky < 15; ++ky) {
-        for (int kx = 0; kx < 15; ++kx) {
-            kernel[ky][kx] /= kernel_sum;
-        }
-    }
-
-    for (u32 h = kernel_radius; h < H - kernel_radius; ++h) {
-        for (u32 w = kernel_radius; w < W - kernel_radius; ++w) {
-            float sum = 0.0f;
-            for (int ky = -kernel_radius; ky <= kernel_radius; ++ky) {
-                for (int kx = -kernel_radius; kx <= kernel_radius; ++kx) {
-                    sum += height.data[(h + ky) * W + (w + kx)] * kernel[ky + kernel_radius][kx + kernel_radius];
-                }
+    for (u32 y = 0; y < H; ++y) {
+        for (u32 x = 0; x < W; ++x) {
+            float acc = 0.0f;
+            for (int k = -kRadius; k <= kRadius; ++k) {
+                const u32 yy = static_cast<u32>(std::clamp(static_cast<int>(y) + k, 0, static_cast<int>(H) - 1));
+                acc += tmp.data[yy * W + x] * k1d[k + kRadius];
             }
-            blurred_height.data[h * W + w] = sum;
+            blurred_height.data[y * W + x] = (acc - 0.5f) * 2.0f;
         }
-    }
-
-    for (auto& val : blurred_height.data) {
-        val = (val - 0.5f) * 2.0f;
     }
 
     return blurred_height;
@@ -733,11 +851,33 @@ Tensor PreprocessingUtils::Upsample(const Tensor& input, u32 target_height, u32 
 
 bool PBRPipeline::Initialize(const PBRPipelineConfig& config) {
     config_ = config;
+    unified_v2_mode_ = false;
+    pbr_v2_path_.clear();
 
     Msg("[PBRPipeline] Initializing AI models from: $game_data$/%s", config.model_dir.c_str());
 
     if (!ONNXModelRunner::InitializeEnvironment()) {
         return false;
+    }
+
+    string_path cache_path_init;
+    FS.update_path(cache_path_init, "$game_data$", (config.model_dir + "\\trt_cache").c_str());
+    convert_path_separators(cache_path_init);
+    trt_cache_path_ = cache_path_init;
+
+    // Prefer unified single-model pbr_v2 (static 512x512 tiled) when present.
+    const char* v2_candidates[] = { "\\pbr_v2_fp16.onnx", "\\pbr_v2.onnx" };
+    for (const char* cand : v2_candidates) {
+        string_path v2_path;
+        FS.update_path(v2_path, "$game_data$", (config.model_dir + cand).c_str());
+        convert_path_separators(v2_path);
+        if (FS.exist(v2_path, FSType::External)) {
+            pbr_v2_path_ = v2_path;
+            unified_v2_mode_ = true;
+            initialized_ = true;
+            Msg("[PBRPipeline] Unified v2 model detected: %s (static 512x512 tiled mode)", v2_path);
+            return true;
+        }
     }
 
     string_path seg_path, albedo_path, albedo_uncond_path, parallax_path, ao_path, metallic_path, roughness_path;
@@ -1368,7 +1508,199 @@ static PreparedInputTensors PrepareInputTensors(const u8* diffuse_data, const u8
     return result;
 }
 
-PBRPipelineOutputs PBRPipeline::Process(const u8* diffuse, const u8* normal, u32 width, u32 height) {
+PBRPipelineOutputs PBRPipeline::ProcessUnifiedV2(
+    const u8* diffuse,
+    const u8* normal,
+    u32 width,
+    u32 height,
+    const PBRProcessMetadata* metadata)
+{
+    PBRPipelineOutputs outputs;
+    constexpr u32 TILE = 512;
+    constexpr u32 OVERLAP = 64;
+    constexpr u32 STRIDE = TILE - OVERLAP;
+
+    if (!cached_pbr_v2_.IsLoaded()) {
+        char res_cache[512];
+        FormatResCachePath(res_cache, sizeof(res_cache), trt_cache_path_.c_str(), TILE, TILE);
+        auto prof = TRT_ProfileSingle("input", 10, TILE, TILE);
+        if (!cached_pbr_v2_.LoadModel(pbr_v2_path_.c_str(), config_.use_gpu, res_cache,
+                prof.c_str(), prof.c_str(), prof.c_str())) {
+            Msg("! [PBRPipeline] Unified v2: failed to load %s", pbr_v2_path_.c_str());
+            return outputs;
+        }
+    }
+
+    const bool has_bump = metadata ? metadata->has_bump : true;
+    const float thm_metal = metadata ? metadata->thm_metal_prior : 0.0f;
+    const u8* height_data = metadata ? metadata->height_data : nullptr;
+
+    const u32 H = height;
+    const u32 W = width;
+    const u32 HW = H * W;
+
+    static constexpr float kMean[3] = { 0.485f, 0.456f, 0.406f };
+    static constexpr float kStd[3]  = { 0.229f, 0.224f, 0.225f };
+
+    // Build full-res 10-channel input tensor matching pbr_v2/dataset.py
+    Tensor full_in = Tensor::Create(1, 10, H, W);
+    for (u32 i = 0; i < HW; ++i) {
+        const u32 p = i * 4;
+        const float r = static_cast<float>(diffuse[p + 0]) / 255.0f;
+        const float g = static_cast<float>(diffuse[p + 1]) / 255.0f;
+        const float b = static_cast<float>(diffuse[p + 2]) / 255.0f;
+        full_in.data[0 * HW + i] = (r - kMean[0]) / kStd[0];
+        full_in.data[1 * HW + i] = (g - kMean[1]) / kStd[1];
+        full_in.data[2 * HW + i] = (b - kMean[2]) / kStd[2];
+        if (has_bump && normal) {
+            full_in.data[3 * HW + i] = static_cast<float>(normal[p + 3]) / 127.5f - 1.0f;
+            full_in.data[4 * HW + i] = static_cast<float>(normal[p + 2]) / 127.5f - 1.0f;
+            full_in.data[5 * HW + i] = static_cast<float>(normal[p + 1]) / 127.5f - 1.0f;
+            full_in.data[6 * HW + i] = static_cast<float>(normal[p + 0]) / 255.0f;
+            full_in.data[7 * HW + i] = height_data ? (static_cast<float>(height_data[i]) / 127.5f - 1.0f) : 0.0f;
+            full_in.data[8 * HW + i] = 1.0f;
+        } else {
+            full_in.data[3 * HW + i] = 0.0f;
+            full_in.data[4 * HW + i] = 0.0f;
+            full_in.data[5 * HW + i] = 1.0f;
+            full_in.data[6 * HW + i] = 0.0f;
+            full_in.data[7 * HW + i] = 0.0f;
+            full_in.data[8 * HW + i] = 0.0f;
+        }
+        full_in.data[9 * HW + i] = thm_metal;
+    }
+
+    Tensor out4;
+    xr_vector<const char*> in_names = { "input" };
+    xr_vector<const char*> out_names = { "output" };
+
+    const u32 workH = std::max(H, TILE);
+    const u32 workW = std::max(W, TILE);
+    const u32 workHW = workH * workW;
+    Tensor work_in = (workH == H && workW == W) ? std::move(full_in) : PreprocessingUtils::Upsample(full_in, workH, workW);
+
+    Tensor work_out;
+    if (workH == TILE && workW == TILE) {
+        xr_vector<Tensor> ins = { std::move(work_in) };
+        auto outs = cached_pbr_v2_.Run(ins, in_names, out_names);
+        if (outs.empty()) return outputs;
+        work_out = std::move(outs[0]);
+    } else {
+        std::vector<float> w1d(TILE, 1.0f);
+        for (u32 k = 0; k < OVERLAP; ++k) {
+            const float ramp = 0.5f - 0.5f * std::cos(3.14159265f * static_cast<float>(k) / static_cast<float>(OVERLAP));
+            w1d[k] = ramp;
+            w1d[TILE - 1 - k] = ramp;
+        }
+        std::vector<u32> ys, xs;
+        for (u32 y = 0; y + TILE <= workH; y += STRIDE) ys.push_back(y);
+        if (ys.empty() || ys.back() + TILE < workH) ys.push_back(workH - TILE);
+        for (u32 x = 0; x + TILE <= workW; x += STRIDE) xs.push_back(x);
+        if (xs.empty() || xs.back() + TILE < workW) xs.push_back(workW - TILE);
+
+        work_out = Tensor::Create(1, 4, workH, workW);
+        std::vector<float> wsum(workHW, 0.0f);
+        Tensor patch = Tensor::Create(1, 10, TILE, TILE);
+
+        for (u32 y0 : ys) {
+            for (u32 x0 : xs) {
+                for (u32 c = 0; c < 10; ++c) {
+                    const u32 srcC = c * workHW;
+                    const u32 dstC = c * TILE * TILE;
+                    for (u32 dy = 0; dy < TILE; ++dy) {
+                        std::copy(
+                            work_in.data.begin() + srcC + (y0 + dy) * workW + x0,
+                            work_in.data.begin() + srcC + (y0 + dy) * workW + x0 + TILE,
+                            patch.data.begin() + dstC + dy * TILE
+                        );
+                    }
+                }
+                xr_vector<Tensor> ins = { patch };
+                auto outs = cached_pbr_v2_.Run(ins, in_names, out_names);
+                if (outs.empty()) return outputs;
+                const Tensor& tile_out = outs[0];
+                for (u32 dy = 0; dy < TILE; ++dy) {
+                    const float wy = w1d[dy];
+                    for (u32 dx = 0; dx < TILE; ++dx) {
+                        const float wt = wy * w1d[dx];
+                        const u32 dstIdx = (y0 + dy) * workW + (x0 + dx);
+                        const u32 srcIdx = dy * TILE + dx;
+                        wsum[dstIdx] += wt;
+                        for (u32 c = 0; c < 4; ++c) {
+                            work_out.data[c * workHW + dstIdx] += tile_out.data[c * TILE * TILE + srcIdx] * wt;
+                        }
+                    }
+                }
+            }
+        }
+        for (u32 i = 0; i < workHW; ++i) {
+            const float invW = 1.0f / std::max(wsum[i], 1e-5f);
+            for (u32 c = 0; c < 4; ++c) work_out.data[c * workHW + i] *= invW;
+        }
+    }
+    out4 = (workH == H && workW == W) ? std::move(work_out) : PreprocessingUtils::Upsample(work_out, H, W);
+
+    auto srgbToLin = [](float x) -> float {
+        return (x <= 0.04045f) ? (x / 12.92f) : std::pow((x + 0.055f) / 1.055f, 2.4f);
+    };
+    auto linToSrgb = [](float x) -> float {
+        x = std::clamp(x, 0.0f, 1.0f);
+        return (x <= 0.0031308f) ? (x * 12.92f) : (1.055f * std::pow(x, 1.0f / 2.4f) - 0.055f);
+    };
+    auto sigmoidf = [](float x) -> float {
+        return 1.0f / (1.0f + std::exp(-std::clamp(x, -20.0f, 20.0f)));
+    };
+
+    outputs.albedo    = Tensor::Create(1, 3, H, W);
+    outputs.metallic  = Tensor::Create(1, 1, H, W);
+    outputs.roughness = Tensor::Create(1, 1, H, W);
+    outputs.ao        = Tensor::Create(1, 1, H, W);
+    outputs.parallax  = Tensor::Create(1, 1, H, W);
+
+    for (u32 i = 0; i < HW; ++i) {
+        const float log_sh = std::clamp(out4.data[0 * HW + i], -0.45f, 0.85f);
+        float met = sigmoidf(out4.data[1 * HW + i]);
+        if (met < 0.08f) met = 0.0f;
+        const float rgh = std::clamp(0.15f + 0.78f * sigmoidf(out4.data[2 * HW + i]), 0.15f, 0.93f);
+        const float ao  = std::clamp(0.3f + 0.7f * sigmoidf(out4.data[3 * HW + i]), 0.35f, 1.0f);
+
+        const u32 p = i * 4;
+        const float gain = std::exp(log_sh);
+        float rl = srgbToLin(static_cast<float>(diffuse[p + 0]) / 255.0f) * gain;
+        float gl = srgbToLin(static_cast<float>(diffuse[p + 1]) / 255.0f) * gain;
+        float bl = srgbToLin(static_cast<float>(diffuse[p + 2]) / 255.0f) * gain;
+
+        // Bare-metal albedo reflectance floor so exposed steel never renders near-black
+        if (met > 0.15f) {
+            const float Y = rl * 0.2126f + gl * 0.7152f + bl * 0.0722f;
+            const float Ytgt = std::max(Y, 0.24f + 0.35f * (Y / (Y + 0.12f)));
+            const float t = std::clamp((met - 0.15f) / 0.50f, 0.0f, 1.0f);
+            const float w_mtl = t * t * (3.0f - 2.0f * t);
+            const float boost = 1.0f + (std::clamp(Ytgt / std::max(Y, 0.02f), 1.0f, 3.0f) - 1.0f) * w_mtl;
+            rl *= boost; gl *= boost; bl *= boost;
+        }
+
+        outputs.albedo.data[0 * HW + i] = linToSrgb(std::clamp(rl, 0.0f, 0.95f));
+        outputs.albedo.data[1 * HW + i] = linToSrgb(std::clamp(gl, 0.0f, 0.95f));
+        outputs.albedo.data[2 * HW + i] = linToSrgb(std::clamp(bl, 0.0f, 0.95f));
+        outputs.metallic.data[i]  = met;
+        outputs.roughness.data[i] = rgh;
+        outputs.ao.data[i]        = ao;
+        outputs.parallax.data[i]  = height_data ? (static_cast<float>(height_data[i]) / 255.0f) : 0.5f;
+    }
+
+    outputs.outputs_are_probabilities = true;
+    outputs.success = true;
+    return outputs;
+}
+
+PBRPipelineOutputs PBRPipeline::Process(
+    const u8* diffuse,
+    const u8* normal,
+    u32 width,
+    u32 height,
+    const PBRProcessMetadata* metadata)
+{
     PBRPipelineOutputs outputs;
 
     if (!initialized_) {
@@ -1379,6 +1711,10 @@ PBRPipelineOutputs PBRPipeline::Process(const u8* diffuse, const u8* normal, u32
     if (width < MIN_AI_RESOLUTION || height < MIN_AI_RESOLUTION) {
         Msg("[PBRPipeline] %ux%u below minimum %u, skipping AI conversion", width, height, MIN_AI_RESOLUTION);
         return outputs;
+    }
+
+    if (unified_v2_mode_) {
+        return ProcessUnifiedV2(diffuse, normal, width, height, metadata);
     }
 
     auto tensors = PrepareInputTensors(diffuse, normal, width, height);
@@ -1423,6 +1759,17 @@ PBRPipelineOutputs PBRPipeline::Process(const u8* diffuse, const u8* normal, u32
 
 void PBRPipeline::WarmupTRTEngines(const xr_vector<std::pair<u32, u32>>& dimensions) {
     if (!initialized_) return;
+    if (unified_v2_mode_) {
+#ifndef XR_PLATFORM_APPLE
+        char res_cache[512];
+        FormatResCachePath(res_cache, sizeof(res_cache), trt_cache_path_.c_str(), 512, 512);
+        auto prof = TRT_ProfileSingle("input", 10, 512, 512);
+        Msg("[PBRPipeline] Unified v2: warming single static 512x512 TRT engine...");
+        cached_pbr_v2_.LoadModel(pbr_v2_path_.c_str(), config_.use_gpu, res_cache,
+            prof.c_str(), prof.c_str(), prof.c_str());
+#endif
+        return;
+    }
     if (dimensions.empty()) return;
 #ifdef XR_PLATFORM_APPLE
     Msg("[PBRPipeline] TRT warmup skipped (CoreML/CPU provider)");
@@ -1506,6 +1853,7 @@ void PBRPipeline::WarmupTRTEngines(const xr_vector<std::pair<u32, u32>>& dimensi
 }
 
 bool PBRPipeline::NeedsSplitProcessing(u32 width, u32 height) const {
+    if (unified_v2_mode_) return false;
     return (static_cast<u64>(width) * height) > VRAM_SPLIT_THRESHOLD;
 }
 
@@ -1582,6 +1930,17 @@ PBRPipelineOutputs PBRPipeline::ProcessStage2(Stage1Result& stage1) {
 }
 
 bool AreAIModelsAvailable(const char* model_dir) {
+    const char* v2_models[] = { "pbr_v2_fp16.onnx", "pbr_v2.onnx" };
+    for (const char* v2m : v2_models) {
+        xr_string rel = model_dir;
+        rel.append("/");
+        rel.append(v2m);
+        string_path full_path;
+        FS.update_path(full_path, "$game_data$", rel.c_str());
+        if (FS.exist(full_path))
+            return true;
+    }
+
     const char* required_models[] = {
         "segformer.onnx",
         "unet_albedo.onnx",

@@ -573,7 +573,7 @@ static const char* const FOLDER_BLACKLIST[] = {
 };
 
 static const char* const METALLIC_WHITELIST[] = {
-    "metall", "metal", "iron", "steel", "chrome", "alumin",
+    "mtl", "metall", "metal", "iron", "steel", "chrome", "alumin",
     "copper", "brass", "bronze", "gold", "silver", "tin", "zinc",
     "pipe", "rebar", "wire", "chain", "bolt", "nut", "screw",
     "rail", "grate", "mesh",
@@ -717,19 +717,57 @@ TextureInventory BuildTextureInventory(const TextureScanConfig& config) {
                 asset.gloss.relative_path = gloss_path;
             }
 
-            xr_string normal_path = base_name + "_bump.dds";
-            if (FileExists(root.c_str(), normal_path.c_str())) {
+            auto TryResolveBump = [&](const xr_string& bumpBase) -> bool {
+                xr_string bumpPath = bumpBase + ".dds";
+                if (!FileExists(root.c_str(), bumpPath.c_str()))
+                    return false;
                 asset.has_normal = true;
                 asset.normal.root_alias = root;
-                asset.normal.relative_path = normal_path;
-            } else {
-                normal_path = base_name + "_bump#.dds";
-                if (FileExists(root.c_str(), normal_path.c_str())) {
-                    asset.has_normal = true;
-                    asset.normal.root_alias = root;
-                    asset.normal.relative_path = normal_path;
+                asset.normal.relative_path = bumpPath;
+                xr_string errPath = bumpBase + "#.dds";
+                if (FileExists(root.c_str(), errPath.c_str())) {
+                    asset.has_normal_error = true;
+                    asset.normal_error.root_alias = root;
+                    asset.normal_error.relative_path = errPath;
+                }
+                return true;
+            };
+
+            bool resolvedBump = false;
+            xr_string thm_path = base_name + ".thm";
+            if (FileExists(root.c_str(), thm_path.c_str())) {
+                if (IReader* thmReader = FS.r_open(root.c_str(), thm_path.c_str())) {
+                    STextureParams thmParams;
+                    thmParams.Clear();
+                    thmParams.Load(*thmReader);
+                    FS.r_close(thmReader);
+                    {
+                        bool detActive = thmParams.detail_name.size() > 0 &&
+                            thmParams.flags.is_any(STextureParams::flDiffuseDetail | STextureParams::flBumpDetail);
+                        xr_string detLower = detActive ? thmParams.detail_name.c_str() : "";
+                        std::transform(detLower.begin(), detLower.end(), detLower.begin(), ::tolower);
+                        const float matVal = static_cast<float>(thmParams.material) + thmParams.material_weight;
+                        if ((detActive && detLower.find("metall") != xr_string::npos) || matVal >= 2.0f) {
+                            asset.thm_metal_prior = 1.0f;
+                        }
+                    }
+                    if ((thmParams.bump_mode == STextureParams::tbmUse ||
+                         thmParams.bump_mode == STextureParams::tbmUseParallax) &&
+                        thmParams.bump_name.size() > 0) {
+                        xr_string refBump = thmParams.bump_name.c_str();
+                        std::replace(refBump.begin(), refBump.end(), '\\', '/');
+                        resolvedBump = TryResolveBump(refBump);
+                        if (!resolvedBump) {
+                            std::replace(refBump.begin(), refBump.end(), '/', '\\');
+                            resolvedBump = TryResolveBump(refBump);
+                        }
+                    }
                 }
             }
+            if (!resolvedBump) {
+                TryResolveBump(base_name + "_bump");
+            }
+            asset.has_authored_bump = asset.has_normal;
         }
     }
 
@@ -903,6 +941,7 @@ static xr_vector<u8> NearestNeighborUpscaleRGBA(
 struct DecompressedPair {
     xr_vector<u8> diffuseRGBA;
     xr_vector<u8> normalRGBA;
+    xr_vector<u8> heightGray;
     u32 width = 0;
     u32 height = 0;
     bool success = false;
@@ -910,7 +949,8 @@ struct DecompressedPair {
 
 static DecompressedPair DecompressAndPrepare(
     const resources::DDSData* diffuseData,
-    const resources::DDSData* normalData)
+    const resources::DDSData* normalData,
+    const resources::DDSData* normalErrorData = nullptr)
 {
     DecompressedPair result;
 
@@ -926,6 +966,28 @@ static DecompressedPair DecompressAndPrepare(
     if (result.diffuseRGBA.empty() || result.normalRGBA.empty()) {
         Msg("! [PBRTextureConverter] Failed to decompress textures");
         return result;
+    }
+
+    if (normalErrorData && normalErrorData->isValid && !normalErrorData->mipLevels.empty()) {
+        u32 errWidth = 0, errHeight = 0;
+        xr_vector<u8> errRGBA = DecompressDDS(*normalErrorData, errWidth, errHeight);
+        if (!errRGBA.empty()) {
+            if (errWidth != normalWidth || errHeight != normalHeight) {
+                errRGBA = NearestNeighborUpscaleRGBA(errRGBA, errWidth, errHeight, normalWidth, normalHeight);
+            }
+            const u32 pxCount = normalWidth * normalHeight;
+            result.heightGray.resize(pxCount);
+            for (u32 i = 0; i < pxCount; ++i) {
+                const u32 p = i * 4;
+                const int nx = static_cast<int>(result.normalRGBA[p + 3]) + static_cast<int>(errRGBA[p + 0]) - 128;
+                const int ny = static_cast<int>(result.normalRGBA[p + 2]) + static_cast<int>(errRGBA[p + 1]) - 128;
+                const int nz = static_cast<int>(result.normalRGBA[p + 1]) + static_cast<int>(errRGBA[p + 2]) - 128;
+                result.normalRGBA[p + 3] = static_cast<u8>(std::clamp(nx, 0, 255));
+                result.normalRGBA[p + 2] = static_cast<u8>(std::clamp(ny, 0, 255));
+                result.normalRGBA[p + 1] = static_cast<u8>(std::clamp(nz, 0, 255));
+                result.heightGray[i] = errRGBA[p + 3];
+            }
+        }
     }
 
     Msg("~ [PBRTextureConverter] Decompressed dimensions: diffuse %ux%u, normal %ux%u",
@@ -951,6 +1013,13 @@ static DecompressedPair DecompressAndPrepare(
         Msg("~ [PBRTextureConverter] Upscaling normal map: %ux%u → %ux%u",
             normalWidth, normalHeight, diffuseWidth, diffuseHeight);
         result.normalRGBA = NearestNeighborUpscaleRGBA(result.normalRGBA, normalWidth, normalHeight, diffuseWidth, diffuseHeight);
+        if (!result.heightGray.empty()) {
+            xr_vector<u8> upH(diffuseWidth * diffuseHeight);
+            for (u32 y = 0; y < diffuseHeight; ++y)
+                for (u32 x = 0; x < diffuseWidth; ++x)
+                    upH[y * diffuseWidth + x] = result.heightGray[(y * normalHeight / diffuseHeight) * normalWidth + (x * normalWidth / diffuseWidth)];
+            result.heightGray = std::move(upH);
+        }
     }
 
     result.width = diffuseWidth;
@@ -964,11 +1033,12 @@ static ConvertedPBRTextures PackOutputs(PBRPipelineOutputs& outputs, const xr_ve
     result.width = width;
     result.height = height;
 
+    const bool applySig = !outputs.outputs_are_probabilities;
     xr_vector<u8> aiAlbedoRGB = outputs.albedo.ToImageData(false);
-    result.metallicData = outputs.metallic.ToImageData(true);
-    result.roughnessData = outputs.roughness.ToImageData(true);
-    result.aoData = outputs.ao.ToImageData(true);
-    result.parallaxData = outputs.parallax.ToImageData(true);
+    result.metallicData = outputs.metallic.ToImageData(applySig);
+    result.roughnessData = outputs.roughness.ToImageData(applySig);
+    result.aoData = outputs.ao.ToImageData(applySig);
+    result.parallaxData = outputs.parallax.ToImageData(applySig);
 
     const u32 pixelCount = width * height;
     result.albedoData.resize(pixelCount * 4);
@@ -1162,6 +1232,10 @@ struct PreparedTexture {
     xr_string albedo_path;
     resources::DDSData diffuseData;
     resources::DDSData normalData;
+    resources::DDSData normalErrorData;
+    bool hasNormalError = false;
+    bool hasAuthoredBump = true;
+    float thmMetalPrior = 0.0f;
     u32 alphaRef;
 };
 
@@ -1367,6 +1441,14 @@ bool ConvertTexturesToPBR(
             prepared.albedo_path = asset.base_name + "_albedo.dds";
             prepared.diffuseData = std::move(diffuseData);
             prepared.normalData = std::move(normalData);
+            prepared.hasAuthoredBump = asset.has_authored_bump;
+            prepared.thmMetalPrior = asset.thm_metal_prior;
+            if (asset.has_normal_error) {
+                xr_string err_vfs_path = StripDDSExtension(asset.normal_error.relative_path);
+                if (resources::DDSLoader::LoadFromFile(err_vfs_path.c_str(), prepared.normalErrorData)) {
+                    prepared.hasNormalError = true;
+                }
+            }
             xr_string lookupKey = asset.base_name;
             std::replace(lookupKey.begin(), lookupKey.end(), '\\', '/');
             auto cacheIt = alphaRefCache.find(lookupKey);
@@ -1482,7 +1564,10 @@ bool ConvertTexturesToPBR(
 
             ui_progress.SetCurrentItem(prepared.base_name.c_str());
 
-            DecompressedPair decompressed = DecompressAndPrepare(&prepared.diffuseData, &prepared.normalData);
+            DecompressedPair decompressed = DecompressAndPrepare(
+                &prepared.diffuseData,
+                &prepared.normalData,
+                prepared.hasNormalError ? &prepared.normalErrorData : nullptr);
             if (!decompressed.success) {
                 Msg("! [PBRTextureConverter] Decompress failed: %s", prepared.base_name.c_str());
                 failed_count++;
@@ -1501,11 +1586,17 @@ bool ConvertTexturesToPBR(
             }
 
             if (!large) {
+                PBRProcessMetadata meta;
+                meta.has_bump = prepared.hasAuthoredBump;
+                meta.thm_metal_prior = prepared.thmMetalPrior;
+                meta.height_data = decompressed.heightGray.empty() ? nullptr : decompressed.heightGray.data();
+
                 PBRPipelineOutputs outputs = g_ai_pipeline->Process(
                     decompressed.diffuseRGBA.data(),
                     decompressed.normalRGBA.data(),
                     decompressed.width,
-                    decompressed.height
+                    decompressed.height,
+                    &meta
                 );
 
                 auto t_infer_end = std::chrono::high_resolution_clock::now();
@@ -1887,6 +1978,47 @@ bool ConvertSingleTextureToPBR(
     asset.base_name = base_name;
     asset.diffuse.root_alias = root_alias;
     asset.diffuse.relative_path = relative_path;
+    {
+        auto tryBump = [&](const xr_string& bumpBase) -> bool {
+            xr_string bumpPath = bumpBase + ".dds";
+            if (!FileExists(root_alias, bumpPath.c_str()))
+                return false;
+            asset.has_normal = true;
+            asset.normal.root_alias = root_alias;
+            asset.normal.relative_path = bumpPath;
+            xr_string errPath = bumpBase + "#.dds";
+            if (FileExists(root_alias, errPath.c_str())) {
+                asset.has_normal_error = true;
+                asset.normal_error.root_alias = root_alias;
+                asset.normal_error.relative_path = errPath;
+            }
+            return true;
+        };
+        bool resolved = false;
+        xr_string thmPath = base_name + ".thm";
+        if (FileExists(root_alias, thmPath.c_str())) {
+            if (IReader* r = FS.r_open(root_alias, thmPath.c_str())) {
+                STextureParams tp;
+                tp.Clear();
+                tp.Load(*r);
+                FS.r_close(r);
+                if ((tp.bump_mode == STextureParams::tbmUse ||
+                     tp.bump_mode == STextureParams::tbmUseParallax) &&
+                    tp.bump_name.size() > 0) {
+                    xr_string ref = tp.bump_name.c_str();
+                    std::replace(ref.begin(), ref.end(), '\\', '/');
+                    resolved = tryBump(ref);
+                    if (!resolved) {
+                        std::replace(ref.begin(), ref.end(), '/', '\\');
+                        resolved = tryBump(ref);
+                    }
+                }
+            }
+        }
+        if (!resolved) {
+            tryBump(base_name + "_bump");
+        }
+    }
 
     TextureInventory inventory;
     inventory.assets.push_back(std::move(asset));
