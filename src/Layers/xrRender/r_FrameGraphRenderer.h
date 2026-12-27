@@ -21,6 +21,7 @@
 #include "Layers/xrRender/Profiler/GPUProfiler.h"
 #include "Layers/xrRender/Profiler/StatsOverlay.h"
 #include "Layers/xrRender/LightingMode.h"
+#include "Layers/xrRender/Upscaling/UpscalerCommon.h"
 #include "Layers/xrRender/RenderView.h"
 #include "Layers/xrRender/PostProcessEffects.h"
 
@@ -430,10 +431,13 @@ private:
 
     nvrhi::TextureHandle m_sceneDepth;
     fg::RenderView m_mainView;
-    // Internal resolution and projection jitter for MetalFX temporal upscaling.
+    // Internal resolution and projection jitter for temporal upscalers (DLSS / MetalFX / future FSR).
     struct UpscaleFrame
     {
-        bool active = false;       // external spatial/temporal upscaler active (e.g. MetalFX; never active at native 1.0x)
+        fg::UpscalerBackend backend = fg::UpscalerBackend::Off;
+        int quality = 3;
+        bool active = false;       // external temporal upscaler active (DLSS supports 1.0x DLAA too)
+        bool dlssRR = false;       // DLSS Ray Reconstruction active for RT denoising + upscaling
         bool taaActive = false;    // native TAA active (decoupled from upscalers)
         bool jitterActive = false; // camera projection jitter active (either upscaler or native TAA)
         u32 renderWidth = 0, renderHeight = 0, displayWidth = 0, displayHeight = 0;
@@ -443,6 +447,7 @@ private:
         Fmatrix project = Fidentity, viewProj = Fidentity, invViewProj = Fidentity;
     };
     UpscaleFrame m_upscale;
+    fg::UpscalerBackend m_framegenBackend = fg::UpscalerBackend::Off;
     bool m_framegenFollowup = false;
 
 

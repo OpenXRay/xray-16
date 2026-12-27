@@ -313,12 +313,14 @@ public:
     bool markRecorded = true;
 };
 
-LightingFallback EnsureReSTIRGIResources(RenderDevice* device, ReSTIRGIPassState& state, u32 width, u32 height, bool reuseRequested);
+LightingFallback EnsureReSTIRGIResources(RenderDevice* device, ReSTIRGIPassState& state, u32 width, u32 height,
+    bool reuseRequested, bool dlssRayReconstruction = false);
 ReSTIRGIOutput setupReSTIRGIPass(framegraph::FrameGraph& fg, RenderDevice* device, RTAccelStructManager* accelMgr,
     WorldRadianceCache* worldCache, const framegraph::DefaultOutputLayout& inputs,
     const ClusterLightOutput& clusterLights, const SkyEnvironmentFrame& sky, framegraph::VirtualResourceHandle prevNormals,
     framegraph::VirtualResourceHandle prevDepth, framegraph::VirtualResourceHandle motionVectors, const ViewFrame& viewFrame,
-    float giIntensity, ReSTIRGIPassState& state, LightingFrameState& lighting, MetalFXPassState* metalFX = nullptr);
+    float giIntensity, ReSTIRGIPassState& state, LightingFrameState& lighting, MetalFXPassState* metalFX = nullptr,
+    bool dlssRayReconstruction = false, u32 rtFlags = 7u, bool additiveComposite = false);
 
 void ShutdownReSTIRGI(ReSTIRGIPassState& state);
 }

@@ -56,6 +56,7 @@
 #include "FrameGraphPasses/VolumetricPassSetup.h"
 #include "FrameGraphPasses/FxaaPassSetup.h"
 #include "FrameGraphPasses/TaaPassSetup.h"
+#include "FrameGraphPasses/DLSSPassSetup.h"
 #include "FrameGraphPasses/AoPassSetup.h"
 #include "FrameGraphPasses/GlowPassSetup.h"
 
@@ -74,6 +75,7 @@
 #include "light.h"
 #include "FrameGraphPasses/MotionVectorPassSetup.h"
 #include "FrameGraphPasses/ReSTIRGIPassSetup.h"
+#include "FrameGraphPasses/RTWaterPassSetup.h"
 #include "FrameGraphPasses/WorldCachePassSetup.h"
 #include "FrameGraphPasses/RibbonPassSetup.h"
 #include "FrameGraphPasses/TrailPassSetup.h"
@@ -579,6 +581,8 @@ void FrameGraphRenderer::Render() {
     auto staticGlobalsCB = cache.GetOrCreateVolatileCB("Frame", "StaticGlobals", sizeof(passes::StaticGlobals), m_device, FRAME_GLOBALS_CB_VERSIONS);
     auto staticGlobalsData = passes::BuildStaticGlobals();
     passes::ApplyRenderView(staticGlobalsData, m_upscale.project, m_upscale.viewProj, m_upscale.renderWidth, m_upscale.renderHeight);
+    if (ps_r_rt_reflections != 0 && m_rtAccelMgr && m_rtAccelMgr->IsReady())
+        staticGlobalsData.water_params.y = -1.0f;
     staticGlobalsData.sky_ibl.set(ps_r_sky_ibl != 0 && m_skyLightingReady ? 1.0f : 0.0f,
         float(fg::SkyEnvironment::kSpecularLevels - 1), ps_r_sky_static_probes != 0 ? 1.0f : 0.0f,
         ps_r_local_ibl != 0 && m_lightingState.effective == fg::LightingMode::Raster ? 1.0f : 0.0f);
@@ -622,7 +626,18 @@ void FrameGraphRenderer::Render() {
         m_framegraph->Execute();
     }
     if (m_framegenFollowup && GEnv.Backend)
-        GEnv.Backend->SetPresentFollowup(m_framegraph->GetHistoryTexture("rt_MetalFXDisplay"));
+    {
+        if (m_framegenBackend == fg::UpscalerBackend::DLSS)
+        {
+            const auto* dlssState = m_blackboard->try_get<passes::DLSSPassState>();
+            if (dlssState && dlssState->fgEvaluated && dlssState->CurrentFgReal())
+                GEnv.Backend->SetPresentFollowup(dlssState->CurrentFgReal());
+        }
+        else if (m_framegenBackend == fg::UpscalerBackend::MetalFX)
+        {
+            GEnv.Backend->SetPresentFollowup(m_framegraph->GetHistoryTexture("rt_MetalFXDisplay"));
+        }
+    }
 
     const auto* hizState = m_blackboard->try_get<passes::HiZBuildPassState>();
     m_mainView.FinishRecording(m_lightingState, m_framegraph->GetHistoryTexture("rt_HiZ"),
@@ -1150,7 +1165,12 @@ bool FrameGraphRenderer::RasterRayTracingFeaturesEnabled() const
 void FrameGraphRenderer::PrepareLightingMode(u32 width, u32 height)
 {
     const auto previousMode = m_lightingState.effective;
-    m_lightingState.Begin(fg::LightingModeFromSetting(ps_r_rt_gi));
+    const bool requestedSurfaceRT = (ps_r_rt_gi == 1) || (ps_r_rt_di != 0) || (ps_r_rt_reflections != 0);
+    const bool requestedAuxRT = (ps_r_rt_ao != 0) || (ps_r_rt_volumetrics != 0);
+    const auto requestedMode = (ps_r_rt_gi == 3) ? fg::LightingMode::ReferencePT
+        : (ps_r_rt_gi == 2 ? fg::LightingMode::RadianceCascades
+            : (requestedSurfaceRT ? fg::LightingMode::RTGI : fg::LightingMode::Raster));
+    m_lightingState.Begin(requestedMode);
     ApplyRTLightingSettings(m_lightingState);
     m_lightingState.rayGrassEnabled = m_detailManager && m_detailManager->IsRayTracingCoverageEnabled();
     m_lightingState.rayGrassPending = m_detailManager && m_detailManager->IsRayTracingCoveragePending();
@@ -1171,19 +1191,39 @@ void FrameGraphRenderer::PrepareLightingMode(u32 width, u32 height)
             m_skyVisibility->RequestRebake();
         m_skyVisibility->Update();
     }
+
+    const bool rtAvailable = m_rtAccelMgr && m_rtAccelMgr->IsSupported() && GEnv.Backend && GEnv.Backend->SupportsSubmissionLeases();
     if (m_lightingState.effective == fg::LightingMode::Raster ||
         m_lightingState.effective == fg::LightingMode::RadianceCascades)
     {
         if (m_lightingState.effective == fg::LightingMode::RadianceCascades)
             m_lightingState.Fail(fg::LightingFallback::PipelineUnavailable);
-        if (RasterRayTracingFeaturesEnabled() && !m_rtAccelMgr->IsReady())
+        if (rtAvailable && requestedAuxRT)
+        {
+            xr_vector<GeometryBatch> worldSkinned;
+            xr_vector<GeometryBatch> hudSkinned;
+            for (const auto& batch : m_geometryCollector->GetBatches())
+            {
+                if (batch.isSkinned && batch.visual && batch.indexCount)
+                    worldSkinned.push_back(batch);
+            }
+            for (const auto& batch : m_hudBatches)
+            {
+                if (batch.isSkinned && batch.visual && batch.indexCount)
+                    hudSkinned.push_back(batch);
+            }
+            m_rtAccelMgr->SetupBuildPass(*m_framegraph, m_gpuCullingManager.get(), m_detailManager.get(), worldSkinned, hudSkinned);
+            m_lightingState.sceneRevision = m_rtAccelMgr->GetSceneRevision();
+            m_lightingState.poseRevision = m_rtAccelMgr->GetPoseRevision();
+        }
+        else if (RasterRayTracingFeaturesEnabled() && !m_rtAccelMgr->IsReady())
         {
             const xr_vector<GeometryBatch> noSkinned;
             m_rtAccelMgr->SetupBuildPass(*m_framegraph, m_gpuCullingManager.get(), m_detailManager.get(), noSkinned, noSkinned);
         }
         return;
     }
-    if (!m_rtAccelMgr || !m_rtAccelMgr->IsSupported() || !GEnv.Backend || !GEnv.Backend->SupportsSubmissionLeases())
+    if (!rtAvailable)
     {
         m_lightingState.Fail(fg::LightingFallback::Unsupported);
         return;
@@ -1191,7 +1231,7 @@ void FrameGraphRenderer::PrepareLightingMode(u32 width, u32 height)
 
     const auto readiness = m_lightingState.effective == fg::LightingMode::ReferencePT ?
         passes::EnsurePathTracerResources(m_device, width, height, m_mainView.pathTracer) :
-        passes::EnsureReSTIRGIResources(m_device, m_mainView.rtgi, width, height, m_lightingState.reuseRequested);
+        passes::EnsureReSTIRGIResources(m_device, m_mainView.rtgi, width, height, m_lightingState.reuseRequested, m_upscale.dlssRR);
     if (readiness != fg::LightingFallback::None)
     {
         m_lightingState.Fail(readiness);
@@ -1267,6 +1307,8 @@ struct FrameGraphRenderer::FrameSetup
     passes::LocalShadowOutput localShadowOut;
     passes::SkyVisibilityInspection skyInspection;
     passes::BloomOutput bloom;
+    passes::ReSTIRGIOutput rtgiOutput;
+    framegraph::VirtualResourceHandle waterHitDist;
     fg::SkyEnvironmentFrame skyFrame;
     framegraph::DefaultOutputLayout detailOutputs;
     framegraph::DefaultOutputLayout opaqueOutputs;
@@ -1299,17 +1341,78 @@ static void ApplyProjectionJitter(Fmatrix& project, float x, float y, u32 width,
 void FrameGraphRenderer::PrepareUpscale()
 {
     auto& u = m_upscale;
+    const auto prevBackend = u.backend;
+    const u32 prevRenderW = u.renderWidth;
+    const u32 prevRenderH = u.renderHeight;
     u.displayWidth = Device.dwWidth;
     u.displayHeight = Device.dwHeight;
     // The reference path tracer accumulates its own samples and must not see a jittered camera.
     const bool allowTemporalCamera = m_lightingState.effective != fg::LightingMode::ReferencePT;
-    // MetalFX temporal upscaler only runs when scaling (does not operate at native 1.0x resolution).
-    const bool mfxUpscale = allowTemporalCamera && ps_r_mfx != 0 && ps_r_mfx_scale > 1.01f &&
+
+    const bool dlssAvail = allowTemporalCamera && passes::DLSSSupported(m_device, fg::DLSSFeature::SuperResolution);
+    const bool mfxAvail = allowTemporalCamera && ps_r_mfx != 0 && ps_r_mfx_scale > 1.01f &&
         passes::MetalFXSupported(m_device, passes::MetalFXFeature::Upscale);
-    const float scale = mfxUpscale ? std::clamp(ps_r_mfx_scale, 1.0f, std::max(1.0f, passes::MetalFXMaxScale(m_device))) : 1.0f;
+
+    u.backend = fg::UpscalerBackend::Off;
+    if (allowTemporalCamera)
+    {
+        switch (ps_r_upscaler)
+        {
+        case int(fg::UpscalerBackend::Auto):
+            if (dlssAvail) u.backend = fg::UpscalerBackend::DLSS;
+            else if (mfxAvail) u.backend = fg::UpscalerBackend::MetalFX;
+            break;
+        case int(fg::UpscalerBackend::DLSS):
+            if (dlssAvail) u.backend = fg::UpscalerBackend::DLSS;
+            break;
+        case int(fg::UpscalerBackend::MetalFX):
+            if (mfxAvail) u.backend = fg::UpscalerBackend::MetalFX;
+            break;
+        case int(fg::UpscalerBackend::FSR):
+            // Reserved for future AMD FSR integration
+            break;
+        default:
+            break;
+        }
+    }
+
+    u.quality = std::clamp(ps_r_upscaler_quality, 0, 4);
+    float scale = 1.0f;
+    if (u.backend == fg::UpscalerBackend::DLSS)
+    {
+        scale = fg::UpscalerScaleForQuality(u.quality);
+    }
+    else if (u.backend == fg::UpscalerBackend::MetalFX)
+    {
+        scale = std::clamp(ps_r_mfx_scale, 1.0f, std::max(1.0f, passes::MetalFXMaxScale(m_device)));
+    }
+
     u.renderWidth = std::max(1u, u32(std::lround(float(u.displayWidth) / scale)));
     u.renderHeight = std::max(1u, u32(std::lround(float(u.displayHeight) / scale)));
-    u.active = mfxUpscale && (u.renderWidth != u.displayWidth || u.renderHeight != u.displayHeight);
+    if (u.backend == fg::UpscalerBackend::DLSS)
+        u.active = true; // DLSS runs both upscaled and at 1.0x native (DLAA)
+    else if (u.backend == fg::UpscalerBackend::MetalFX)
+        u.active = (u.renderWidth != u.displayWidth || u.renderHeight != u.displayHeight);
+    else
+        u.active = false;
+
+    if (prevRenderW != 0 && (prevRenderW != u.renderWidth || prevRenderH != u.renderHeight || prevBackend != u.backend))
+    {
+        m_mainView.hasPrevFrameData = false;
+        m_mainView.rtgi.historyValid = false;
+        if (prevBackend == fg::UpscalerBackend::DLSS && u.backend != fg::UpscalerBackend::DLSS)
+        {
+            if (m_device && m_device->GetBackend())
+                m_device->GetBackend()->WaitForIdle();
+            fg::NgxDLSS_ReleaseUpscale();
+        }
+    }
+
+    const bool rtWillBeActive = (ps_r_rt_gi == 1 || ps_r_rt_di != 0 || ps_r_rt_reflections != 0 || ps_r_rt_ao != 0) &&
+        m_rtAccelMgr && m_rtAccelMgr->IsSupported();
+    u.dlssRR = u.active && u.backend == fg::UpscalerBackend::DLSS && ps_r_dlss_rr != 0 &&
+        rtWillBeActive && passes::DLSSSupported(m_device, fg::DLSSFeature::RayReconstruction);
+
     // Native TAA & projection jitter are completely decoupled from upscalers.
     u.taaActive = allowTemporalCamera && !u.active && ps_r_taa != 0;
     u.jitterActive = u.active || u.taaActive;
@@ -1335,6 +1438,7 @@ void FrameGraphRenderer::SetupFrameGraphPasses() {
     passes::ViewFrame& view = frame.view;
     view.view = Device.mView;
     view.project = m_upscale.project;
+    view.unjitteredProject = Device.mProject;
     view.viewProj = m_upscale.viewProj;
     view.invViewProj = m_upscale.invViewProj;
     view.unjitteredViewProj = Device.mFullTransform;
@@ -1459,8 +1563,8 @@ void FrameGraphRenderer::SetupGeometryStage(FrameSetup& frame) {
         if (material == UINT32_MAX)
             break;
         const auto variant = distortion ? passes::ParticleShaderVariant::Distort : passes::ParticleShaderVariant::Standard;
-        gpuParticles.SetProgramMaterial(program, material,
-            QueryParticleBlendMode(definition->m_ShaderName.c_str()), static_cast<u32>(variant));
+        const u8 blendMode = QueryParticleBlendMode(definition->m_ShaderName.c_str());
+        gpuParticles.SetProgramMaterial(program, material, blendMode, static_cast<u32>(variant));
         gpuParticleState.registeredPrograms = program + 1;
     }
     if (m_materialCache)
@@ -1945,7 +2049,8 @@ void FrameGraphRenderer::SetupSurfaceStage(FrameSetup& frame) {
     auto& skyFrame = frame.skyFrame;
     skyFrame = passes::setupSkyEnvironmentPass(*m_framegraph, *m_skyEnvironment);
     m_skyLightingReady = skyFrame.lightingReady;
-    if (m_skyVisibility && (m_lightingState.effective == fg::LightingMode::Raster || ps_r_volumetric_fog != 0))
+    if (m_skyVisibility && (m_lightingState.effective == fg::LightingMode::Raster ||
+        !(ps_r_rt_di != 0 && ps_r_rt_gi == 1) || ps_r_volumetric_fog != 0))
         skyFrame.probes = passes::setupSkyVisibilityBakePass(*m_framegraph, m_device, m_rtAccelMgr.get(), *m_skyVisibility);
 }
 
@@ -1965,15 +2070,19 @@ void FrameGraphRenderer::SetupLightingStage(FrameSetup& frame) {
     const auto skinnedDrawArgsBuffer = frame.skinnedDrawArgsBuffer;
     const bool visActive = frame.visActive;
 
-    if (m_lightingState.effective == fg::LightingMode::RTGI)
-    {
-        const auto rtgiOutput = passes::setupReSTIRGIPass(*m_framegraph, m_device, m_rtAccelMgr.get(), m_worldCache.get(), detailOutputs, clusterLightOut,
-            skyFrame, frame.prevNormalsHandle, frame.prevDepthHandle, frame.motionOutput.motionVectors, frame.view,
-            ps_r_rt_gi_intensity, m_mainView.rtgi, m_lightingState,
-            &m_blackboard->get_or_add<passes::MetalFXPassState>());
-        opaqueOutputs.albedo = rtgiOutput.sceneColor;
-    }
-    else if (m_lightingState.effective == fg::LightingMode::ReferencePT)
+    const bool rtSurfaceActive = m_lightingState.effective == fg::LightingMode::RTGI;
+    const bool rtDI = rtSurfaceActive && (ps_r_rt_di != 0);
+    const bool rtGI = rtSurfaceActive && (ps_r_rt_gi == 1);
+    const bool rtRefl = rtSurfaceActive && (ps_r_rt_reflections != 0);
+    const bool rtVol = (ps_r_rt_volumetrics != 0) && m_rtAccelMgr && m_rtAccelMgr->IsReady();
+    const bool fullOpaqueRT = rtDI && rtGI;
+    const bool needsRasterDeferred = (m_lightingState.effective != fg::LightingMode::ReferencePT) && !fullOpaqueRT;
+    const bool needsAoPass = needsRasterDeferred && !rtGI;
+    const u32 hybridSkipMask = (rtDI ? 1u : 0u) | (rtGI ? 2u : 0u) | (rtRefl ? 4u : 0u);
+    const u32 rtFlags = (rtDI ? 1u : 0u) | (rtGI ? 2u : 0u) | (rtRefl ? 4u : 0u)
+        | (ps_r_rt_ao != 0 ? 8u : 0u) | (ps_r_rt_foliage_opacity >= 1 ? 16u : 0u);
+
+    if (m_lightingState.effective == fg::LightingMode::ReferencePT)
     {
         passes::PathTracerConfig ptConfig;
         ptConfig.maxBounces = static_cast<u32>(ps_r_path_tracer_bounces);
@@ -1992,11 +2101,13 @@ void FrameGraphRenderer::SetupLightingStage(FrameSetup& frame) {
     m_lightingState.ScheduleOpaqueLighting();
 
     const bool shadowDebugRequested = ps_r_vsm_debug != 0 || ps_r_vsm_debug_dyn != 0 || ps_r_local_shadow_debug != 0;
-    const bool volumetricNeedsSun = ps_r_volumetric_fog != 0
+    const bool volumetricNeedsSun = !rtVol && (ps_r_volumetric_fog != 0
         || (ps_r_sun_shafts > 0 && g_pGamePersistent
-            && g_pGamePersistent->Environment().CurrentEnv.m_fSunShaftsIntensity > 0.0001f);
-    const bool shadowReceiversActive = m_lightingState.scheduled == fg::LightingMode::Raster
-        || (m_lightingState.scheduled == fg::LightingMode::RTGI
+            && g_pGamePersistent->Environment().CurrentEnv.m_fSunShaftsIntensity > 0.0001f));
+    const bool opaqueNeedsRasterShadows = needsRasterDeferred && !rtDI;
+    const bool rtFullDirect = rtDI && (ps_r_rt_volumetrics != 0);
+    const bool shadowReceiversActive = opaqueNeedsRasterShadows
+        || (m_lightingState.scheduled != fg::LightingMode::ReferencePT && !rtFullDirect
             && (ForwardGeometryShadesWithShadows(transparentConfig) || volumetricNeedsSun));
     frame.features.rasterShadowWork = shadowDebugRequested || shadowReceiversActive;
     frame.features.rasterDrawPasses = m_lightingState.scheduled != fg::LightingMode::ReferencePT;
@@ -2086,14 +2197,29 @@ void FrameGraphRenderer::SetupLightingStage(FrameSetup& frame) {
 
     auto& litOutputs = frame.litOutputs;
     litOutputs = opaqueOutputs;
-    if (m_lightingState.scheduled == fg::LightingMode::Raster)
+    if (needsAoPass)
     {
         opaqueOutputs.albedo = passes::setupAoPass(*m_framegraph, m_device, opaqueOutputs.albedo,
             opaqueOutputs.depth, opaqueOutputs.normal, opaqueOutputs.baseColor, opaqueOutputs.material,
             frame.motionOutput.motionVectors, frame.view,
-            m_blackboard->get_or_add<passes::AoPassState>());
+            m_blackboard->get_or_add<passes::AoPassState>(), m_rtAccelMgr.get());
+    }
+    if (needsRasterDeferred)
+    {
         litOutputs = passes::setupDeferredLightPass(*m_framegraph, m_device, opaqueOutputs, width, height, vsmMaskHandle, localShadowOut, clusterLightOut,
-            skyFrame, m_gpuProfiler.get(), &m_blackboard->get_or_add<passes::DeferredLightPassState>(), &m_lightingState);
+            skyFrame, m_gpuProfiler.get(), &m_blackboard->get_or_add<passes::DeferredLightPassState>(), &m_lightingState, hybridSkipMask);
+        opaqueOutputs.albedo = litOutputs.albedo;
+    }
+    if (rtSurfaceActive)
+    {
+        auto rtInputs = detailOutputs;
+        rtInputs.albedo = opaqueOutputs.albedo;
+        frame.rtgiOutput = passes::setupReSTIRGIPass(*m_framegraph, m_device, m_rtAccelMgr.get(), m_worldCache.get(), rtInputs, clusterLightOut,
+            skyFrame, frame.prevNormalsHandle, frame.prevDepthHandle, frame.motionOutput.motionVectors, frame.view,
+            ps_r_rt_gi_intensity, m_mainView.rtgi, m_lightingState,
+            &m_blackboard->get_or_add<passes::MetalFXPassState>(), m_upscale.dlssRR, rtFlags, needsRasterDeferred);
+        opaqueOutputs.albedo = frame.rtgiOutput.sceneColor;
+        litOutputs.albedo = frame.rtgiOutput.sceneColor;
     }
     auto& skyInspection = frame.skyInspection;
     if (m_skyVisibility)
@@ -2144,6 +2270,22 @@ void FrameGraphRenderer::SetupForwardStage(FrameSetup& frame) {
             width, height,
             m_blackboard->get_or_add<passes::TransparentPassState>()
         );
+        if (ps_r_rt_reflections != 0 && m_rtAccelMgr && m_rtAccelMgr->IsReady())
+        {
+            auto waterOut = passes::setupRTWaterReflectionPass(
+                *m_framegraph,
+                m_device,
+                m_rtAccelMgr.get(),
+                transparentOutputs,
+                clusterLightOut,
+                skyFrame,
+                frame.view,
+                m_blackboard->get_or_add<passes::RTWaterPassState>()
+            );
+            transparentOutputs.albedo = waterOut.sceneColor;
+            transparentOutputs.normal = waterOut.normal;
+            frame.waterHitDist = waterOut.hitDist;
+        }
     }
 
     if (frame.features.visDebug && visIdBuffer.is_valid()) {
@@ -2246,7 +2388,8 @@ void FrameGraphRenderer::SetupForwardStage(FrameSetup& frame) {
     const auto fogDepth = smokeOutputs.depth.is_valid() ? smokeOutputs.depth : frame.depthBuffer;
     const auto fogMaterial = smokeOutputs.material.is_valid() ? smokeOutputs.material : frame.materialBuffer;
     const auto* vsmStatePtr = m_blackboard->try_get<passes::VSMState>();
-    const bool sunShaftsActive = ps_r_sun_shafts > 0 && frame.vsmActive && g_pGamePersistent
+    const bool rtVolActive = ps_r_rt_volumetrics != 0 && m_rtAccelMgr && m_rtAccelMgr->IsReady();
+    const bool sunShaftsActive = ps_r_sun_shafts > 0 && (frame.vsmActive || rtVolActive) && g_pGamePersistent
         && g_pGamePersistent->Environment().CurrentEnv.m_fSunShaftsIntensity > 0.0001f;
     if (fogDepth.is_valid() && fogMaterial.is_valid())
     {
@@ -2254,7 +2397,7 @@ void FrameGraphRenderer::SetupForwardStage(FrameSetup& frame) {
         sceneColor = passes::setupVolumetricPass(*m_framegraph, m_device, sceneColor, fogDepth,
             fogMaterial, frame.skyFrame.probes, frame.vsmFrame, vsmStatePtr, frame.vsmActive, frame.clusterLightOut,
             frame.localShadowOut, frame.view, sunShaftsActive,
-            m_blackboard->get_or_add<passes::VolumetricPassState>());
+            m_blackboard->get_or_add<passes::VolumetricPassState>(), m_rtAccelMgr.get());
         if (ps_r_volumetric_fog == 0 || sceneColor == beforeVolumetric)
             sceneColor = passes::setupFogApplyPass(*m_framegraph, m_device, sceneColor, fogDepth,
                 fogMaterial, width, height, m_blackboard->get_or_add<passes::FogApplyPassState>());
@@ -2263,7 +2406,7 @@ void FrameGraphRenderer::SetupForwardStage(FrameSetup& frame) {
     if (fogDepth.is_valid() && fogMaterial.is_valid())
         sceneColor = passes::setupSunShaftPass(*m_framegraph, m_device, sceneColor, fogDepth,
             fogMaterial, frame.vsmFrame, vsmStatePtr, frame.vsmActive, frame.view,
-            m_blackboard->get_or_add<passes::SunShaftPassState>());
+            m_blackboard->get_or_add<passes::SunShaftPassState>(), m_rtAccelMgr.get());
 
     {
         xr_vector<passes::GlowSprite> sprites;
@@ -2280,7 +2423,36 @@ void FrameGraphRenderer::SetupPostStage(FrameSetup& frame) {
     const u32 width = frame.view.displayWidth;
     const u32 height = frame.view.displayHeight;
     auto sceneColor = frame.sceneColor;
-    if (frame.view.upscaled)
+    if (frame.view.upscaled && m_upscale.backend == fg::UpscalerBackend::DLSS && frame.motionOutput.motionVectors.is_valid())
+    {
+        m_blackboard->get_or_add<passes::TaaPassState>().historyValid = false;
+        auto& dlssState = m_blackboard->get_or_add<passes::DLSSPassState>();
+        const auto dlssDepth = frame.opaqueOutputs.depth.is_valid() ? frame.opaqueOutputs.depth
+            : (frame.smokeOutputs.depth.is_valid() ? frame.smokeOutputs.depth : frame.depthBuffer);
+        passes::DLSSRRGuideOutputs rrGuides{};
+        const passes::DLSSRRGuideOutputs* rrGuidesPtr = nullptr;
+        if (m_upscale.dlssRR && frame.opaqueOutputs.baseColor.is_valid() && frame.opaqueOutputs.normal.is_valid())
+        {
+            passes::DLSSRRGuideInputs guideIn;
+            guideIn.baseColor = frame.opaqueOutputs.baseColor;
+            guideIn.normal = (frame.waterHitDist.is_valid() && frame.transparentOutputs.normal.is_valid())
+                ? frame.transparentOutputs.normal : frame.opaqueOutputs.normal;
+            guideIn.material = frame.opaqueOutputs.material;
+            guideIn.depth = dlssDepth;
+            guideIn.rtAlbedoMetallic = frame.rtgiOutput.albedoMetallic;
+            guideIn.rtNormalRoughness = frame.rtgiOutput.normalRoughness;
+            guideIn.rtPathData = frame.rtgiOutput.pathData;
+            guideIn.waterHitDist = frame.waterHitDist;
+            rrGuides = passes::setupDLSSRRGuidePass(*m_framegraph, m_device, dlssState, guideIn, frame.view);
+            if (rrGuides.diffuseAlbedo.is_valid())
+                rrGuidesPtr = &rrGuides;
+        }
+        sceneColor = passes::setupDLSSUpscalePass(*m_framegraph, m_device, dlssState,
+            sceneColor, dlssDepth, frame.motionOutput.motionVectors, rrGuidesPtr, frame.view,
+            m_upscale.quality, !frame.view.hasPrevFrameData);
+        frame.sceneColor = sceneColor;
+    }
+    else if (frame.view.upscaled && m_upscale.backend == fg::UpscalerBackend::MetalFX)
     {
         m_blackboard->get_or_add<passes::TaaPassState>().historyValid = false;
         sceneColor = passes::setupMetalFXUpscalePass(*m_framegraph, m_device,
@@ -2350,9 +2522,25 @@ void FrameGraphRenderer::SetupPostStage(FrameSetup& frame) {
         interfaceLayer = passes::setupImGuiPass(*m_framegraph, interfaceLayer, GEnv.Render->GetImGuiRendererNVRHI(), width, height);
 
     const IRenderBackend::DisplayOutput outputMode = GEnv.Backend ? GEnv.Backend->GetDisplayOutput() : IRenderBackend::DisplayOutput();
-    const bool frameGen = backbufferHandle.is_valid() && ps_r_mfx_framegen != 0 &&
-        passes::MetalFXSupported(m_device, passes::MetalFXFeature::FrameGen) &&
+    const bool hasFgInputs = backbufferHandle.is_valid() &&
         frame.smokeOutputs.depth.is_valid() && frame.motionOutput.motionVectors.is_valid();
+    const auto prevFgBackend = m_framegenBackend;
+    m_framegenBackend = fg::UpscalerBackend::Off;
+    if (hasFgInputs && ps_r_dlss_fg != 0 && passes::DLSSSupported(m_device, fg::DLSSFeature::FrameGeneration))
+        m_framegenBackend = fg::UpscalerBackend::DLSS;
+    else if (hasFgInputs && ps_r_mfx_framegen != 0 && passes::MetalFXSupported(m_device, passes::MetalFXFeature::FrameGen))
+        m_framegenBackend = fg::UpscalerBackend::MetalFX;
+
+    if (prevFgBackend == fg::UpscalerBackend::DLSS && m_framegenBackend != fg::UpscalerBackend::DLSS)
+    {
+        if (m_device && m_device->GetBackend())
+            m_device->GetBackend()->WaitForIdle();
+        fg::NgxDLSS_ReleaseFrameGen();
+        if (auto* dlssState = m_blackboard->try_get<passes::DLSSPassState>())
+            dlssState->ReleaseFgTargets();
+    }
+
+    const bool frameGen = m_framegenBackend != fg::UpscalerBackend::Off;
     m_framegenFollowup = false;
     if (backbufferHandle.is_valid() && !frameGen)
         passes::setupDisplayOutputPass(*m_framegraph, m_device, sceneColor, exposure, bloom, interfaceLayer,
@@ -2367,15 +2555,26 @@ void FrameGraphRenderer::SetupPostStage(FrameSetup& frame) {
         displayDesc.isRenderTarget = true;
         displayDesc.isUAV = true;
         displayDesc.isTransient = true;
-        displayDesc.debugName = "rt_MetalFXDisplayColor";
-        const auto displayColor = m_framegraph->CreateTexture("rt_MetalFXDisplayColor", displayDesc);
+        displayDesc.debugName = m_framegenBackend == fg::UpscalerBackend::DLSS ? "rt_DLSSDisplayColor" : "rt_MetalFXDisplayColor";
+        const auto displayColor = m_framegraph->CreateTexture(displayDesc.debugName.c_str(), displayDesc);
         passes::setupDisplayOutputPass(*m_framegraph, m_device, sceneColor, exposure, bloom, interfaceLayer,
             displayColor, width, height, GetDisplayCalibration(), postProcess, outputMode, displayState, &m_lightingState);
-        // Display color already includes UI; a second UI overlay would fight the real frame.
-        passes::setupMetalFXFrameGenPass(*m_framegraph, m_device, m_blackboard->get_or_add<passes::MetalFXPassState>(),
-            displayColor, frame.smokeOutputs.depth, frame.motionOutput.motionVectors, {}, backbufferHandle,
-            frame.view, !frame.view.hasPrevFrameData);
-        m_framegenFollowup = frame.view.hasPrevFrameData;
+        if (m_framegenBackend == fg::UpscalerBackend::DLSS)
+        {
+            const auto fgDepth = frame.opaqueOutputs.depth.is_valid() ? frame.opaqueOutputs.depth : frame.smokeOutputs.depth;
+            passes::setupDLSSFrameGenPass(*m_framegraph, m_device, m_blackboard->get_or_add<passes::DLSSPassState>(),
+                displayColor, {}, fgDepth, frame.motionOutput.motionVectors, backbufferHandle,
+                frame.view, !frame.view.hasPrevFrameData);
+            m_framegenFollowup = frame.view.hasPrevFrameData;
+        }
+        else
+        {
+            // Display color already includes UI; a second UI overlay would fight the real frame.
+            passes::setupMetalFXFrameGenPass(*m_framegraph, m_device, m_blackboard->get_or_add<passes::MetalFXPassState>(),
+                displayColor, frame.smokeOutputs.depth, frame.motionOutput.motionVectors, {}, backbufferHandle,
+                frame.view, !frame.view.hasPrevFrameData);
+            m_framegenFollowup = frame.view.hasPrevFrameData;
+        }
     }
 }
 

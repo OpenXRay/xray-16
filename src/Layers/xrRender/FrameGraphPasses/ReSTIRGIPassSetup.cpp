@@ -266,35 +266,38 @@ static LightingFallback EnsureReconstructionResources(RenderDevice* device, ReST
     return LightingFallback::None;
 }
 
-u32 ResolveRTGIScale(u32 width, u32 height)
+u32 ResolveRTGIScale(RenderDevice* device, u32 width, u32 height, bool dlssRayReconstruction)
 {
     const u64 pixels = static_cast<u64>(width) * static_cast<u64>(height);
     u32 autoScale = 1u;
     if (pixels >= 5000000ull) autoScale = 4u;
     else if (pixels >= 2500000ull) autoScale = 3u;
     else if (pixels >= 1000000ull) autoScale = 2u;
+    if (dlssRayReconstruction && ps_r_rt_gi_scale == 0)
+        return 1u;
     u32 scale = ps_r_rt_gi_scale > 0 ? static_cast<u32>(std::clamp(ps_r_rt_gi_scale, 1, 4)) : autoScale;
-    // Full-res MetalFX denoise is ~50 ms at native; keep GI at the auto RT size while it is on.
-    if (ps_r_mfx_denoise != 0)
+    // Full-res MetalFX denoise is ~50 ms at native; only clamp when MetalFX denoise is actually active.
+    if (ps_r_mfx_denoise != 0 && MetalFXSupported(device, MetalFXFeature::Denoise))
         scale = std::max(scale, autoScale);
     return scale;
 }
 
-LightingFallback EnsureReSTIRGIResources(RenderDevice* device, ReSTIRGIPassState& state, u32 width, u32 height, bool reuseRequested)
+LightingFallback EnsureReSTIRGIResources(RenderDevice* device, ReSTIRGIPassState& state, u32 width, u32 height,
+    bool reuseRequested, bool dlssRayReconstruction)
 {
     if (!device || !device->GetNVRHIDevice() || !width || !height)
         return LightingFallback::ResourcesUnavailable;
     InitializeResources(device, state);
     if (state.readiness != LightingFallback::None)
         return state.readiness;
-    const u32 rtScale = ResolveRTGIScale(width, height);
+    const u32 rtScale = ResolveRTGIScale(device, width, height, dlssRayReconstruction);
     const u32 rtWidth = std::max(1u, (width + rtScale - 1u) / rtScale);
     const u32 rtHeight = std::max(1u, (height + rtScale - 1u) / rtScale);
     EnsureRawTextures(device->GetNVRHIDevice(), state, rtWidth, rtHeight);
     if (!state.rawDiffuse || !state.rawSpecular || !state.emission || !state.normalRoughness ||
         !state.albedoMetallic || !state.pathData || !state.surfaceData || !state.motion)
         return LightingFallback::ResourcesUnavailable;
-    if (ps_r_rt_gi_reconstruct != 0)
+    if (!dlssRayReconstruction && ps_r_rt_gi_reconstruct != 0)
         state.reconstruction.status = EnsureReconstructionResources(device, state, rtWidth, rtHeight);
     else
     {
@@ -308,7 +311,7 @@ ReSTIRGIOutput setupReSTIRGIPass(FrameGraph& fg, fg::RenderDevice* device, RTAcc
     WorldRadianceCache* worldCache, const DefaultOutputLayout& inputs,
     const ClusterLightOutput& clusterLights, const SkyEnvironmentFrame& sky, VirtualResourceHandle prevNormals, VirtualResourceHandle prevDepth,
     VirtualResourceHandle motionVectors, const ViewFrame& viewFrame, float giIntensity, ReSTIRGIPassState& state,
-    LightingFrameState& lighting, MetalFXPassState* metalFX)
+    LightingFrameState& lighting, MetalFXPassState* metalFX, bool dlssRayReconstruction, u32 rtFlags, bool additiveComposite)
 {
     const Fmatrix& invViewProj = viewFrame.invViewProj;
     const Fmatrix& prevViewProj = viewFrame.prevViewProj;
@@ -319,7 +322,7 @@ ReSTIRGIOutput setupReSTIRGIPass(FrameGraph& fg, fg::RenderDevice* device, RTAcc
     const Fvector& cameraPos = viewFrame.cameraPos;
     const u32 width = viewFrame.width;
     const u32 height = viewFrame.height;
-    const u32 rtScale = ResolveRTGIScale(width, height);
+    const u32 rtScale = ResolveRTGIScale(device, width, height, dlssRayReconstruction);
     const u32 rtWidth = std::max(1u, (width + rtScale - 1u) / rtScale);
     const u32 rtHeight = std::max(1u, (height + rtScale - 1u) / rtScale);
     const bool hasPrevFrameData = viewFrame.hasPrevFrameData;
@@ -333,7 +336,7 @@ ReSTIRGIOutput setupReSTIRGIPass(FrameGraph& fg, fg::RenderDevice* device, RTAcc
     lighting.reuseAvailable = false;
     lighting.reuseReservoirs = false;
 
-    const auto readiness = EnsureReSTIRGIResources(device, state, width, height, lighting.reuseRequested);
+    const auto readiness = EnsureReSTIRGIResources(device, state, width, height, lighting.reuseRequested, dlssRayReconstruction);
     if (readiness != LightingFallback::None)
     {
         lighting.Fail(readiness);
@@ -452,6 +455,7 @@ ReSTIRGIOutput setupReSTIRGIPass(FrameGraph& fg, fg::RenderDevice* device, RTAcc
     rawCB.maxBounces = bounces;
     rawCB.samplesPerPixel = samples;
     rawCB.rayDistance = rayDistance;
+    rawCB.pad3 = rtFlags;
     rawCB.sunAngularRadius = deg2rad(ps_r_rt_sun_radius);
     rawCB.cameraConeSpread = ComputeRTGICameraConeSpread(invViewProj, cameraPos, width, height);
     rawCB.clusterLights = clusterListsActive ? 1u : 0u;
@@ -730,7 +734,7 @@ ReSTIRGIOutput setupReSTIRGIPass(FrameGraph& fg, fg::RenderDevice* device, RTAcc
 
     auto& recon = state.reconstruction;
     recon.recorded = false;
-    const bool reconstructionRequested = ps_r_rt_gi_reconstruct != 0;
+    const bool reconstructionRequested = !dlssRayReconstruction && ps_r_rt_gi_reconstruct != 0;
     const u32 maxHistory = static_cast<u32>(std::clamp(ps_r_rt_gi_history, 1, 64));
     bool reconstructionReady = reconstructionRequested && recon.status == LightingFallback::None &&
         recon.readiness == LightingFallback::None && recon.temporalPipeline && recon.temporalLayout && recon.cb &&
@@ -954,8 +958,8 @@ ReSTIRGIOutput setupReSTIRGIPass(FrameGraph& fg, fg::RenderDevice* device, RTAcc
     recon.varianceRecorded = false;
     recon.filterRecorded = false;
     recon.filterIterationsRecorded = 0;
-    const bool metalFXDenoise = ps_r_mfx_denoise != 0 && MetalFXSupported(device, MetalFXFeature::Denoise);
-    const bool spatialRequested = !metalFXDenoise && ps_r_rt_gi_reconstruct >= 2;
+    const bool metalFXDenoise = !dlssRayReconstruction && ps_r_mfx_denoise != 0 && MetalFXSupported(device, MetalFXFeature::Denoise);
+    const bool spatialRequested = !metalFXDenoise && !dlssRayReconstruction && ps_r_rt_gi_reconstruct >= 2;
     const u32 filterPasses = static_cast<u32>(std::clamp(ps_r_rt_gi_filter_passes, 1, 6));
     bool spatialReady = spatialRequested && reconstructionReady && recon.filterReadiness == LightingFallback::None &&
         recon.variancePipeline && recon.varianceLayout && recon.atrousPipeline && recon.atrousLayout && recon.filterCB;
@@ -1369,6 +1373,7 @@ ReSTIRGIOutput setupReSTIRGIPass(FrameGraph& fg, fg::RenderDevice* device, RTAcc
                 upCB.height = height;
                 upCB.scale = rtScale;
                 upCB.radiance = 1;
+                upCB.pad0 = additiveComposite ? 1u : 0u;
                 composited = addComposite("RTGI Opaque Lighting", denoisedGI, compositeSpecular, sourceColorIn, upCB,
                     width, height, true);
                 denoised = true;
@@ -1382,6 +1387,7 @@ ReSTIRGIOutput setupReSTIRGIPass(FrameGraph& fg, fg::RenderDevice* device, RTAcc
         compositeCB.height = height;
         compositeCB.remodulate = reconstructionReady ? 1u : 0u;
         compositeCB.scale = rtScale;
+        compositeCB.pad0 = additiveComposite ? 1u : 0u;
         composited = addComposite("RTGI Opaque Lighting", compositeDiffuse, compositeSpecular, sourceColorIn, compositeCB,
             width, height, true);
     }

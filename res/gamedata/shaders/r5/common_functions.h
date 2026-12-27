@@ -291,14 +291,18 @@ float3 shade_pbr(
 	float sunThickness = 0.0,
 	float3 skyNormal = float3(0.0, 0.0, 0.0),
 	float bakedSkyVisibility = -1.0,
-	bool hudReceiver = false)
+	bool hudReceiver = false,
+	uint hybridSkipMask = 0u)
 {
 	float3 V = normalize(eye_position - worldPos);
 	float3 L = normalize(-L_sun_dir_w);
 	bool foliage = shadingClass == SHADING_CLASS_FOLIAGE;
+	bool skipDirect = (hybridSkipMask & 1u) != 0u;
+	bool skipAmbient = !includeAmbient || ((hybridSkipMask & 2u) != 0u);
+	bool skipSpecIBL = (hybridSkipMask & 4u) != 0u;
 
 	float2 sun = float2(sunVis, sunThickness);
-	if (sunVis < 0.0)
+	if (!skipDirect && sunVis < 0.0)
 		sun = SunShadow(worldPos, svPosition, hudReceiver);
 
 	float3 ambientColor = L_ambient.rgb + L_hemi_color.rgb * L_hemi_color.w;
@@ -312,37 +316,53 @@ float3 shade_pbr(
 		SkyProbeVisibilityToward(skyVisibility, float3(0.0, 1.0, 0.0)), foliage, hudReceiver);
 
 	float3 sssColor = foliage ? albedo * foliage_sss.rgb * transmission * (1.0 - F_Schlick(saturate(dot(N, V)), DIELECTRIC_F0)) : 0.0;
-	float3 finalColor;
+	float3 finalColor = 0.0;
 	if (foliage)
 	{
-		float sunTransmit = sun.x + (1.0 - sun.x) * FoliageTransmittance(sun.y, foliage_sss.w);
-		float3 sunLight = PBRDirectLighting(albedo, N, V, L, L_sun_color, 0.0, roughness, 1u) * sun.x
-			+ FoliageTransmission(N, V, L, foliage_params2.x) * sunTransmit * sssColor * L_sun_color;
-		float3 ambient = SkyLightingEnabled()
-			? SkyAmbient(albedo, N, V, 0.0, roughness, ao, skyVisibility)
-				+ PBRAmbient(albedo, N, V, 0.0, roughness, ao, L_ambient.rgb)
-				+ albedo * (SkyIrradiance(-N) * SkyProbeVisibilityToward(skyVisibility, -N) + L_ambient.rgb) * ao * foliage_sss.rgb
-					* (transmission * foliage_params.w)
-			: PBRAmbient(albedo, N, V, 0.0, roughness, ao, ambientColor)
-				+ albedo * ambientColor * ao * foliage_sss.rgb * (transmission * foliage_params.w);
-		finalColor = sunLight + (includeAmbient ? ambient : 0.0);
+		if (!skipDirect)
+		{
+			float sunTransmit = sun.x + (1.0 - sun.x) * FoliageTransmittance(sun.y, foliage_sss.w);
+			finalColor += PBRDirectLighting(albedo, N, V, L, L_sun_color, 0.0, roughness, 1u) * sun.x
+				+ FoliageTransmission(N, V, L, foliage_params2.x) * sunTransmit * sssColor * L_sun_color;
+		}
+		if (!skipAmbient)
+		{
+			float3 ambient = SkyLightingEnabled()
+				? SkyAmbient(albedo, N, V, 0.0, roughness, ao, skyVisibility)
+					+ PBRAmbient(albedo, N, V, 0.0, roughness, ao, L_ambient.rgb)
+					+ albedo * (SkyIrradiance(-N) * SkyProbeVisibilityToward(skyVisibility, -N) + L_ambient.rgb) * ao * foliage_sss.rgb
+						* (transmission * foliage_params.w)
+				: PBRAmbient(albedo, N, V, 0.0, roughness, ao, ambientColor)
+					+ albedo * ambientColor * ao * foliage_sss.rgb * (transmission * foliage_params.w);
+			finalColor += ambient;
+		}
 	}
 	else
 	{
-		float3 sunLight = PBRDirectLighting(
-			albedo, N, V, L,
-			L_sun_color,
-			metallic, roughness, (uint)pbr_diffuse_mode
-		) * sun.x;
-		float3 ambient = SkyLightingEnabled()
-			? SkyAmbient(albedo, N, V, metallic, roughness, ao, skyVisibility)
-				+ PBRAmbient(albedo, N, V, metallic, roughness, ao, L_ambient.rgb)
-			: PBRAmbient(albedo, N, V, metallic, roughness, ao, ambientColor);
-		finalColor = sunLight + (includeAmbient ? ambient : 0.0);
+		if (!skipDirect)
+		{
+			finalColor += PBRDirectLighting(
+				albedo, N, V, L,
+				L_sun_color,
+				metallic, roughness, (uint)pbr_diffuse_mode
+			) * sun.x;
+		}
+		if (!skipAmbient)
+		{
+			// When RT handles specular reflections, suppress raster specular IBL while keeping diffuse ambient.
+			float ambMetallic = skipSpecIBL ? 0.0 : metallic;
+			float ambRoughness = skipSpecIBL ? 1.0 : roughness;
+			float3 ambAlbedo = skipSpecIBL ? albedo * (1.0 - metallic) : albedo;
+			float3 ambient = SkyLightingEnabled()
+				? SkyAmbient(ambAlbedo, N, V, ambMetallic, ambRoughness, ao, skyVisibility)
+					+ PBRAmbient(ambAlbedo, N, V, ambMetallic, ambRoughness, ao, L_ambient.rgb)
+				: PBRAmbient(ambAlbedo, N, V, ambMetallic, ambRoughness, ao, ambientColor);
+			finalColor += ambient;
+		}
 	}
 
 #ifdef CLUSTERED_LIGHTING_FORWARD
-	if (svPosition.w != 0)
+	if (!skipDirect && svPosition.w != 0)
 	{
 		float linearDepth = mul(m_V, float4(worldPos, 1.0)).z;
 		finalColor += EvaluateClusteredLights(

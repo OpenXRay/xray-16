@@ -153,11 +153,18 @@ target_sources(xrRender PRIVATE
     FrameGraphPasses/PathTracerPassSetup.cpp
     FrameGraphPasses/RTEnvironmentSamplingPassSetup.h
     FrameGraphPasses/RTEnvironmentSamplingPassSetup.cpp
+    FrameGraphPasses/RTWaterPassSetup.h
+    FrameGraphPasses/RTWaterPassSetup.cpp
     FrameGraphPasses/SkyEnvironmentPassSetup.h
     FrameGraphPasses/SkyEnvironmentPassSetup.cpp
     FrameGraphPasses/ViewFrame.h
     FrameGraphPasses/MotionVectorPassSetup.h
     FrameGraphPasses/MotionVectorPassSetup.cpp
+    FrameGraphPasses/DLSSPassSetup.h
+    FrameGraphPasses/DLSSPassSetup.cpp
+    Upscaling/UpscalerCommon.h
+    Upscaling/NgxDLSS.h
+    Upscaling/NgxDLSS.cpp
     FrameGraphPasses/ReSTIRGIPassSetup.h
     FrameGraphPasses/ReSTIRGIPassSetup.cpp
     FrameGraphPasses/MetalFXPassSetup.h
@@ -491,6 +498,38 @@ target_compile_definitions(xrRender
     USE_DX11
     USE_NVRHI_IMGUI
 )
+
+if(XRAY_USE_DLSS AND NOT APPLE)
+    set(XRAY_DLSS_ROOT "${XRAY_SOURCE_DIR}/Externals/DLSS")
+    if(EXISTS "${XRAY_DLSS_ROOT}/include/nvsdk_ngx.h")
+        if(UNIX)
+            set(XRAY_DLSS_LIB_DIR "${XRAY_DLSS_ROOT}/lib/Linux_x86_64")
+            set(XRAY_DLSS_STATIC_LIB "${XRAY_DLSS_LIB_DIR}/libnvsdk_ngx.a")
+            set(XRAY_DLSS_RUNTIME_PATH "${XRAY_DLSS_LIB_DIR}/rel")
+        elseif(WIN32)
+            set(XRAY_DLSS_LIB_DIR "${XRAY_DLSS_ROOT}/lib/Windows_x86_64")
+            set(XRAY_DLSS_STATIC_LIB "${XRAY_DLSS_LIB_DIR}/x64/nvsdk_ngx_s.lib")
+            set(XRAY_DLSS_RUNTIME_PATH "${XRAY_DLSS_LIB_DIR}/rel")
+        endif()
+        if(EXISTS "${XRAY_DLSS_STATIC_LIB}")
+            message(STATUS "NVIDIA DLSS / NGX: ON (${XRAY_DLSS_STATIC_LIB})")
+            target_include_directories(xrRender PRIVATE "${XRAY_DLSS_ROOT}/include")
+            target_link_libraries(xrRender PRIVATE "${XRAY_DLSS_STATIC_LIB}")
+            if(UNIX)
+                target_link_libraries(xrRender PRIVATE dl)
+            endif()
+            target_compile_definitions(xrRender PRIVATE
+                XRAY_USE_DLSS=1
+                "XRAY_DLSS_RUNTIME_DIR=\"${XRAY_DLSS_RUNTIME_PATH}\""
+            )
+            set_source_files_properties(Upscaling/NgxDLSS.cpp PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
+        else()
+            message(STATUS "NVIDIA DLSS / NGX: library not found at ${XRAY_DLSS_STATIC_LIB}, building without DLSS")
+        endif()
+    else()
+        message(STATUS "NVIDIA DLSS / NGX: SDK not found at ${XRAY_DLSS_ROOT}, building without DLSS")
+    endif()
+endif()
 
 if(XRAY_USE_AI_PBR)
     set(XRAY_ONNXRUNTIME_ROOT "${XRAY_SOURCE_DIR}/Externals/onnxruntime" CACHE PATH "ONNX Runtime root directory")

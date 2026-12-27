@@ -3,7 +3,7 @@
 cbuffer RTGICompositeParams
 {
     uint width, height, remodulate, scale;
-    uint radiance, pad0, pad1, pad2;
+    uint radiance, additiveMode, pad1, pad2;
 };
 
 Texture2D<float4> t_Diffuse;
@@ -53,11 +53,11 @@ void main(uint3 dispatchID : SV_DispatchThreadID)
 
     if (scale <= 1u)
     {
-        float3 emission = t_Emission.Load(int3(pixel, 0)).rgb;
+        float3 baseCol = additiveMode != 0u ? u_SceneColor[pixel].rgb : t_Emission.Load(int3(pixel, 0)).rgb;
         float3 diffuse = t_Diffuse.Load(int3(pixel, 0)).rgb;
         float3 specular = t_Specular.Load(int3(pixel, 0)).rgb;
-        if (!all(isfinite(emission)))
-            emission = 0.0;
+        if (!all(isfinite(baseCol)))
+            baseCol = 0.0;
         if (!all(isfinite(diffuse)))
             diffuse = 0.0;
         if (!all(isfinite(specular)))
@@ -71,7 +71,7 @@ void main(uint3 dispatchID : SV_DispatchThreadID)
             specular *= RTGIReconSpecularFactor(albedoMetallic);
         }
 
-        float3 color = emission + diffuse + specular;
+        float3 color = baseCol + diffuse + specular;
         if (!all(isfinite(color)))
             color = 0.0;
         u_SceneColor[pixel] = float4(color, 1.0);
