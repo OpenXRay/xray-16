@@ -8,6 +8,7 @@ struct ViewFrame
 {
     Fmatrix view = Fidentity;
     Fmatrix project = Fidentity;
+    Fmatrix unjitteredProject = Fidentity;
     Fmatrix viewProj = Fidentity;
     Fmatrix invViewProj = Fidentity;
     Fmatrix unjitteredViewProj = Fidentity;

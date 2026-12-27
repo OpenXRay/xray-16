@@ -308,6 +308,18 @@ float ps_r_mfx_scale           = 1.5f; // display size / render size
 int   ps_r_mfx_denoise         = 1; // MetalFX denoiser replaces the RTGI SVGF filter
 int   ps_r_mfx_framegen        = 0; // MetalFX frame interpolation
 int   ps_r_mfx_flip            = 0; // debug: 1 flip jitter X, 2 flip jitter Y, 4 negate motion
+int   ps_r_upscaler            = 1; // 0=Off, 1=Auto (DLSS/MetalFX/FSR), 2=DLSS, 3=MetalFX, 4=FSR
+int   ps_r_upscaler_quality    = 3; // 0=UltraPerf, 1=Perf, 2=Balanced, 3=Quality, 4=Native/DLAA
+int   ps_r_dlss_rr             = 1; // NVIDIA DLSS Ray Reconstruction (denoiser + upscaler when RT active)
+int   ps_r_dlss_fg             = 0; // NVIDIA DLSS Frame Generation
+int   ps_r_dlss_auto_exposure  = 1; // Let DLSS estimate exposure internally
+float ps_r_dlss_sharpness      = 0.0f;
+int   ps_r_dlss_flip           = 0; // Debug: 1 flip jitter X, 2 flip jitter Y, 4 negate MV
+int   ps_r_rt_di               = 0; // RT Direct Illumination & shadows (replaces raster DeferredLight DI)
+int   ps_r_rt_reflections      = 0; // RT PBR & Water reflections (replaces raster water SSR & specular IBL)
+int   ps_r_rt_ao               = 0; // RT Ambient Occlusion (replaces raster SSAO/HBAO/GTAO)
+int   ps_r_rt_volumetrics      = 0; // RT Volumetric Fog & Sunshafts visibility (replaces VSM for volumetrics)
+int   ps_r_rt_foliage_opacity  = 2; // 0=Exact alpha-test, 1=Stochastic, 2=Auto (Hardware OMM + Stochastic)
 int   ps_r_taa                 = 1; // Native TAA (independent of upscalers)
 float ps_r_taa_sharpness       = 0.25f;
 float ps_r_ao_intensity        = 1.0f;
@@ -533,7 +545,7 @@ class CCC_HdrPeak : public CCC_Float
 {
 public:
     CCC_HdrPeak(LPCSTR N, float* V, float _min, float _max) : CCC_Float(N, V, _min, _max) {}
-    void Info(TInfo& I) override { xr_strcpy(I, "highlight ceiling; 0 = display EDR headroom"); }
+    void Info(TInfo& I) override { xr_strcpy(I, "linear HDR headroom multiplier (1=SDR white, ~4=1000 nits, 0=auto)"); }
 };
 
 class CCC_SSAO_Mode : public CCC_Token
@@ -1096,6 +1108,11 @@ void xrRender_initconsole()
     CMD4(CCC_Integer, "r_rt_light_rays", &ps_r_rt_light_rays, 0, 2);
     CMD4(CCC_Float, "r_rt_sun_radius", &ps_r_rt_sun_radius, 0.0f, 5.0f);
     CMD4(CCC_Integer, "r_rt_gi", &ps_r_rt_gi, 0, 3);
+    CMD4(CCC_Integer, "r_rt_di", &ps_r_rt_di, 0, 1);
+    CMD4(CCC_Integer, "r_rt_reflections", &ps_r_rt_reflections, 0, 1);
+    CMD4(CCC_Integer, "r_rt_ao", &ps_r_rt_ao, 0, 1);
+    CMD4(CCC_Integer, "r_rt_volumetrics", &ps_r_rt_volumetrics, 0, 1);
+    CMD4(CCC_Integer, "r_rt_foliage_opacity", &ps_r_rt_foliage_opacity, 0, 2);
     CMD4(CCC_Integer, "r_rt_gi_reconstruct", &ps_r_rt_gi_reconstruct, 0, 2);
     CMD4(CCC_Integer, "r_rt_gi_history", &ps_r_rt_gi_history, 1, 64);
     CMD4(CCC_Integer, "r_rt_gi_filter_passes", &ps_r_rt_gi_filter_passes, 1, 6);
@@ -1144,6 +1161,13 @@ void xrRender_initconsole()
     CMD4(CCC_Integer, "r_mfx_denoise", &ps_r_mfx_denoise, 0, 1);
     CMD4(CCC_Integer, "r_mfx_framegen", &ps_r_mfx_framegen, 0, 1);
     CMD4(CCC_Integer, "r_mfx_flip", &ps_r_mfx_flip, 0, 7);
+    CMD4(CCC_Integer, "r_upscaler", &ps_r_upscaler, 0, 4);
+    CMD4(CCC_Integer, "r_upscaler_quality", &ps_r_upscaler_quality, 0, 4);
+    CMD4(CCC_Integer, "r_dlss_rr", &ps_r_dlss_rr, 0, 1);
+    CMD4(CCC_Integer, "r_dlss_fg", &ps_r_dlss_fg, 0, 1);
+    CMD4(CCC_Integer, "r_dlss_auto_exposure", &ps_r_dlss_auto_exposure, 0, 1);
+    CMD4(CCC_Float, "r_dlss_sharpness", &ps_r_dlss_sharpness, 0.0f, 1.0f);
+    CMD4(CCC_Integer, "r_dlss_flip", &ps_r_dlss_flip, 0, 7);
     CMD4(CCC_Integer, "r_taa", &ps_r_taa, 0, 1);
     CMD4(CCC_Float, "r_taa_sharpness", &ps_r_taa_sharpness, 0.0f, 1.0f);
     CMD4(CCC_Float, "r_ao_intensity", &ps_r_ao_intensity, 0.0f, 2.0f);
