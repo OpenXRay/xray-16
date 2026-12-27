@@ -15,8 +15,8 @@ cbuffer ExposureAdaptParams
     uint g_Reset;
 };
 
-static const float EXPOSURE_LOW_PERCENTILE = 0.5;
-static const float EXPOSURE_HIGH_PERCENTILE = 0.95;
+static const float EXPOSURE_LOW_PERCENTILE = 0.10;
+static const float EXPOSURE_HIGH_PERCENTILE = 0.90;
 static const float EXPOSURE_MIDDLE_GRAY_LOG2 = -2.4739312;
 
 groupshared uint gs_Counts[EXPOSURE_HISTOGRAM_BINS];

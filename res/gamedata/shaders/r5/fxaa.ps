@@ -1,0 +1,55 @@
+Texture2D<float4> t_Scene : register(t0);
+SamplerState smp_rtlinear : register(s0);
+
+cbuffer FxaaParams : register(b0)
+{
+    float2 g_InvSize;
+    float2 g_Pad;
+};
+
+struct PS_INPUT
+{
+    float4 position : SV_POSITION;
+    float2 texcoord : TEXCOORD0;
+};
+
+float Luma(float3 c)
+{
+    return dot(c, float3(0.299, 0.587, 0.114));
+}
+
+float4 main(PS_INPUT input) : SV_TARGET
+{
+    float2 uv = input.texcoord;
+    float3 rgbM = t_Scene.SampleLevel(smp_rtlinear, uv, 0).rgb;
+    float lumaM = Luma(rgbM);
+    float lumaN = Luma(t_Scene.SampleLevel(smp_rtlinear, uv + float2(0, -g_InvSize.y), 0).rgb);
+    float lumaS = Luma(t_Scene.SampleLevel(smp_rtlinear, uv + float2(0, g_InvSize.y), 0).rgb);
+    float lumaE = Luma(t_Scene.SampleLevel(smp_rtlinear, uv + float2(g_InvSize.x, 0), 0).rgb);
+    float lumaW = Luma(t_Scene.SampleLevel(smp_rtlinear, uv - float2(g_InvSize.x, 0), 0).rgb);
+    float lumaMin = min(lumaM, min(min(lumaN, lumaS), min(lumaE, lumaW)));
+    float lumaMax = max(lumaM, max(max(lumaN, lumaS), max(lumaE, lumaW)));
+    float range = lumaMax - lumaMin;
+    if (range < max(0.0312, lumaMax * 0.125))
+        return float4(rgbM, 1);
+
+    float lumaNW = Luma(t_Scene.SampleLevel(smp_rtlinear, uv + float2(-g_InvSize.x, -g_InvSize.y), 0).rgb);
+    float lumaNE = Luma(t_Scene.SampleLevel(smp_rtlinear, uv + float2(g_InvSize.x, -g_InvSize.y), 0).rgb);
+    float lumaSW = Luma(t_Scene.SampleLevel(smp_rtlinear, uv + float2(-g_InvSize.x, g_InvSize.y), 0).rgb);
+    float lumaSE = Luma(t_Scene.SampleLevel(smp_rtlinear, uv + float2(g_InvSize.x, g_InvSize.y), 0).rgb);
+    float2 dir;
+    dir.x = -((lumaNW + lumaNE) - (lumaSW + lumaSE));
+    dir.y = ((lumaNW + lumaSW) - (lumaNE + lumaSE));
+    float dirReduce = max((lumaNW + lumaNE + lumaSW + lumaSE) * 0.03125, 0.0078125);
+    float rcpDirMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + dirReduce);
+    dir = clamp(dir * rcpDirMin, -8.0, 8.0) * g_InvSize;
+    float3 rgbA = 0.5 * (
+        t_Scene.SampleLevel(smp_rtlinear, uv + dir * (1.0 / 3.0 - 0.5), 0).rgb +
+        t_Scene.SampleLevel(smp_rtlinear, uv + dir * (2.0 / 3.0 - 0.5), 0).rgb);
+    float3 rgbB = rgbA * 0.5 + 0.25 * (
+        t_Scene.SampleLevel(smp_rtlinear, uv + dir * -0.5, 0).rgb +
+        t_Scene.SampleLevel(smp_rtlinear, uv + dir * 0.5, 0).rgb);
+    float lumaB = Luma(rgbB);
+    float3 rgb = (lumaB < lumaMin || lumaB > lumaMax) ? rgbA : rgbB;
+    return float4(rgb, 1);
+}
