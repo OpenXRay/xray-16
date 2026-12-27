@@ -440,7 +440,6 @@ void CAI_Stalker::update_best_item_info_impl()
         }
     }
 
-    ai().ef_storage().alife_evaluation(false);
     /* Alundaio: This is what causes stalkers to switch weapons during combat; It's stupid
     if (m_item_actuality && m_best_item_to_kill && m_best_item_to_kill->can_kill())
     {
@@ -459,8 +458,11 @@ void CAI_Stalker::update_best_item_info_impl()
 
     // initialize parameters
     m_item_actuality = true;
-    ai().ef_storage().non_alife().member() = this;
-    ai().ef_storage().non_alife().enemy() = memory().enemy().selected() ? memory().enemy().selected() : this;
+    
+    CNonALifeParams params;
+
+    params.member() = this;
+    params.enemy() = memory().enemy().selected() ? memory().enemy().selected() : this;
     m_best_item_to_kill = 0;
     m_best_ammo = 0;
     m_best_found_item_to_kill = 0;
@@ -475,10 +477,10 @@ void CAI_Stalker::update_best_item_info_impl()
         {
             if ((*I)->can_kill())
             {
-                ai().ef_storage().non_alife().member_item() = &(*I)->object();
+               params.member_item() = &(*I)->object();
                 float value;
                 if (memory().enemy().selected())
-                    value = ai().ef_storage().m_pfWeaponEffectiveness->ffGetValue();
+                    value = ai().ef_storage().m_pfWeaponEffectiveness->ffGetValue(params);
                 else
                     value = (float)(*I)->Cost();
 
@@ -523,8 +525,8 @@ void CAI_Stalker::update_best_item_info_impl()
             CInventoryItem* item = inventory_item->can_kill(&inventory());
             if (item)
             {
-                ai().ef_storage().non_alife().member_item() = &inventory_item->object();
-                float value = ai().ef_storage().m_pfWeaponEffectiveness->ffGetValue();
+               params.member_item() = &inventory_item->object();
+                float value = ai().ef_storage().m_pfWeaponEffectiveness->ffGetValue(params);
                 if (value > m_best_item_value)
                 {
                     m_best_item_value = value;
@@ -539,8 +541,8 @@ void CAI_Stalker::update_best_item_info_impl()
                 if (!item)
                     continue;
 
-                ai().ef_storage().non_alife().member_item() = &item->object();
-                float value = ai().ef_storage().m_pfWeaponEffectiveness->ffGetValue();
+               params.member_item() = &item->object();
+                float value = ai().ef_storage().m_pfWeaponEffectiveness->ffGetValue(params);
                 if (value > m_best_item_value)
                 {
                     m_best_item_value = value;
@@ -568,8 +570,8 @@ void CAI_Stalker::update_best_item_info_impl()
         const CInventoryItem* item = inventory_item->can_kill(memory().item().objects());
         if (item)
         {
-            ai().ef_storage().non_alife().member_item() = &inventory_item->object();
-            float value = ai().ef_storage().m_pfWeaponEffectiveness->ffGetValue();
+           params.member_item() = &inventory_item->object();
+            float value = ai().ef_storage().m_pfWeaponEffectiveness->ffGetValue(params);
             if (value > m_best_item_value)
             {
                 m_best_item_value = value;

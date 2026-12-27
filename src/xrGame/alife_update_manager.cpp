@@ -77,8 +77,6 @@ float CALifeUpdateManager::shedule_Scale() const
 
 void CALifeUpdateManager::update_switch()
 {
-    init_ef_storage();
-
     START_PROFILE("ALife/switch");
     graph().level().update(CSwitchPredicate(this), Device.dwPrecacheFrame > 0);
     STOP_PROFILE
@@ -86,9 +84,6 @@ void CALifeUpdateManager::update_switch()
 
 void CALifeUpdateManager::update_scheduled(bool init_ef)
 {
-    if (init_ef)
-        init_ef_storage();
-
     START_PROFILE("ALife/scheduled");
     scheduled().update();
     STOP_PROFILE
@@ -130,7 +125,6 @@ void CALifeUpdateManager::objects_per_update(const u32& objects_per_update)
     scheduled().objects_per_update(objects_per_update);
 }
 
-void CALifeUpdateManager::init_ef_storage() const { ai().ef_storage().alife_evaluation(true); }
 bool CALifeUpdateManager::change_level(NET_Packet& net_packet)
 {
     if (m_changing_level)

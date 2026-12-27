@@ -2739,9 +2739,6 @@
     <ClInclude Include="ef_storage.h">
       <Filter>AI\AEval\storage</Filter>
     </ClInclude>
-    <ClInclude Include="ef_storage_inline.h">
-      <Filter>AI\AEval\storage</Filter>
-    </ClInclude>
     <ClInclude Include="agent_manager.h">
       <Filter>AI\AGroup\agent_manager</Filter>
     </ClInclude>

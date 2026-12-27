@@ -24,7 +24,6 @@ CPatternFunction::CPatternFunction(LPCSTR caFileName, CEF_Storage* storage) : CB
     m_dwaPatternIndexes = 0;
     m_tpPatterns = 0;
     m_faParameters = 0;
-    m_dwaVariableValues = 0;
     vfLoadEF(caFileName);
 }
 
@@ -37,7 +36,6 @@ CPatternFunction::~CPatternFunction()
         xr_free(m_tpPatterns[i].dwaVariableIndexes);
     xr_free(m_tpPatterns);
     xr_free(m_faParameters);
-    xr_free(m_dwaVariableValues);
 }
 
 void CPatternFunction::vfLoadEF(LPCSTR caFileName)
@@ -104,8 +102,6 @@ void CPatternFunction::vfLoadEF(LPCSTR caFileName)
     F->r(m_faParameters, m_dwParameterCount * sizeof(float));
     FS.r_close(F);
 
-    m_dwaVariableValues = xr_alloc<u32>(m_dwVariableCount);
-
     xr_free(m_dwaAtomicIndexes);
 
     ef_storage().m_fpaBaseFunctions[m_dwFunctionType] = this;
@@ -115,30 +111,33 @@ void CPatternFunction::vfLoadEF(LPCSTR caFileName)
     // Msg			("* Evaluation function \"%s\" is successfully loaded",m_caName);
 }
 
-float CPatternFunction::ffEvaluate()
+float CPatternFunction::ffEvaluate(const u32* variableValues) const
 {
     float fResult = 0.0;
     for (u32 i = 0; i < m_dwPatternCount; ++i)
-        fResult += m_faParameters[dwfGetPatternIndex(m_dwaVariableValues, i)];
+        fResult += m_faParameters[dwfGetPatternIndex(variableValues, i)];
     return (fResult);
 }
 
-float CPatternFunction::ffGetValue()
+template <typename P>
+float CPatternFunction::ffGetValueImpl(const P& params) const
 {
+    u32* variableValues = static_cast<u32*>(xr_alloca(m_dwVariableCount * sizeof(u32)));
+
     for (u32 i = 0; i < m_dwVariableCount; ++i)
-        m_dwaVariableValues[i] =
-            ef_storage().m_fpaBaseFunctions[m_dwaVariableTypes[i]]->dwfGetDiscreteValue(m_dwaAtomicFeatureRange[i]);
+        variableValues[i] =
+            ef_storage().m_fpaBaseFunctions[m_dwaVariableTypes[i]]->dwfGetDiscreteValue(params, m_dwaAtomicFeatureRange[i]);
 
 #ifdef DEBUG
     if (psAI_Flags.test(aiFuncs))
     {
-        float value = ffEvaluate();
+        float value = ffEvaluate(variableValues);
         string256 caString;
 
         int j = xr_sprintf(caString, sizeof(caString), "%32s (", m_caName);
 
         for (u32 i = 0; i < m_dwVariableCount; ++i)
-            j += xr_sprintf(caString + j, sizeof(caString) - j, " %3d", m_dwaVariableValues[i] + 1);
+            j += xr_sprintf(caString + j, sizeof(caString) - j, " %3d", variableValues[i] + 1);
 
         xr_sprintf(caString + j, sizeof(caString) - j, ") = %7.2f", value);
         Msg("- %s", caString);
@@ -146,5 +145,15 @@ float CPatternFunction::ffGetValue()
     }
 #endif
 
-    return (ffEvaluate());
+    return (ffEvaluate(variableValues));
+}
+
+float CPatternFunction::ffGetValue(const CNonALifeParams& params) const
+{
+    return ffGetValueImpl(params);
+}
+
+float CPatternFunction::ffGetValue(const CALifeParams& params) const
+{
+    return ffGetValueImpl(params);
 }

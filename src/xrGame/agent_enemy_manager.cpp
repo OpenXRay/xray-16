@@ -146,11 +146,12 @@ void CAgentEnemyManager::fill_enemies()
 
 float CAgentEnemyManager::evaluate(const CEntityAlive* object0, const CEntityAlive* object1) const
 {
-    ai().ef_storage().non_alife().member_item() = 0;
-    ai().ef_storage().non_alife().enemy_item() = 0;
-    ai().ef_storage().non_alife().member() = object0;
-    ai().ef_storage().non_alife().enemy() = object1;
-    return (ai().ef_storage().m_pfVictoryProbability->ffGetValue() / 100.f);
+    CNonALifeParams params;
+    params.member_item() = 0;
+    params.enemy_item() = 0;
+    params.member() = object0;
+    params.enemy() = object1;
+    return (ai().ef_storage().m_pfVictoryProbability->ffGetValue(params) / 100.f);
 }
 
 void CAgentEnemyManager::exchange_enemies(CMemberOrder& member0, CMemberOrder& member1)

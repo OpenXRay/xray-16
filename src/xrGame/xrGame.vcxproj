@@ -685,7 +685,6 @@
     <ClInclude Include="ef_pattern.h" />
     <ClInclude Include="ef_primary.h" />
     <ClInclude Include="ef_storage.h" />
-    <ClInclude Include="ef_storage_inline.h" />
     <ClInclude Include="ElectricBall.h" />
     <ClInclude Include="EliteDetector.h" />
     <ClInclude Include="encyclopedia_article.h" />

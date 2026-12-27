@@ -22,8 +22,6 @@ CEF_Storage* ef_storage() { return (&ai().ef_storage()); }
 float evaluate(CEF_Storage* ef_storage, LPCSTR function, CScriptGameObject* _0, CScriptGameObject* _1,
     CScriptGameObject* _2, CScriptGameObject* _3)
 {
-    ef_storage->alife_evaluation(false);
-
     CBaseFunction* f = ef_storage->function(function);
     if (!f)
     {
@@ -31,26 +29,28 @@ float evaluate(CEF_Storage* ef_storage, LPCSTR function, CScriptGameObject* _0, 
         return (0.f);
     }
 
-    ef_storage->non_alife().member() = smart_cast<CEntityAlive*>(_0 ? &_0->object() : 0);
-    if (_0 && !ef_storage->non_alife().member())
+    CNonALifeParams params;
+
+    params.member() = smart_cast<CEntityAlive*>(_0 ? &_0->object() : 0);
+    if (_0 && !params.member())
     {
         GEnv.ScriptEngine->script_log(
             LuaMessageType::Error, "object %s is not herited from CSE_ALifeSchedulable!", _0->cName().c_str());
         return (0.f);
     }
 
-    ef_storage->non_alife().enemy() = smart_cast<CEntityAlive*>(_1 ? &_1->object() : 0);
-    if (_1 && !ef_storage->non_alife().enemy())
+    params.enemy() = smart_cast<CEntityAlive*>(_1 ? &_1->object() : 0);
+    if (_1 && !params.enemy())
     {
         GEnv.ScriptEngine->script_log(
             LuaMessageType::Error, "object %s is not herited from CSE_ALifeSchedulable!", _1->cName().c_str());
         return (0.f);
     }
 
-    ef_storage->non_alife().member_item() = &_2->object();
-    ef_storage->non_alife().enemy_item() = &_3->object();
+    params.member_item() = _2 ? &_2->object() : nullptr;
+    params.enemy_item() = _3 ? &_3->object() : nullptr;
 
-    return (f->ffGetValue());
+    return (f->ffGetValue(params));
 }
 
 float evaluate(
@@ -72,8 +72,6 @@ float evaluate(CEF_Storage* ef_storage, LPCSTR function, CScriptGameObject* _0)
 float evaluate(CEF_Storage* ef_storage, LPCSTR function, CSE_ALifeObject* _0, CSE_ALifeObject* _1, CSE_ALifeObject* _2,
     CSE_ALifeObject* _3)
 {
-    ef_storage->alife_evaluation(true);
-
     CBaseFunction* f = ef_storage->function(function);
     if (!f)
     {
@@ -81,27 +79,29 @@ float evaluate(CEF_Storage* ef_storage, LPCSTR function, CSE_ALifeObject* _0, CS
         return (0.f);
     }
 
-    ef_storage->alife().member() = smart_cast<CSE_ALifeSchedulable*>(_0);
-    if (_0 && !ef_storage->alife().member())
+    CALifeParams params;
+    params.member() = smart_cast<CSE_ALifeSchedulable*>(_0);
+    if (_0 && !params.member())
     {
         GEnv.ScriptEngine->script_log(
             LuaMessageType::Error, "object %s is not herited from CSE_ALifeSchedulable!", _0->name_replace());
         return (0.f);
     }
 
-    ef_storage->alife().enemy() = smart_cast<CSE_ALifeSchedulable*>(_1);
-    if (_1 && !ef_storage->alife().enemy())
+    params.enemy() = smart_cast<CSE_ALifeSchedulable*>(_1);
+    if (_1 && !params.enemy())
     {
         GEnv.ScriptEngine->script_log(
             LuaMessageType::Error, "object %s is not herited from CSE_ALifeSchedulable!", _1->name_replace());
         return (0.f);
     }
 
-    ef_storage->alife().member_item() = _2;
-    ef_storage->alife().enemy_item() = _3;
+    params.member_item() = _2;
+    params.enemy_item() = _3;
 
-    return (f->ffGetValue());
+    return (f->ffGetValue(params));
 }
+
 
 float evaluate(CEF_Storage* ef_storage, LPCSTR function, CSE_ALifeObject* _0, CSE_ALifeObject* _1, CSE_ALifeObject* _2)
 {

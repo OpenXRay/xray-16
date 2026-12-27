@@ -454,7 +454,6 @@ target_sources(xrGame PRIVATE
     ef_primary.h
     ef_storage.cpp
     ef_storage.h
-    ef_storage_inline.h
     ef_storage_script.cpp
     ElectricBall.cpp
     ElectricBall.h

@@ -124,16 +124,17 @@ void CAI_Stalker::choose_weapon(ALife::EWeaponPriorityType weapon_priority_type)
 {
     CTradeItem* best_weapon = 0;
     float best_value = -1.f;
-    ai().ef_storage().non_alife().member() = this;
 
+    CNonALifeParams params;
+    params.member() = this;
     for (auto& tradeItem : m_temp_items)
     {
         if (m_total_money < tradeItem.m_item->Cost())
             continue;
 
-        ai().ef_storage().non_alife().member_item() = &tradeItem.m_item->object();
+        params.member_item() = &tradeItem.m_item->object();
 
-        int j = ai().ef_storage().m_pfPersonalWeaponType->dwfGetWeaponType();
+        int j = ai().ef_storage().m_pfPersonalWeaponType->dwfGetWeaponType(params);
         float current_value = -1.f;
         switch (weapon_priority_type)
         {
@@ -141,7 +142,7 @@ void CAI_Stalker::choose_weapon(ALife::EWeaponPriorityType weapon_priority_type)
         {
             if (1 != j)
                 continue;
-            current_value = ai().ef_storage().m_pfItemValue->ffGetValue();
+            current_value = ai().ef_storage().m_pfItemValue->ffGetValue(params);
             if (tradeItem.m_item->m_ItemCurrPlace.type == eItemPlaceSlot)
                 current_value += 10.0f;
 
@@ -151,7 +152,7 @@ void CAI_Stalker::choose_weapon(ALife::EWeaponPriorityType weapon_priority_type)
         {
             if (5 != j)
                 continue;
-            current_value = ai().ef_storage().m_pfSmallWeaponValue->ffGetValue();
+            current_value = ai().ef_storage().m_pfSmallWeaponValue->ffGetValue(params);
             if (tradeItem.m_item->m_ItemCurrPlace.type == eItemPlaceSlot)
                 current_value += 10.0f;
             break;
@@ -160,7 +161,7 @@ void CAI_Stalker::choose_weapon(ALife::EWeaponPriorityType weapon_priority_type)
         {
             if ((6 != j) && (7 != j) && (8 != j) && (9 != j) && (11 != j) && (12 != j))
                 continue;
-            current_value = ai().ef_storage().m_pfMainWeaponValue->ffGetValue();
+            current_value = ai().ef_storage().m_pfMainWeaponValue->ffGetValue(params);
             if (tradeItem.m_item->m_ItemCurrPlace.type == eItemPlaceSlot)
                 current_value += 10.0f;
             break;
@@ -169,7 +170,7 @@ void CAI_Stalker::choose_weapon(ALife::EWeaponPriorityType weapon_priority_type)
         {
             if (4 != j)
                 continue;
-            current_value = ai().ef_storage().m_pfItemValue->ffGetValue();
+            current_value = ai().ef_storage().m_pfItemValue->ffGetValue(params);
             if (tradeItem.m_item->m_ItemCurrPlace.type == eItemPlaceSlot)
                 current_value += 10.0f;
             break;
@@ -200,7 +201,8 @@ void CAI_Stalker::choose_detector()
 {
     CTradeItem* best_detector = 0;
     float best_value = -1.f;
-    ai().ef_storage().non_alife().member() = this;
+    CNonALifeParams params;
+    params.member() = this;
 
     for (auto& tradeItem : m_temp_items)
     {
@@ -212,8 +214,10 @@ void CAI_Stalker::choose_detector()
             continue;
 
         // evaluating item
-        ai().ef_storage().non_alife().member_item() = detector;
-        float current_value = ai().ef_storage().m_pfDetectorType->ffGetValue();
+        
+        params.member_item() = detector;
+
+        float current_value = ai().ef_storage().m_pfDetectorType->ffGetValue(params);
         // choosing the best item
         if ((current_value > best_value))
         {
