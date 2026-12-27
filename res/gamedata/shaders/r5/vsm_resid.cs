@@ -87,16 +87,17 @@ void main(uint3 dtID : SV_DispatchThreadID)
     int slot = vsmToroidalSlot(level, absPage);
     updateGeometryDirty(uint(slot), uint(level));
     g_SlotDirty[slot] = 0u;
+    uint2 tile = uint2(uint(absPage.x), uint(absPage.y));
+    bool wrong = any(g_PhysTile[slot] != tile) || !any(g_SlotSun[slot].xyz != 0.0);
     if (!needed)
     {
-        g_PageTable[vp] = VSM_UNMAPPED;
+        // Keep valid cached pages mapped so mark subsampling & mid-air sunshafts never flicker to coarse LODs
+        g_PageTable[vp] = (wrong || g_GeometryDirty[slot].y == 2u) ? VSM_UNMAPPED : uint(slot);
         return;
     }
     g_PageList[slot] = uint4(uint(level), uint(wpage.x), uint(wpage.y), 0u);
 
-    uint2 tile = uint2(uint(absPage.x), uint(absPage.y));
     bool force = g_ForceDirty != 0u || g_GeometryDirty[slot].y != 0u;
-    bool wrong = any(g_PhysTile[slot] != tile) || !any(g_SlotSun[slot].xyz != 0.0);
     uint kind = 0u;
 
     if (wrong)

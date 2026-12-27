@@ -189,6 +189,10 @@ struct VSMState {
     bool maskReady = false;
     Fmatrix prevViewProj;
     Fmatrix prevHudRasterViewProj;
+    Fmatrix curViewProj;
+    Fmatrix curInvViewProj;
+    float jitterDeltaPx = 0.0f;
+    bool curViewProjValid = false;
     Fvector prevCamPos;
     nvrhi::BufferHandle binStats;
     nvrhi::BufferHandle binArgs;
@@ -237,6 +241,8 @@ struct VSMState {
     nvrhi::BindingLayoutHandle debugLayout;
     nvrhi::ComputePipelineHandle resolvePipeline;
     nvrhi::BindingLayoutHandle resolveLayout;
+    nvrhi::ComputePipelineHandle filterPipeline;
+    nvrhi::BindingLayoutHandle filterLayout;
     nvrhi::ComputePipelineHandle allocPipeline;
     nvrhi::BindingLayoutHandle allocLayout;
     nvrhi::ComputePipelineHandle dynBinPipeline;

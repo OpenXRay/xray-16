@@ -1,0 +1,62 @@
+#define SM_6_0
+#include "common.h"
+#include "shared/shading_class.h"
+
+Texture2D<float4> g_Scene : register(t0);
+Texture2D<float> g_Depth : register(t1);
+Texture2D<float4> g_Material : register(t2);
+Texture2D<float4> g_ShaftsHalf : register(t3);
+
+cbuffer SunShaftCompositeParams : register(b4)
+{
+    float2 g_HalfInvSize;
+    float g_MaxRayDist;
+    float g_Pad;
+};
+
+struct PS_INPUT
+{
+    float4 position : SV_POSITION;
+    float2 texcoord : TEXCOORD0;
+};
+
+float4 main(PS_INPUT input) : SV_Target0
+{
+    int3 pixel = int3(int2(input.position.xy), 0);
+    float4 scene = g_Scene.Load(pixel);
+    float depth = g_Depth.Load(pixel);
+    float4 material = g_Material.Load(pixel);
+    if (depth > 0.0 && GBufferIsHud(material))
+        return scene;
+
+    float pixelDist = g_MaxRayDist;
+    if (depth > 0.0)
+    {
+        float3 hitPos = reconstruct_world_pos(input.position.xy, depth);
+        pixelDist = min(length(hitPos - eye_position), g_MaxRayDist);
+    }
+
+    float3 sum = 0.0;
+    float weightSum = 0.0;
+    float depthScale = max(pixelDist * 0.14, 1.5);
+    float2 tapStep = g_HalfInvSize * 1.15;
+
+    [unroll]
+    for (int y = -1; y <= 1; ++y)
+    [unroll]
+    for (int x = -1; x <= 1; ++x)
+    {
+        float2 sampleUV = clamp(input.texcoord + float2(float(x), float(y)) * tapStep, float2(0.0, 0.0), float2(1.0, 1.0));
+        float4 tap = g_ShaftsHalf.SampleLevel(smp_rtlinear, sampleUV, 0);
+        float spatial = (x == 0 && y == 0) ? 1.0 : ((x == 0 || y == 0) ? 0.80 : 0.60);
+        float depthWeight = exp(-abs(tap.a - pixelDist) / depthScale);
+        float w = spatial * depthWeight;
+        sum += tap.rgb * w;
+        weightSum += w;
+    }
+
+    float3 shafts = sum / max(weightSum, 1e-4);
+    // Energy-conserving HDR screen blend (matches original R4 combine_volumetric invdestcolor/one softness)
+    scene.rgb += shafts / (1.0 + scene.rgb * 1.15);
+    return scene;
+}

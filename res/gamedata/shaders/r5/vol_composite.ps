@@ -1,0 +1,110 @@
+#define SM_6_0
+#include "common.h"
+#include "shared/shading_class.h"
+#include "shared/volumetric.h"
+
+Texture2D<float4> g_Scene : register(t0);
+Texture2D<float> g_Depth : register(t1);
+Texture2D<float4> g_Material : register(t2);
+Texture3D<float4> g_Accum : register(t3);
+
+struct PS_INPUT
+{
+    float4 position : SV_POSITION;
+    float2 texcoord : TEXCOORD0;
+};
+
+float ViewZFromDepth(float2 svPos, float depth)
+{
+    if (depth <= 0.0)
+        return g_VolFar;
+    float3 wp = reconstruct_world_pos(svPos, depth);
+    return max(dot(wp - eye_position, camera_direction.xyz), g_VolNear);
+}
+
+float4 SampleAccum(float2 uv, float viewZ)
+{
+    float z = saturate(VolSliceTFromViewZ(viewZ));
+    return g_Accum.SampleLevel(smp_rtlinear, float3(uv, z), 0);
+}
+
+float4 main(PS_INPUT input) : SV_Target0
+{
+    int3 pixel = int3(int2(input.position.xy), 0);
+    float4 scene = g_Scene.Load(pixel);
+    float depth = g_Depth.Load(pixel);
+    float4 material = g_Material.Load(pixel);
+    if (depth > 0.0 && GBufferIsHud(material))
+        return scene;
+
+    float viewZ = ViewZFromDepth(input.position.xy, depth);
+    float2 invGrid = 1.0 / float2(g_VolGridX, g_VolGridY);
+    float2 halfGrid = invGrid * 0.5;
+    int2 maxPx = int2(screen_res.xy) - 1;
+
+    // Fast path: check 4 cardinal neighbor depths in NDC; only run bilateral fallback on real depth edges
+    int2 pL = clamp(int2((input.texcoord - float2(halfGrid.x, 0.0)) * screen_res.xy), int2(0, 0), maxPx);
+    int2 pR = clamp(int2((input.texcoord + float2(halfGrid.x, 0.0)) * screen_res.xy), int2(0, 0), maxPx);
+    int2 pU = clamp(int2((input.texcoord - float2(0.0, halfGrid.y)) * screen_res.xy), int2(0, 0), maxPx);
+    int2 pD = clamp(int2((input.texcoord + float2(0.0, halfGrid.y)) * screen_res.xy), int2(0, 0), maxPx);
+    float dL = g_Depth.Load(int3(pL, 0));
+    float dR = g_Depth.Load(int3(pR, 0));
+    float dU = g_Depth.Load(int3(pU, 0));
+    float dD = g_Depth.Load(int3(pD, 0));
+    float maxDelta = max(max(abs(dL - depth), abs(dR - depth)), max(abs(dU - depth), abs(dD - depth)));
+    float edgeThresh = max(depth * 0.08, 1e-4);
+
+    float4 fog;
+    if (maxDelta <= edgeThresh)
+    {
+        fog = SampleAccum(input.texcoord, max(viewZ - 0.03, g_VolNear));
+    }
+    else
+    {
+        float depthScale = max(viewZ * 0.12, 0.75);
+        float4 sum = SampleAccum(input.texcoord, max(viewZ - 0.03, g_VolNear));
+        float wSum = 1.0;
+
+        float2 uvOffsets[4] = {
+            float2(-halfGrid.x, 0.0), float2(halfGrid.x, 0.0),
+            float2(0.0, -halfGrid.y), float2(0.0, halfGrid.y)
+        };
+        int2 pxCoords[4] = { pL, pR, pU, pD };
+        float pxDepths[4] = { dL, dR, dU, dD };
+        [unroll]
+        for (int i = 0; i < 4; ++i)
+        {
+            float2 sUV = clamp(input.texcoord + uvOffsets[i], float2(0.0, 0.0), float2(1.0, 1.0));
+            float fz = ViewZFromDepth(float2(pxCoords[i]) + 0.5, pxDepths[i]);
+            float w = 0.65 * exp(-abs(fz - viewZ) / depthScale);
+            sum += SampleAccum(sUV, max(min(viewZ, fz) - 0.03, g_VolNear)) * w;
+            wSum += w;
+        }
+        fog = sum / max(wSum, 1e-4);
+    }
+
+    if (depth <= 0.0)
+    {
+        float3 rayDir = VolRayDirFromUV(input.texcoord);
+        float horizon = pow(1.0 - saturate(max(rayDir.y, 0.0)), 4.0);
+        float skyFactor = saturate(0.08 + 0.72 * horizon);
+        fog.rgb *= skyFactor;
+        fog.a = lerp(1.0, fog.a, skyFactor);
+    }
+    else if ((g_VolFlags & VOL_FLAG_FOG) != 0u && fog_params.w > 0.5)
+    {
+        float3 wp = reconstruct_world_pos(input.position.xy, depth);
+        float dist = length(wp - eye_position);
+        if (dist > g_VolFar)
+        {
+            float range = max(fog_params.y - fog_params.x, 1.0);
+            float farFog = saturate((dist - g_VolFar) / range) * max(fog_params.z, 0.0);
+            float extraT = exp(-farFog * 2.2);
+            fog.rgb += fog.a * fog_color.rgb * (1.0 - extraT);
+            fog.a *= extraT;
+        }
+    }
+
+    scene.rgb = scene.rgb * fog.a + fog.rgb;
+    return scene;
+}
