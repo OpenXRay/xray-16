@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "WorldCachePassSetup.h"
 #include "ShaderConstants.h"
+#include "xrEngine/XR_IOConsole.h"
 #include "xrEngine/xr_ioc_cmd.h"
 #include "Layers/xrRender/FrameGraph/FrameGraph.h"
 #include "Layers/xrRender/FrameGraph/PassResourceCache.h"

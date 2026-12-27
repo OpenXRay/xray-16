@@ -11,7 +11,7 @@ cbuffer RTGITemporalParams
     float4 g_CameraPos;
     float g_ScreenWidth, g_ScreenHeight, g_InvScreenWidth, g_InvScreenHeight;
     uint g_HistoryValid, g_MaxHistory; float g_PlaneTolerance, g_NormalTolerance;
-    uint g_FrameIndex; float g_HudFov; uint g_TemporalPad1, g_TemporalPad2;
+    uint g_FrameIndex; float g_HudFov; uint g_Scale, g_TemporalPad2;
 };
 
 Texture2D<float4> t_RawDiffuse;
@@ -87,8 +87,12 @@ void RTGITemporalTap(inout RTGITemporalHistory history, int2 tap, float weight, 
 {
     if (!(weight > 0.0) || tap.x < 0 || tap.y < 0 || tap.x >= int(g_ScreenWidth) || tap.y >= int(g_ScreenHeight))
         return;
-    float prevDepth = t_PrevDepth.Load(int3(tap, 0));
-    float4 prevNormalData = t_PrevNormal.Load(int3(tap, 0));
+    uint prevW, prevH;
+    t_PrevDepth.GetDimensions(prevW, prevH);
+    uint s = max(g_Scale, 1u);
+    int2 fullTap = min(tap * int(s) + int(s >> 1u), int2(int(prevW) - 1, int(prevH) - 1));
+    float prevDepth = t_PrevDepth.Load(int3(fullTap, 0));
+    float4 prevNormalData = t_PrevNormal.Load(int3(fullTap, 0));
     float4 prevDiffuse = t_PrevHistoryDiffuse.Load(int3(tap, 0));
     bool prevHud = RTGIReconHistoryHud(prevDiffuse.a);
     if (!isfinite(prevDepth) || prevDepth <= 0.0 || prevHud != hud ||

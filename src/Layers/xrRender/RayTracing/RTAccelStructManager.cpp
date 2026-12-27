@@ -870,7 +870,10 @@ RTPoseSignature RTAccelStructManager::ComputePoseSignature(const GPUCullingManag
     result.refresh = motion;
     const auto frame = detail ? detail->GetCompletedRayVisibilityFrame() : nullptr;
     if (frame && frame->source && frame->statsReady && RTGrassWaves(*frame))
-        HashSceneData(result.refresh, &Device.fTimeGlobal, sizeof(Device.fTimeGlobal));
+    {
+        const u32 grassWaveTick = static_cast<u32>(Device.fTimeGlobal * 20.0f);
+        HashSceneData(result.refresh, &grassWaveTick, sizeof(grassWaveTick));
+    }
     return result;
 }
 
@@ -933,29 +936,40 @@ void RTAccelStructManager::PrepareStatic(GPUCullingManager* gpu)
     const auto& staticArgs = gpu->GetStaticDrawArgsData();
     const auto& staticInstances = gpu->GetStaticInstanceData();
     const auto& staticCounts = gpu->GetStaticBatchVertexCounts();
+    const auto& staticCenters = gpu->GetStaticBatchCenters();
     const auto& staticMaterials = gpu->GetStaticMaterialIDData();
     const auto& staticIdentities = gpu->GetStaticInstanceIdentities();
     const auto& terrainArgs = gpu->GetTerrainDrawArgsData();
     const auto& terrainInstances = gpu->GetTerrainInstanceData();
+    const auto& terrainKeys = gpu->GetTerrainBatchKeys();
+    const auto& terrainCenters = gpu->GetTerrainBatchCenters();
     const auto& terrainMaterials = gpu->GetTerrainMaterialIDData();
     const auto& terrainIdentities = gpu->GetTerrainInstanceIdentities();
     const auto& transparentArgs = gpu->GetTransparentDrawArgsData();
     const auto& transparentInstances = gpu->GetTransparentInstanceData();
+    const auto& transparentCounts = gpu->GetTransparentBatchVertexCounts();
+    const auto& transparentCenters = gpu->GetTransparentBatchCenters();
     const auto& transparentMaterials = gpu->GetTransparentMaterialIDData();
     const auto& transparentIdentities = gpu->GetTransparentInstanceIdentities();
     R_ASSERT(staticArgs.size() == staticInstances.size());
     R_ASSERT(staticArgs.size() == staticCounts.size());
+    R_ASSERT(staticArgs.size() == staticCenters.size());
     R_ASSERT(staticArgs.size() == staticMaterials.size());
     R_ASSERT(staticArgs.size() == staticIdentities.size());
     R_ASSERT(terrainArgs.size() == terrainInstances.size());
+    R_ASSERT(terrainArgs.size() == terrainKeys.size());
+    R_ASSERT(terrainArgs.size() == terrainCenters.size());
     R_ASSERT(terrainArgs.size() == terrainMaterials.size());
     R_ASSERT(terrainArgs.size() == terrainIdentities.size());
     R_ASSERT(transparentArgs.size() == transparentInstances.size());
+    R_ASSERT(transparentArgs.size() == transparentCounts.size());
+    R_ASSERT(transparentArgs.size() == transparentCenters.size());
     R_ASSERT(transparentArgs.size() == transparentMaterials.size());
     R_ASSERT(transparentArgs.size() == transparentIdentities.size());
     auto* device = m_device->GetNVRHIDevice();
     xr_map<std::tuple<u32, s32, u32, u32, bool>, u32> unique;
     auto resolveBatch = [&](const IndirectDrawArgs& args, u32 index, const xr_vector<u32>* batchCounts,
+        const xr_vector<ClusterMeshKey>* batchKeys,
         u32& startIndex, s32& baseVertex, u32& indexCount, u32& vertices)
     {
         indexCount = args.indexCountPerInstance;
@@ -970,51 +984,79 @@ void RTAccelStructManager::PrepareStatic(GPUCullingManager* gpu)
         const u32 base = u32(baseVertex);
         if (base >= gpu->GetRTVertexCount() || u64(startIndex) + indexCount > gpu->GetRTIndexCount())
             return false;
-        vertices = batchCounts ? (*batchCounts)[index] : gpu->GetRTVertexCount() - base;
+        if (batchCounts && (*batchCounts)[index] > 0)
+            vertices = (*batchCounts)[index];
+        else if (batchKeys && (*batchKeys)[index].vertexCount > 0)
+            vertices = (*batchKeys)[index].vertexCount;
+        else
+            vertices = gpu->GetRTVertexCount() - base;
         if (u64(base) + vertices > gpu->GetRTVertexCount())
             return false;
         return true;
     };
     auto appendSharedBatches = [&](const char* name, u32 arrayIndex, const xr_vector<IndirectDrawArgs>& args,
         const xr_vector<u32>& materials, const xr_vector<GPUInstanceData>& instances,
-        const xr_vector<u32>* batchCounts)
+        const xr_vector<Fvector>& centers,
+        const xr_vector<u32>* batchCounts, const xr_vector<ClusterMeshKey>* batchKeys, int opaqueFilter = -1)
     {
-        RTGeometryBuild shared;
-        shared.desc.debugName = name;
-        shared.desc.buildFlags = StaticBuildFlags();
-        const u32 firstBatch = u32(geometry->batches.size());
-        bool opaque = true;
+        constexpr float kStaticRTCellSize = 48.0f;
+        const float invCell = 1.0f / kStaticRTCellSize;
+        xr_map<std::tuple<s32, s32, s32>, xr_vector<u32>> cells;
         for (u32 i = 0; i < args.size(); ++i)
         {
             if (!IsIdentityWorld(instances[i].world))
                 continue;
+            const bool batchOpaque = IsOpaqueMaterialForRT(materials[i], arrayIndex == RT_SOURCE_TERRAIN);
+            if (opaqueFilter >= 0 && batchOpaque != (opaqueFilter != 0))
+                continue;
             u32 startIndex = 0, indexCount = 0, vertices = 0;
             s32 baseVertex = 0;
-            if (!resolveBatch(args[i], i, batchCounts, startIndex, baseVertex, indexCount, vertices))
+            if (!resolveBatch(args[i], i, batchCounts, batchKeys, startIndex, baseVertex, indexCount, vertices))
                 continue;
-            const bool batchOpaque = IsOpaqueMaterialForRT(materials[i], arrayIndex == RT_SOURCE_TERRAIN);
-            shared.desc.addBottomLevelGeometry(RTTriangles(geometry->vertices, geometry->indices,
-                GPUCullingManager::RT_VERTEX_STRIDE, u32(baseVertex), vertices, startIndex, indexCount, batchOpaque));
-            opaque = opaque && batchOpaque;
-            geometry->batches.push_back({ materials[i], startIndex, baseVertex, indexCount });
-            geometry->batchSources.push_back({ arrayIndex, i });
+            const Fvector& c = centers[i];
+            const auto cell = std::make_tuple(
+                std::isfinite(c.x) ? s32(floorf(c.x * invCell)) : 0,
+                std::isfinite(c.y) ? s32(floorf(c.y * invCell)) : 0,
+                std::isfinite(c.z) ? s32(floorf(c.z * invCell)) : 0);
+            cells[cell].push_back(i);
         }
-        if (geometry->batches.size() == firstBatch)
-            return;
-        shared.handle = device->createAccelStruct(shared.desc);
-        if (!shared.handle)
+        for (const auto& [cellKey, indices] : cells)
         {
-            geometry->failed = true;
-            return;
+            RTGeometryBuild shared;
+            shared.desc.debugName = name;
+            shared.desc.buildFlags = StaticBuildFlags();
+            const u32 firstBatch = u32(geometry->batches.size());
+            bool opaque = true;
+            for (u32 i : indices)
+            {
+                const bool batchOpaque = IsOpaqueMaterialForRT(materials[i], arrayIndex == RT_SOURCE_TERRAIN);
+                u32 startIndex = 0, indexCount = 0, vertices = 0;
+                s32 baseVertex = 0;
+                if (!resolveBatch(args[i], i, batchCounts, batchKeys, startIndex, baseVertex, indexCount, vertices))
+                    continue;
+                shared.desc.addBottomLevelGeometry(RTTriangles(geometry->vertices, geometry->indices,
+                    GPUCullingManager::RT_VERTEX_STRIDE, u32(baseVertex), vertices, startIndex, indexCount, batchOpaque));
+                opaque = opaque && batchOpaque;
+                geometry->batches.push_back({ materials[i], startIndex, baseVertex, indexCount });
+                geometry->batchSources.push_back({ arrayIndex, i });
+            }
+            if (geometry->batches.size() == firstBatch)
+                continue;
+            shared.handle = device->createAccelStruct(shared.desc);
+            if (!shared.handle)
+            {
+                geometry->failed = true;
+                return;
+            }
+            geometry->instances.push_back(
+                RTInstance(shared.handle, firstBatch, RTBatchTransformOf(Fidentity), opaque, RT_MASK_WORLD | RT_MASK_STATIC));
+            geometry->instanceBatches.push_back(-1);
+            geometry->builds.push_back(std::move(shared));
         }
-        geometry->instances.push_back(
-            RTInstance(shared.handle, firstBatch, RTBatchTransformOf(Fidentity), opaque, RT_MASK_WORLD | RT_MASK_STATIC));
-        geometry->instanceBatches.push_back(-1);
-        geometry->builds.push_back(std::move(shared));
     };
     auto appendInstanceBatches = [&](u32 arrayIndex, const xr_vector<IndirectDrawArgs>& args,
         const xr_vector<u32>& materials, const xr_vector<GPUInstanceData>& instances,
-        const xr_vector<u32>* batchCounts)
+        const xr_vector<u32>* batchCounts, const xr_vector<ClusterMeshKey>* batchKeys)
     {
         for (u32 i = 0; i < args.size(); ++i)
         {
@@ -1022,7 +1064,7 @@ void RTAccelStructManager::PrepareStatic(GPUCullingManager* gpu)
                 continue;
             u32 startIndex = 0, indexCount = 0, vertices = 0;
             s32 baseVertex = 0;
-            if (!resolveBatch(args[i], i, batchCounts, startIndex, baseVertex, indexCount, vertices))
+            if (!resolveBatch(args[i], i, batchCounts, batchKeys, startIndex, baseVertex, indexCount, vertices))
                 continue;
             const bool batchOpaque = IsOpaqueMaterialForRT(materials[i], arrayIndex == RT_SOURCE_TERRAIN);
             const auto key = std::make_tuple(startIndex, baseVertex, indexCount, vertices, batchOpaque);
@@ -1056,19 +1098,20 @@ void RTAccelStructManager::PrepareStatic(GPUCullingManager* gpu)
         }
     };
     const u32 identityStaticFirst = u32(geometry->batches.size());
-    appendSharedBatches("RT_IdentityBLAS", RT_SOURCE_STATIC, staticArgs, staticMaterials, staticInstances, &staticCounts);
+    appendSharedBatches("RT_IdentityOpaqueBLAS", RT_SOURCE_STATIC, staticArgs, staticMaterials, staticInstances, staticCenters, &staticCounts, nullptr, 1);
+    appendSharedBatches("RT_IdentityAlphaBLAS", RT_SOURCE_STATIC, staticArgs, staticMaterials, staticInstances, staticCenters, &staticCounts, nullptr, 0);
     geometry->counts.identityStatic = u32(geometry->batches.size()) - identityStaticFirst;
     const u32 terrainFirst = u32(geometry->batches.size());
-    appendSharedBatches("RT_TerrainBLAS", RT_SOURCE_TERRAIN, terrainArgs, terrainMaterials, terrainInstances, nullptr);
-    appendInstanceBatches(RT_SOURCE_TERRAIN, terrainArgs, terrainMaterials, terrainInstances, nullptr);
+    appendSharedBatches("RT_TerrainBLAS", RT_SOURCE_TERRAIN, terrainArgs, terrainMaterials, terrainInstances, terrainCenters, nullptr, &terrainKeys);
+    appendInstanceBatches(RT_SOURCE_TERRAIN, terrainArgs, terrainMaterials, terrainInstances, nullptr, &terrainKeys);
     geometry->counts.terrain = u32(geometry->batches.size()) - terrainFirst;
     const u32 transparentFirst = u32(geometry->batches.size());
     appendSharedBatches("RT_TransparentBLAS", RT_SOURCE_TRANSPARENT, transparentArgs, transparentMaterials,
-        transparentInstances, nullptr);
-    appendInstanceBatches(RT_SOURCE_TRANSPARENT, transparentArgs, transparentMaterials, transparentInstances, nullptr);
+        transparentInstances, transparentCenters, &transparentCounts, nullptr);
+    appendInstanceBatches(RT_SOURCE_TRANSPARENT, transparentArgs, transparentMaterials, transparentInstances, &transparentCounts, nullptr);
     geometry->counts.transparent = u32(geometry->batches.size()) - transparentFirst;
     const u32 instancedFirst = u32(geometry->batches.size());
-    appendInstanceBatches(RT_SOURCE_STATIC, staticArgs, staticMaterials, staticInstances, &staticCounts);
+    appendInstanceBatches(RT_SOURCE_STATIC, staticArgs, staticMaterials, staticInstances, &staticCounts, nullptr);
     geometry->counts.instancedTotal = u32(geometry->batches.size()) - instancedFirst;
     if (geometry->failed)
     {

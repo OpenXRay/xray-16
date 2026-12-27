@@ -174,8 +174,8 @@ RTHitClass RTClassifyHit(RTSceneParams scene, RTSceneTrace hit, float3 direction
             result.opaque = true;
             return result;
         }
-        RTHitGeometry coverage = RTFetchHitCoverage(scene, hit, direction, !(shadowRay && wavingCard));
-        result.opaque = RTPulledDetailOpaque(scene, coverage, wavingCard, shadowRay);
+        RTHitGeometry coverage = RTFetchHitCoverage(scene, hit, direction, false);
+        result.opaque = RTPulledDetailOpaque(scene, coverage, hit.coneWidth + hit.coneSpread * max(hit.t, 0.0), wavingCard, shadowRay);
         return result;
     }
     if (IsTerrainBatch(scene, hit.batchIdx))
@@ -196,12 +196,18 @@ RTHitClass RTClassifyHit(RTSceneParams scene, RTSceneTrace hit, float3 direction
     bool alphaCoverage = MaterialHasAlphaCoverage(mat);
     RTHitGeometry coverage = (RTHitGeometry)0;
     if (alphaCoverage || (!shadowRay && additive && !water))
-        coverage = RTFetchHitCoverage(scene, hit, direction, !shadowRay);
+        coverage = RTFetchHitCoverage(scene, hit, direction, false);
     float coverageAlpha = 1.0;
     if (alphaCoverage)
     {
-        coverageAlpha = shadowRay ? MaterialRayShadowAlpha(mat, coverage.uv) :
-            SampleDiffuseGrad(mat, coverage.uv, coverage.uvDx, coverage.uvDy).a;
+        if (shadowRay)
+            coverageAlpha = MaterialRayShadowAlpha(mat, coverage.uv);
+        else if (mat.diffuseIndex != INVALID_TEXTURE_INDEX)
+        {
+            float radius = hit.coneWidth + hit.coneSpread * max(hit.t, 0.0);
+            float mip = clamp(log2(max(radius * 128.0, 1.0)), 0.0, 3.0);
+            coverageAlpha = GetBindlessTexture(mat.diffuseIndex).SampleLevel(smp_linear, coverage.uv, mip).a;
+        }
     }
     if (MaterialAlphaTestRejects(mat, coverageAlpha))
         return result;
@@ -212,19 +218,26 @@ RTHitClass RTClassifyHit(RTSceneParams scene, RTSceneTrace hit, float3 direction
         {
             result.transmittance = 0.0;
             if (resolveTransmission)
-            {
-                RTHitGeometry geometry = RTFetchHitGeometry(scene, hit, direction);
-                RTHitSurface surface = RTResolveHitSurface(scene, hit, geometry);
-                result.transmittance = RTWaterTransmission() * (1.0 - RTWaterFresnel(surface.surface.N, -direction));
-            }
+                result.transmittance = RTWaterTransmission() * (1.0 - RTWaterFresnel(float3(0.0, 1.0, 0.0), -direction));
         }
         return result;
     }
     if (additive)
     {
         if (!shadowRay)
+        {
+#ifdef RTGI_FAST_TRACE
+            float4 s = SampleDiffuseLevel(mat, coverage.uv);
+            if (!MaterialAlphaTestRejects(mat, s.a))
+            {
+                float cov = (variant.flags & VARIANT_FLAG_EMISSION_ALPHA) != 0 ? saturate(s.a) : 1.0;
+                result.emissive = s.rgb * variant.emissive * cov;
+            }
+#else
             result.emissive = RTEvaluateEmitter(scene, hit.batchIdx, hit.info, coverage.uv,
                 coverage.uvDx, coverage.uvDy, false);
+#endif
+        }
         return result;
     }
     if (MaterialHasAlphaBlend(mat))
@@ -268,7 +281,7 @@ RTSceneTrace RTTraceRay(RTSceneParams scene, float3 origin, float3 direction, fl
         q.TraceRayInline(g_SceneTLAS, RAY_FLAG_NONE, rayMask, ray);
         while (q.Proceed())
         {
-            if (++candidates > scene.maxNullEvents * 64u)
+            if (++candidates > min(scene.maxNullEvents, 16u) * 16u)
             {
                 q.Abort();
                 trace.exhausted = true;
@@ -312,15 +325,30 @@ RTSceneTrace RTTraceRay(RTSceneParams scene, float3 origin, float3 direction, fl
         trace.objectToWorld = q.CommittedObjectToWorld3x4();
         trace.frontFace = q.CommittedTriangleFrontFace();
         RTHitClass hitClass;
-        if (!shadowRay && all(cachedHit == uint4(q.CommittedInstanceIndex(), q.CommittedGeometryIndex(),
+#ifdef RTGI_FAST_TRACE
+        if (!all(cachedHit == uint4(q.CommittedInstanceIndex(), q.CommittedGeometryIndex(),
             trace.primitiveIndex, asuint(trace.t))))
         {
+            trace.hit = true;
+            return trace;
+        }
+        hitClass = cachedClassification;
+#else
+        if (!shadowRay)
+        {
+            if (!all(cachedHit == uint4(q.CommittedInstanceIndex(), q.CommittedGeometryIndex(),
+                trace.primitiveIndex, asuint(trace.t))))
+            {
+                trace.hit = true;
+                return trace;
+            }
             hitClass = cachedClassification;
         }
         else
         {
-            hitClass = RTClassifyHit(scene, trace, direction, shadowRay, true);
+            hitClass = RTClassifyHit(scene, trace, direction, true, true);
         }
+#endif
         if (hitClass.opaque)
         {
             trace.hit = true;
@@ -328,8 +356,12 @@ RTSceneTrace RTTraceRay(RTSceneParams scene, float3 origin, float3 direction, fl
         }
         if (any(hitClass.emissive > 0.0))
         {
+#ifdef RTGI_FAST_TRACE
+            float emissionWeight = 1.0;
+#else
             float emissionWeight = shadowRay ? 1.0 : RTEmissionWeight(scene, trace.batchIdx, trace.info,
                 trace.primitiveIndex, previousPosition, origin + direction * trace.t, previousPdf, previousDelta);
+#endif
             trace.emissive += trace.transmittance * hitClass.emissive * emissionWeight;
         }
         trace.transmittance *= hitClass.transmittance;
@@ -360,7 +392,7 @@ float3 RTTraceVisibilityMasked(RTSceneParams scene, float3 origin, float3 direct
     uint nullEvents = 0u;
     while (q.Proceed())
     {
-        if (++candidates > scene.maxNullEvents * 64u)
+        if (++candidates > min(scene.maxNullEvents, 16u) * 16u)
         {
             q.Abort();
             exhausted = true;

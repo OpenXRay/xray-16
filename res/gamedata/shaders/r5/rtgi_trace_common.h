@@ -21,9 +21,15 @@ RWTexture2D<float4> u_PathData : register(u5);
 RWTexture2D<float4> u_SurfaceData : register(u6);
 RWTexture2D<float2> u_Motion : register(u7);
 
+uint2 RTGIFullPixel(uint2 rtPixel)
+{
+    uint s = max(g_Scale, 1u);
+    return min(rtPixel * s + (s >> 1u), uint2(max(g_FullWidth, 1u) - 1u, max(g_FullHeight, 1u) - 1u));
+}
+
 float3 RTGIReconstructWorldPos(uint2 pixel, float depth, bool hud)
 {
-    float2 uv = (float2(pixel) + 0.5) / float2(g_ScreenWidth, g_ScreenHeight);
+    float2 uv = (float2(pixel) + 0.5) / float2(max(g_FullWidth, 1u), max(g_FullHeight, 1u));
     float4 clip = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
     float4 world = mul(g_InvViewProj, clip);
     float3 position = world.xyz / world.w;
@@ -51,12 +57,14 @@ struct RTGIPrimarySurface
 RTGIPrimarySurface RTGIDecodePrimary(uint2 pixel)
 {
     RTGIPrimarySurface primary = (RTGIPrimarySurface)0;
-    float depth = t_Depth.Load(int3(pixel, 0));
-    float4 normalData = t_Normal.Load(int3(pixel, 0));
-    float4 baseColorData = t_BaseColor.Load(int3(pixel, 0));
-    float4 materialData = t_Material.Load(int3(pixel, 0));
-    float3 sourceColor = t_SourceColor.Load(int3(pixel, 0)).rgb;
-    float2 motion = t_MotionVectors.Load(int3(pixel, 0));
+    uint2 fullPixel = RTGIFullPixel(pixel);
+    float depth = t_Depth.Load(int3(fullPixel, 0));
+    float4 normalData = t_Normal.Load(int3(fullPixel, 0));
+    float4 baseColorData = t_BaseColor.Load(int3(fullPixel, 0));
+    baseColorData.rgb *= baseColorData.rgb;
+    float4 materialData = t_Material.Load(int3(fullPixel, 0));
+    float3 sourceColor = t_SourceColor.Load(int3(fullPixel, 0)).rgb;
+    float2 motion = t_MotionVectors.Load(int3(fullPixel, 0));
     bool primaryInputsFinite = isfinite(depth) && all(isfinite(normalData)) &&
         all(isfinite(baseColorData)) && all(isfinite(materialData));
 
@@ -86,7 +94,7 @@ RTGIPrimarySurface RTGIDecodePrimary(uint2 pixel)
     float3 worldPos = 0.0;
     if (validPrimary)
     {
-        worldPos = RTGIReconstructWorldPos(pixel, depth, hud);
+        worldPos = RTGIReconstructWorldPos(fullPixel, depth, hud);
         validPrimary = all(isfinite(worldPos));
     }
     primary.valid = validPrimary;
@@ -98,17 +106,11 @@ RTGIPrimarySurface RTGIDecodePrimary(uint2 pixel)
     primary.surface = surface;
     float3 V = RTSafeNormalize(g_CameraPos.xyz - worldPos, surface.N);
     primary.V = V;
-    float3 worldRight = RTGIReconstructWorldPos(pixel + uint2(1u, 0u), depth, hud);
-    float3 worldUp = RTGIReconstructWorldPos(pixel + uint2(0u, 1u), depth, hud);
     float linearDistance = length(g_CameraPos.xyz - worldPos);
     primary.linearDistance = linearDistance;
-    float coneWidth = max(length(worldRight - worldPos), length(worldUp - worldPos));
-    if (!isfinite(coneWidth))
-        coneWidth = 0.0;
-    float coneSpread = coneWidth / max(linearDistance, 0.001);
-    if (!isfinite(coneSpread))
-        coneSpread = 0.0;
-    coneSpread = max(coneSpread, max(surface.roughness * surface.roughness, 1.0 - surface.metallic));
+    float baseSpread = isfinite(g_CameraConeSpread) && g_CameraConeSpread > 0.0 ? g_CameraConeSpread : 0.001;
+    float coneWidth = linearDistance * baseSpread;
+    float coneSpread = max(baseSpread, max(surface.roughness * surface.roughness, 1.0 - surface.metallic));
     primary.coneWidth = coneWidth;
     primary.coneSpread = coneSpread;
     return primary;
@@ -127,7 +129,7 @@ RTSceneParams RTGIBuildRawScene(uint2 pixel)
     scene.rayDistance = g_RayDistance;
     scene.rayMask = RT_RAY_MASK_WORLD;
     scene.clusterLights = g_ClusterLights;
-    scene.clusterPixel = pixel;
+    scene.clusterPixel = RTGIFullPixel(pixel);
     scene.lightRays = g_LightRays;
     return scene;
 }
@@ -216,6 +218,8 @@ void RTGIWriteRawOutputs(uint2 pixel, RTGIPrimarySurface primary, RTGIAccumulati
         rawDiffuse = 0.0;
     if (!all(isfinite(rawSpecular)))
         rawSpecular = 0.0;
+    rawDiffuse = clamp(rawDiffuse, 0.0, 65500.0);
+    rawSpecular = clamp(rawSpecular, 0.0, 65500.0);
     if (!all(isfinite(pathData)))
         pathData = 0.0;
     if (!all(isfinite(surfaceData)))

@@ -277,16 +277,19 @@ void RTTraceLightCandidate(RTSceneParams scene, RTLightCandidate candidate, floa
 {
     if (!candidate.valid)
         return;
-    bool exhausted;
-    float3 visibility = RTTraceVisibility(scene, candidate.origin, candidate.direction, candidate.distance,
-        coneWidth, coneSpread, exhausted);
-    result.invalid = result.invalid || exhausted;
-    if (candidate.hudShadow && any(visibility > 0.0))
+    float3 visibility = 1.0;
+    uint passes = candidate.hudShadow ? 2u : 1u;
+    for (uint p = 0u; p < passes; ++p)
     {
-        bool hudExhausted;
-        visibility *= RTTraceVisibilityMasked(scene, candidate.hudOrigin, candidate.hudDirection,
-            candidate.hudDistance, RT_RAY_MASK_HUD, coneWidth, coneSpread, hudExhausted);
-        result.invalid = result.invalid || hudExhausted;
+        bool exhausted;
+        float3 o = p == 0u ? candidate.origin : candidate.hudOrigin;
+        float3 d = p == 0u ? candidate.direction : candidate.hudDirection;
+        float dist = p == 0u ? candidate.distance : candidate.hudDistance;
+        uint mask = p == 0u ? RT_RAY_MASK_WORLD : RT_RAY_MASK_HUD;
+        visibility *= RTTraceVisibilityMasked(scene, o, d, dist, mask, coneWidth, coneSpread, exhausted);
+        result.invalid = result.invalid || exhausted;
+        if (!any(visibility > 0.0))
+            return;
     }
     result.diffuse += candidate.diffuse * (visibility * scale);
     result.specular += candidate.specular * (visibility * scale);
@@ -305,15 +308,17 @@ RTLightReservoir RTLightReservoirBegin()
     return reservoir;
 }
 
-void RTLightReservoirAdd(inout RTLightReservoir reservoir, RTLightCandidate candidate, inout uint rng)
+void RTLightReservoirAdd(inout RTLightReservoir reservoir, RTLightCandidate candidate, inout uint rng,
+    float proposalWeight = 1.0)
 {
     if (!candidate.valid)
         return;
     float target = Luminance(candidate.diffuse + candidate.specular);
     if (!(target > 0.0) || !isfinite(target))
         return;
-    reservoir.weightSum += target;
-    if (rand_float(rng) * reservoir.weightSum < target)
+    float weight = target * proposalWeight;
+    reservoir.weightSum += weight;
+    if (rand_float(rng) * reservoir.weightSum < weight)
     {
         reservoir.selected = candidate;
         reservoir.selectedTarget = target;
@@ -466,6 +471,8 @@ RTLightCandidate RTEnvironmentCandidate(RTSceneParams scene, MaterialSurface sur
 {
     float environmentPdf;
     float3 environmentDirection = RTSampleEnvironment(rng, environmentPdf);
+    if (surface.shadingClass != SHADING_CLASS_FOLIAGE && dot(environmentDirection, geoNormal) <= 0.0)
+        return (RTLightCandidate)0;
     return RTEvaluateLightCandidate(scene, surface, position, geoNormal, V, environmentDirection,
         SampleRTSky(environmentDirection), environmentPdf, scene.rayDistance, false, continuation);
 }
@@ -487,21 +494,33 @@ RTLightCandidate RTEmissiveCandidate(RTSceneParams scene, MaterialSurface surfac
     uint index = min(uint(rand_float(rng) * float(scene.emissiveCount)), scene.emissiveCount - 1u);
     RTEmissiveTriangle emitter = g_EmissiveTriangles[index];
     RTBatchInfo info = g_BatchInfo[emitter.batchIndex];
-    RTTriangleVertex v0, v1, v2;
+    float3 p0, p1, p2;
     float3x4 transform = RTEmitterTransform(emitter.batchIndex);
-    RTLoadWorldTriangle(scene, emitter.batchIndex, info, emitter.primitiveIndex, transform, v0, v1, v2);
+    RTLoadWorldTrianglePositions(scene, emitter.batchIndex, info, emitter.primitiveIndex, transform, p0, p1, p2);
     float root = sqrt(rand_float(rng));
     float2 barycentrics = float2(root * (1.0 - rand_float(rng)), 0.0);
     barycentrics.y = root - barycentrics.x;
-    float3 lightPosition = v0.position * (1.0 - root) + v1.position * barycentrics.x + v2.position * barycentrics.y;
+    float3 lightPosition = p0 * (1.0 - root) + p1 * barycentrics.x + p2 * barycentrics.y;
     float3 toLight = lightPosition - position;
-    float distance = length(toLight);
-    if (!(distance > 0.0) || distance > scene.rayDistance)
+    float distanceSq = dot(toLight, toLight);
+    if (!(distanceSq > 1e-12) || distanceSq > scene.rayDistance * scene.rayDistance)
         return none;
-    float3 L = toLight / distance;
-    float3 areaNormal = cross(v1.position - v0.position, v2.position - v0.position);
-    float pdf = RTEmissivePdfFromArea(scene, areaNormal, position, lightPosition);
-    float2 uv = RTInterpolateUV(v0.uv, v1.uv, v2.uv, barycentrics);
+    float invDistance = rsqrt(distanceSq);
+    float distance = distanceSq * invDistance;
+    float3 L = toLight * invDistance;
+    if (surface.shadingClass != SHADING_CLASS_FOLIAGE && dot(L, geoNormal) <= 0.0)
+        return none;
+    float3 areaNormal = cross(p1 - p0, p2 - p0);
+    float twiceArea = length(areaNormal);
+    if (!(twiceArea > 1e-10))
+        return none;
+    float cosine = abs(dot(areaNormal / twiceArea, L));
+    if (float(scene.emissiveCount) * twiceArea * cosine < distanceSq * 2e-4)
+        return none;
+    float pdf = 2.0 * distanceSq / (float(scene.emissiveCount) * twiceArea * cosine);
+    float2 uv0, uv1, uv2;
+    RTLoadWorldTriangleUVs(scene, emitter.batchIndex, info, emitter.primitiveIndex, uv0, uv1, uv2);
+    float2 uv = RTInterpolateUV(uv0, uv1, uv2, barycentrics);
     float3 emission = RTEvaluateEmitter(scene, emitter.batchIndex, info, uv, 0.0, 0.0, true);
     return RTEvaluateLightCandidate(scene, surface, position, geoNormal, V, L, emission, pdf, distance, false,
         continuation);
@@ -532,20 +551,42 @@ RTDirectTerms RTDirectLightingResampled(RTSceneParams scene, MaterialSurface sur
     RTDirectTerms result = (RTDirectTerms)0;
     RTLightReservoir reservoir = RTLightReservoirBegin();
     RTLightCandidate sun = RTSunCandidate(scene, surface, position, geoNormal, V, continuation, rng);
-    if (scene.lightRays >= 2u)
-        RTTraceLightCandidate(scene, sun, 1.0, coneWidth, coneSpread, result);
-    else
+    bool separateSun = scene.lightRays >= 2u;
+    if (!separateSun)
         RTLightReservoirAdd(reservoir, sun, rng);
     RTLightReservoirAdd(reservoir, RTEnvironmentCandidate(scene, surface, position, geoNormal, V, continuation, rng), rng);
-    RTLightReservoirAdd(reservoir, RTEmissiveCandidate(scene, surface, position, geoNormal, V, continuation, rng), rng);
+    if (primary)
+        RTLightReservoirAdd(reservoir, RTEmissiveCandidate(scene, surface, position, geoNormal, V, continuation, rng), rng);
     RTLightList list = RTResolveLightList(scene, position, primary);
-    for (uint i = 0u; i < list.count; ++i)
+    if (!list.indexed && list.count > (primary ? 8u : 2u))
     {
-        uint lightIndex = list.indexed ? g_LightIndexList[list.offset + i] : i;
-        RTLightReservoirAdd(reservoir, RTLocalLightCandidate(scene, surface, position, geoNormal, V, continuation,
-            lightIndex, rng, hudReceiver), rng);
+        const uint kSampleCount = primary ? 8u : 2u;
+        const float proposalWeight = float(list.count) / float(kSampleCount);
+        for (uint i = 0u; i < kSampleCount; ++i)
+        {
+            uint lightIndex = min(uint(rand_float(rng) * float(list.count)), list.count - 1u);
+            RTLightReservoirAdd(reservoir, RTLocalLightCandidate(scene, surface, position, geoNormal, V, continuation,
+                lightIndex, rng, hudReceiver), rng, proposalWeight);
+        }
     }
-    RTLightReservoirResolve(scene, reservoir, coneWidth, coneSpread, result);
+    else
+    {
+        for (uint i = 0u; i < list.count; ++i)
+        {
+            uint lightIndex = list.indexed ? g_LightIndexList[list.offset + i] : i;
+            RTLightReservoirAdd(reservoir, RTLocalLightCandidate(scene, surface, position, geoNormal, V, continuation,
+                lightIndex, rng, hudReceiver), rng);
+        }
+    }
+    uint traceCount = separateSun ? 2u : 1u;
+    for (uint t = 0u; t < traceCount; ++t)
+    {
+        RTLightCandidate chosen = (separateSun && t == 0u) ? sun : reservoir.selected;
+        float chosenScale = (separateSun && t == 0u) ? 1.0 :
+            ((reservoir.weightSum > 0.0 && reservoir.selectedTarget > 0.0) ? (reservoir.weightSum / reservoir.selectedTarget) : 0.0);
+        if (chosenScale > 0.0)
+            RTTraceLightCandidate(scene, chosen, chosenScale, coneWidth, coneSpread, result);
+    }
     RTDirectLightingSanitize(result);
     return result;
 }
@@ -554,6 +595,10 @@ RTDirectTerms RTDirectLightingTerms(RTSceneParams scene, MaterialSurface surface
     float3 geoNormal, float3 V, float coneWidth, float coneSpread, bool continuation, inout uint rng,
     bool primary = false, bool hudReceiver = false)
 {
+#ifdef RTGI_FAST_TRACE
+    return RTDirectLightingResampled(scene, surface, position, geoNormal, V, coneWidth, coneSpread,
+        continuation, rng, primary, hudReceiver);
+#else
     if (scene.lightRays != 0u)
         return RTDirectLightingResampled(scene, surface, position, geoNormal, V, coneWidth, coneSpread,
             continuation, rng, primary, hudReceiver);
@@ -568,6 +613,7 @@ RTDirectTerms RTDirectLightingTerms(RTSceneParams scene, MaterialSurface surface
         continuation, rng, result);
     RTDirectLightingSanitize(result);
     return result;
+#endif
 }
 
 #endif

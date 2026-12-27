@@ -14,7 +14,7 @@ Texture2D<float> t_DepthGuide;
 RWTexture2D<float4> u_Diffuse;
 RWTexture2D<float4> u_Specular;
 
-static const float RTGI_ATROUS_KERNEL[3] = { 0.375, 0.25, 0.0625 };
+static const float RTGI_ATROUS_KERNEL[2] = { 0.5, 0.25 };
 
 bool RTGIAtrousInside(int2 pixel)
 {
@@ -26,23 +26,21 @@ float RTGIAtrousGuide(int2 pixel)
     return RTGIAtrousInside(pixel) ? t_DepthGuide.Load(int3(pixel, 0)) : 0.0;
 }
 
-float2 RTGIAtrousVarianceCenter(int2 pixel)
+float2 RTGIAtrousVarianceCenter(int2 pixel, float2 centerVariance)
 {
-    float2 sum = 0.0;
-    float sumWeight = 0.0;
-    for (int yy = -1; yy <= 1; ++yy)
+    float2 sum = centerVariance * 0.5;
+    float sumWeight = 0.5;
+    static const int2 kCross[4] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
+    [unroll]
+    for (int i = 0; i < 4; ++i)
     {
-        for (int xx = -1; xx <= 1; ++xx)
-        {
-            int2 tap = pixel + int2(xx, yy);
-            if (!RTGIAtrousInside(tap))
-                continue;
-            float weight = (xx == 0 ? 0.5 : 0.25) * (yy == 0 ? 0.5 : 0.25);
-            sum += weight * float2(t_Diffuse.Load(int3(tap, 0)).a, t_Specular.Load(int3(tap, 0)).a);
-            sumWeight += weight;
-        }
+        int2 tap = pixel + kCross[i];
+        if (!RTGIAtrousInside(tap))
+            continue;
+        sum += 0.125 * float2(t_Diffuse.Load(int3(tap, 0)).a, t_Specular.Load(int3(tap, 0)).a);
+        sumWeight += 0.125;
     }
-    return sumWeight > 0.0 ? sum / sumWeight : 0.0;
+    return sum / sumWeight;
 }
 
 [numthreads(8, 8, 1)]
@@ -67,7 +65,7 @@ void main(uint3 dispatchID : SV_DispatchThreadID)
     float roughness = normalRoughness.w;
     float depth = abs(guide);
     int step = int(max(g_StepSize, 1u));
-    float2 varianceCenter = RTGIAtrousVarianceCenter(pixel);
+    float2 varianceCenter = RTGIAtrousVarianceCenter(pixel, float2(diffuse.a, specular.a));
     float2 phiLum = g_PhiColor * sqrt(max(varianceCenter, 0.0) + 1e-10);
     float gradient = RTGIReconDepthGradient(guide, RTGIAtrousGuide(pixel + int2(-1, 0)), RTGIAtrousGuide(pixel + int2(1, 0)),
         RTGIAtrousGuide(pixel + int2(0, -1)), RTGIAtrousGuide(pixel + int2(0, 1)));
@@ -75,16 +73,21 @@ void main(uint3 dispatchID : SV_DispatchThreadID)
     float diffuseLum = RTGIReconSignalLuminance(diffuse.rgb);
     float specularLum = RTGIReconSignalLuminance(specular.rgb);
 
-    float3 sumDiffuse = 0.0;
-    float3 sumSpecular = 0.0;
-    float sumDiffuseVariance = 0.0;
-    float sumSpecularVariance = 0.0;
-    float sumWeightDiffuse = 0.0;
-    float sumWeightSpecular = 0.0;
-    for (int yy = -2; yy <= 2; ++yy)
+    float centerWeight = RTGI_ATROUS_KERNEL[0] * RTGI_ATROUS_KERNEL[0];
+    float3 sumDiffuse = diffuse.rgb * centerWeight;
+    float3 sumSpecular = specular.rgb * centerWeight;
+    float sumDiffuseVariance = diffuse.a * centerWeight * centerWeight;
+    float sumSpecularVariance = specular.a * centerWeight * centerWeight;
+    float sumWeightDiffuse = centerWeight;
+    float sumWeightSpecular = centerWeight;
+    [unroll]
+    for (int yy = -1; yy <= 1; ++yy)
     {
-        for (int xx = -2; xx <= 2; ++xx)
+        [unroll]
+        for (int xx = -1; xx <= 1; ++xx)
         {
+            if (xx == 0 && yy == 0)
+                continue;
             int2 tap = pixel + int2(xx, yy) * step;
             if (!RTGIAtrousInside(tap))
                 continue;
@@ -98,7 +101,7 @@ void main(uint3 dispatchID : SV_DispatchThreadID)
                 dot(tapNormalRoughness.xyz, tapNormalRoughness.xyz) < 0.25)
                 continue;
             float kernel = RTGI_ATROUS_KERNEL[abs(xx)] * RTGI_ATROUS_KERNEL[abs(yy)];
-            float weightNormal = pow(saturate(dot(N, normalize(tapNormalRoughness.xyz))), g_PhiNormal);
+            float weightNormal = RTGIReconNormalWeight(dot(N, normalize(tapNormalRoughness.xyz)), g_PhiNormal);
             float weightDepth = abs(depth - abs(tapGuide)) / (phiDepth * length(float2(xx, yy)) + RTGI_RECON_WEIGHT_EPSILON);
             float weightDiffuse = exp(-weightDepth - abs(diffuseLum - RTGIReconSignalLuminance(tapDiffuse.rgb)) /
                 (phiLum.x + RTGI_RECON_WEIGHT_EPSILON)) * weightNormal * kernel;

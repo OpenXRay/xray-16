@@ -95,4 +95,15 @@ float RTGIReconDepthGradient(float guide, float guideLeft, float guideRight, flo
     return max(gradient, depth * 1e-4);
 }
 
+float RTGIReconNormalWeight(float ndot, float phiNormal)
+{
+    float x = saturate(ndot);
+    if (phiNormal == 128.0)
+    {
+        x *= x; x *= x; x *= x; x *= x; x *= x; x *= x; x *= x;
+        return x;
+    }
+    return pow(x, phiNormal);
+}
+
 #endif
