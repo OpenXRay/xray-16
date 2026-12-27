@@ -27,6 +27,9 @@ struct RTIntegratorSettings
     float roughnessFloor;
     bool indirectOnly;
     bool pixelPrimary;
+    bool enablePrimaryDI;
+    bool enableDiffuseGI;
+    bool enableSpecularRefl;
 };
 
 RTIntegratorSettings RTIntegratorDefaultSettings()
@@ -45,6 +48,9 @@ RTIntegratorSettings RTIntegratorDefaultSettings()
     settings.roughnessFloor = 0.0;
     settings.indirectOnly = false;
     settings.pixelPrimary = true;
+    settings.enablePrimaryDI = true;
+    settings.enableDiffuseGI = true;
+    settings.enableSpecularRefl = true;
     return settings;
 }
 
@@ -234,6 +240,8 @@ bool RTIntegratorLightingStage(inout RTIntegratorState s, RTSceneParams scene, R
         return false;
     if (!lighting.apply)
         return true;
+    if (s.bounces == 0u && !s.settings.enablePrimaryDI)
+        return true;
 
     RTDirectTerms direct = RTDirectLightingTerms(scene, lighting.surface, lighting.position,
         lighting.geoNormal, lighting.V, lighting.coneWidth, lighting.coneSpread, true, rng,
@@ -275,10 +283,20 @@ bool RTIntegratorAdvanceStage(inout RTIntegratorState s, RTSceneParams scene, RT
     {
         if (s.bounces == 0u)
         {
-            s.diffuseThroughput = s.throughput * bounce.diffuseWeight;
-            s.specularThroughput = s.throughput * bounce.specularWeight;
-            float diffuseLuminance = Luminance(bounce.diffuseWeight);
-            float specularLuminance = Luminance(bounce.specularWeight);
+            if (!s.settings.enableDiffuseGI && !s.settings.enableSpecularRefl)
+                return false;
+            float3 diffW = s.settings.enableDiffuseGI ? bounce.diffuseWeight : 0.0;
+            float3 specW = s.settings.enableSpecularRefl ? bounce.specularWeight : 0.0;
+            if (!s.settings.enableDiffuseGI || !s.settings.enableSpecularRefl)
+            {
+                bounce.weight = diffW + specW;
+                if (Luminance(bounce.weight) <= 1e-6)
+                    return false;
+            }
+            s.diffuseThroughput = s.throughput * diffW;
+            s.specularThroughput = s.throughput * specW;
+            float diffuseLuminance = Luminance(diffW);
+            float specularLuminance = Luminance(specW);
             float totalLuminance = diffuseLuminance + specularLuminance;
             if (s.settings.trackSegmentMetrics && totalLuminance > 0.0)
             {

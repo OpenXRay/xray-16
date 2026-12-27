@@ -56,6 +56,8 @@ struct RTSceneParams
     uint clusterLights;
     uint2 clusterPixel;
     uint lightRays;
+    bool stochasticFoliage;
+    bool ignoreWater;
 };
 
 RTSceneParams RTBuildSceneParams(uint identityStaticCount, uint terrainBatchCount,
@@ -85,6 +87,8 @@ RTSceneParams RTBuildSceneParams(uint identityStaticCount, uint terrainBatchCoun
     scene.clusterLights = 0u;
     scene.clusterPixel = uint2(0u, 0u);
     scene.lightRays = 0u;
+    scene.stochasticFoliage = false;
+    scene.ignoreWater = false;
     return scene;
 }
 
@@ -160,8 +164,21 @@ struct RTHitClass
     float3 emissive;
 };
 
-RTHitClass RTClassifyHit(RTSceneParams scene, RTSceneTrace hit, float3 direction,
-    bool shadowRay, bool resolveTransmission)
+bool RTStochasticAlphaAccept(float alpha, float alphaRef, inout uint rng)
+{
+    if (alpha <= 0.04)
+        return false;
+    if (alpha >= 0.96)
+        return true;
+    float ref = clamp(alphaRef, 0.1, 0.9);
+    float prob = (alpha >= ref)
+        ? lerp(0.5, 1.0, saturate((alpha - ref) / max(1.0 - ref, 0.05)))
+        : lerp(0.0, 0.5, saturate(alpha / max(ref, 0.05)));
+    return rand_float(rng) < prob;
+}
+
+RTHitClass RTClassifyHitStochastic(RTSceneParams scene, RTSceneTrace hit, float3 direction,
+    bool shadowRay, bool resolveTransmission, inout uint rng)
 {
     RTHitClass result = (RTHitClass)0;
     result.transmittance = 1.0;
@@ -175,7 +192,17 @@ RTHitClass RTClassifyHit(RTSceneParams scene, RTSceneTrace hit, float3 direction
             return result;
         }
         RTHitGeometry coverage = RTFetchHitCoverage(scene, hit, direction, false);
-        result.opaque = RTPulledDetailOpaque(scene, coverage, hit.coneWidth + hit.coneSpread * max(hit.t, 0.0), wavingCard, shadowRay);
+        if (scene.stochasticFoliage && HasDetailAtlas(scene))
+        {
+            float radius = hit.coneWidth + hit.coneSpread * max(hit.t, 0.0);
+            float mip = (shadowRay && wavingCard) ? 0.0 : clamp(log2(max(radius * 128.0, 1.0)), 0.0, 3.0);
+            float alpha = GetBindlessTexture(scene.detailAtlasIndex).SampleLevel(smp_linear, coverage.uv, mip).a;
+            result.opaque = RTStochasticAlphaAccept(alpha, RTPulledDetailAlphaRef(wavingCard), rng);
+        }
+        else
+        {
+            result.opaque = RTPulledDetailOpaque(scene, coverage, hit.coneWidth + hit.coneSpread * max(hit.t, 0.0), wavingCard, shadowRay);
+        }
         return result;
     }
     if (IsTerrainBatch(scene, hit.batchIdx))
@@ -209,10 +236,19 @@ RTHitClass RTClassifyHit(RTSceneParams scene, RTSceneTrace hit, float3 direction
             coverageAlpha = GetBindlessTexture(mat.diffuseIndex).SampleLevel(smp_linear, coverage.uv, mip).a;
         }
     }
-    if (MaterialAlphaTestRejects(mat, coverageAlpha))
+    if (scene.stochasticFoliage && (mat.flags & MAT_FLAG_ALPHA_TEST) != 0u && !water && !additive && !MaterialHasAlphaBlend(mat))
+    {
+        if (!RTStochasticAlphaAccept(coverageAlpha, mat.alphaRef, rng))
+            return result;
+    }
+    else if (MaterialAlphaTestRejects(mat, coverageAlpha))
+    {
         return result;
+    }
     if (water)
     {
+        if (scene.ignoreWater)
+            return result;
         result.opaque = !shadowRay;
         if (shadowRay)
         {
@@ -249,6 +285,14 @@ RTHitClass RTClassifyHit(RTSceneParams scene, RTSceneTrace hit, float3 direction
     }
     result.opaque = true;
     return result;
+}
+
+RTHitClass RTClassifyHit(RTSceneParams scene, RTSceneTrace hit, float3 direction,
+    bool shadowRay, bool resolveTransmission)
+{
+    uint rng = pcg_hash(hit.batchIdx * 747796405u + hit.primitiveIndex * 2891336453u
+        + asuint(hit.barycentrics.x) ^ asuint(hit.barycentrics.y));
+    return RTClassifyHitStochastic(scene, hit, direction, shadowRay, resolveTransmission, rng);
 }
 
 RTSceneTrace RTTraceRay(RTSceneParams scene, float3 origin, float3 direction, float maxDistance,
@@ -297,7 +341,7 @@ RTSceneTrace RTTraceRay(RTSceneParams scene, float3 origin, float3 direction, fl
                 candidate.barycentrics = q.CandidateTriangleBarycentrics();
                 candidate.t = q.CandidateTriangleRayT();
                 candidate.objectToWorld = q.CandidateObjectToWorld3x4();
-                RTHitClass classification = RTClassifyHit(scene, candidate, direction, shadowRay, false);
+                RTHitClass classification = RTClassifyHitStochastic(scene, candidate, direction, shadowRay, false, rng);
                 bool commit = false;
                 if (classification.opaque)
                     commit = shadowRay || classification.opacity >= 1.0 || rand_float(rng) < classification.opacity;
@@ -346,7 +390,7 @@ RTSceneTrace RTTraceRay(RTSceneParams scene, float3 origin, float3 direction, fl
         }
         else
         {
-            hitClass = RTClassifyHit(scene, trace, direction, true, true);
+            hitClass = RTClassifyHitStochastic(scene, trace, direction, true, true, rng);
         }
 #endif
         if (hitClass.opaque)
@@ -390,6 +434,8 @@ float3 RTTraceVisibilityMasked(RTSceneParams scene, float3 origin, float3 direct
     float3 transmittance = 1.0;
     uint candidates = 0u;
     uint nullEvents = 0u;
+    uint visRng = pcg_hash(asuint(origin.x) ^ pcg_hash(asuint(origin.y) ^ pcg_hash(asuint(origin.z)
+        ^ pcg_hash(asuint(direction.x) ^ asuint(direction.y) ^ asuint(direction.z)))));
     while (q.Proceed())
     {
         if (++candidates > min(scene.maxNullEvents, 16u) * 16u)
@@ -409,7 +455,7 @@ float3 RTTraceVisibilityMasked(RTSceneParams scene, float3 origin, float3 direct
             candidate.objectToWorld = q.CandidateObjectToWorld3x4();
             candidate.coneWidth = coneWidth;
             candidate.coneSpread = coneSpread;
-            RTHitClass classification = RTClassifyHit(scene, candidate, direction, true, true);
+            RTHitClass classification = RTClassifyHitStochastic(scene, candidate, direction, true, true, visRng);
             if (classification.opaque)
             {
                 q.CommitNonOpaqueTriangleHit();

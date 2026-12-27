@@ -131,6 +131,7 @@ RTSceneParams RTGIBuildRawScene(uint2 pixel)
     scene.clusterLights = g_ClusterLights;
     scene.clusterPixel = RTGIFullPixel(pixel);
     scene.lightRays = g_LightRays;
+    scene.stochasticFoliage = (g_RtFlags & RT_FLAG_STOCHASTIC_FOLIAGE) != 0u;
     return scene;
 }
 
@@ -143,6 +144,9 @@ RTIntegratorSettings RTGIBuildRawSettings(RTGIPrimarySurface primary)
     settings.trackDiagnostics = false;
     settings.trackSegmentMetrics = true;
     settings.firstRayMask = RT_RAY_MASK_WORLD;
+    settings.enablePrimaryDI = (g_RtFlags & RT_FLAG_DI) != 0u;
+    settings.enableDiffuseGI = (g_RtFlags & RT_FLAG_GI) != 0u;
+    settings.enableSpecularRefl = (g_RtFlags & RT_FLAG_REFLECTIONS) != 0u;
     return settings;
 }
 
