@@ -223,8 +223,10 @@ void FGRenderBase::ApplyHDROutputRequest()
         return;
     }
 
-    Msg("! [Display] HDR output could not be %s on %s", requested ? "enabled" : "disabled", GEnv.Backend->GetAPIName());
-    ps_r_hdr_output = GEnv.Backend->GetDisplayOutput().hdr ? 1 : 0;
+    const auto output = GEnv.Backend->GetDisplayOutput();
+    Msg("! [Display] HDR output could not be %s on %s (headroom %.2f). r_hdr_output stays %d.",
+        requested ? "enabled" : "disabled", GEnv.Backend->GetAPIName(), output.headroom, output.hdr ? 1 : 0);
+    ps_r_hdr_output = output.hdr ? 1 : 0;
 }
 
 void FGRenderBase::End()

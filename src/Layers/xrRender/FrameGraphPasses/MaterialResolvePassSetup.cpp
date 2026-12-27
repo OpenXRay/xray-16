@@ -38,6 +38,7 @@ struct MaterialResolvePassData {
     u32 entryLimit = 0xFFFFFFFFu;
     u32 width = 0;
     u32 height = 0;
+    float uvGradScale = 1.0f;
 };
 
 struct alignas(16) MaterialResolveParams {
@@ -47,7 +48,7 @@ struct alignas(16) MaterialResolveParams {
     u32 skinnedEntryBase;
     u32 motionValid;
     u32 entryLimit;
-    u32 pad0;
+    float uvGradScale;
 };
 
 }
@@ -123,6 +124,9 @@ MaterialResolveOutput setupMaterialResolvePass(
     const bool motionValid = view.hasPrevFrameData;
     const u32 width = view.width;
     const u32 height = view.height;
+    const float uvGradScale = (view.upscaled && view.displayWidth > 0)
+        ? std::clamp(float(view.width) / float(view.displayWidth), 0.33f, 1.0f)
+        : 1.0f;
     ResourceDesc motionDesc;
     motionDesc.type = ResourceDesc::Type::Texture2D;
     motionDesc.debugName = "rt_MotionVectors";
@@ -141,7 +145,7 @@ MaterialResolveOutput setupMaterialResolvePass(
 
     auto& passData = fg.addCallbackPass<MaterialResolvePassData>(
         "Material Resolve",
-        [&, visId, depth, color, normal, baseColor, material, skinnedDrawArgs, config, gpuCulling, splatBuffer, prevView, prevProj, motionValid, entryLimit, width, height, state, motionHandle, visDepthHandle](FrameGraph& builder, PassHandle passHandle, MaterialResolvePassData& data) {
+        [&, visId, depth, color, normal, baseColor, material, skinnedDrawArgs, config, gpuCulling, splatBuffer, prevView, prevProj, motionValid, entryLimit, width, height, uvGradScale, state, motionHandle, visDepthHandle](FrameGraph& builder, PassHandle passHandle, MaterialResolvePassData& data) {
             RenderPassBuilder passBuilder(builder, passHandle);
             data.device = device;
             data.gpuCulling = gpuCulling;
@@ -154,6 +158,7 @@ MaterialResolveOutput setupMaterialResolvePass(
             data.entryLimit = entryLimit;
             data.width = width;
             data.height = height;
+            data.uvGradScale = uvGradScale;
             data.visId = passBuilder.read(visId, ResourceState::ShaderResource);
             data.depth = passBuilder.read(depth, ResourceState::ShaderResource);
             if (config.geometry.valid) {
@@ -236,6 +241,7 @@ MaterialResolveOutput setupMaterialResolvePass(
             params.skinnedEntryBase = skinned ? gpuCulling->GetClusterRefCapacity() : 0xFFFFFFFFu;
             params.motionValid = data.motionValid ? 1u : 0u;
             params.entryLimit = data.entryLimit;
+            params.uvGradScale = data.uvGradScale;
             cmdList->writeBuffer(paramsCB, &params, sizeof(params));
 
             BindingSetBuilder bsb(*refl, nvDevice, "MaterialResolve");

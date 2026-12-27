@@ -184,11 +184,15 @@ void ImGuiRendererNVRHI::RenderDrawData(ImDrawData* drawData, nvrhi::ICommandLis
                     clipRect.z >= 0.0f &&
                     clipRect.w >= 0.0f)
                 {
+                    const int vpW = std::max(1, (int)m_viewport.maxX);
+                    const int vpH = std::max(1, (int)m_viewport.maxY);
                     nvrhi::Rect scissor;
-                    scissor.minX = (int)clipRect.x;
-                    scissor.minY = (int)clipRect.y;
-                    scissor.maxX = (int)clipRect.z;
-                    scissor.maxY = (int)clipRect.w;
+                    scissor.minX = std::clamp((int)clipRect.x, 0, vpW);
+                    scissor.minY = std::clamp((int)clipRect.y, 0, vpH);
+                    scissor.maxX = std::clamp((int)clipRect.z, scissor.minX, vpW);
+                    scissor.maxY = std::clamp((int)clipRect.w, scissor.minY, vpH);
+                    if (scissor.maxX <= scissor.minX || scissor.maxY <= scissor.minY)
+                        continue;
 
                     ImTextureID texId = pcmd->GetTexID();
                     if (texId != lastTextureId)

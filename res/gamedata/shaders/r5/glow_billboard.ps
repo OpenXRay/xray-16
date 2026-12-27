@@ -1,0 +1,27 @@
+#define SM_6_0
+#include "common.h"
+
+Texture2D<float> g_Depth : register(t0);
+
+struct PS_INPUT
+{
+    float4 position : SV_POSITION;
+    float2 uv : TEXCOORD0;
+    float4 color : COLOR0;
+};
+
+float4 main(PS_INPUT input) : SV_Target0
+{
+    float depth = g_Depth.Load(int3(int2(input.position.xy), 0));
+    if (depth > input.position.z)
+        discard;
+    float2 p = input.uv * 2.0 - 1.0;
+    float r2 = dot(p, p);
+    if (r2 >= 1.0)
+        discard;
+    // Compact bright core + soft exponential corona (matches original glow_white.dds instead of solid orb)
+    float edge = 1.0 - r2;
+    float core = exp(-r2 * 10.0);
+    float halo = edge * edge * edge * 0.22;
+    return float4(input.color.rgb * (core + halo) * edge, 0.0);
+}

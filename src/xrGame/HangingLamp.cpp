@@ -96,7 +96,7 @@ bool CHangingLamp::net_Spawn(CSE_Abstract* DC)
 
     light_render = GEnv.Render->light_create();
     light_render->set_shadow(!!lamp->flags.is(CSE_ALifeObjectHangingLamp::flCastShadow));
-    light_render->set_volumetric(!!lamp->flags.is(CSE_ALifeObjectHangingLamp::flVolumetric));
+    light_render->set_volumetric(true);
     light_render->set_type(
         lamp->flags.is(CSE_ALifeObjectHangingLamp::flTypeSpot) ? IRender_Light::SPOT : IRender_Light::POINT);
     light_render->set_range(lamp->range);

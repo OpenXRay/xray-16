@@ -1338,11 +1338,8 @@ bool CWeaponMagazined::GetBriefInfo(II_BriefInfo& info)
     else
         info.fire_mode = "";
 
-    if (m_pInventory->ModifyFrame() <= m_BriefInfo_CalcFrame)
-    {
-        return false;
-    }
-    GetSuitableAmmoTotal(); // update m_BriefInfo_CalcFrame
+    if (m_pInventory->ModifyFrame() > m_BriefInfo_CalcFrame)
+        GetSuitableAmmoTotal(); // update m_BriefInfo_CalcFrame
 
     info.grenade = "";
 

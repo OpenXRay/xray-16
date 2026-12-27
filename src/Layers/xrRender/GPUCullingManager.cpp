@@ -101,7 +101,8 @@ static u32 TransparentKeyForMaterial(u32 materialID)
 static void PartitionTransparentDraws(xr_vector<IndirectDrawArgs>& args, xr_vector<u32>* materialIDs,
     xr_vector<GPUInstanceData>& instances, xr_vector<u32>& keys, xr_vector<TransparentDrawRange>& ranges,
     GPUCullingManager::TransparentDrawScratch& scratch, const xr_vector<float>* sortValues = nullptr,
-    xr_vector<GeometryInstanceKey>* identities = nullptr)
+    xr_vector<GeometryInstanceKey>* identities = nullptr,
+    xr_vector<u32>* vertexCounts = nullptr, xr_vector<Fvector>* centers = nullptr)
 {
     ranges.clear();
     R_ASSERT2(args.size() <= UINT32_MAX, "Forward submission count exceeds the addressable range");
@@ -137,6 +138,8 @@ static void PartitionTransparentDraws(xr_vector<IndirectDrawArgs>& args, xr_vect
     scratch.keys.clear();
     scratch.materialIDs.clear();
     scratch.identities.clear();
+    scratch.vertexCounts.clear();
+    scratch.centers.clear();
     for (u32 i = 0; i < n; ++i) {
         const u32 src = order[i];
         scratch.args.push_back(args[src]);
@@ -147,6 +150,10 @@ static void PartitionTransparentDraws(xr_vector<IndirectDrawArgs>& args, xr_vect
             scratch.materialIDs.push_back((*materialIDs)[src]);
         if (identities)
             scratch.identities.push_back((*identities)[src]);
+        if (vertexCounts)
+            scratch.vertexCounts.push_back((*vertexCounts)[src]);
+        if (centers)
+            scratch.centers.push_back((*centers)[src]);
     }
     args.swap(scratch.args);
     instances.swap(scratch.instances);
@@ -155,6 +162,10 @@ static void PartitionTransparentDraws(xr_vector<IndirectDrawArgs>& args, xr_vect
         materialIDs->swap(scratch.materialIDs);
     if (identities)
         identities->swap(scratch.identities);
+    if (vertexCounts)
+        vertexCounts->swap(scratch.vertexCounts);
+    if (centers)
+        centers->swap(scratch.centers);
     for (u32 i = 0; i < n;) {
         u32 j = i;
         while (j < n && keys[j] == keys[i])
@@ -651,6 +662,8 @@ void GPUCullingManager::PrepareSceneGeometry(const GeometryCollector* geometry)
         m_staticInstanceIdentities.reserve(totalBatches);
         m_staticBatchVertexCounts.clear();
         m_staticBatchVertexCounts.reserve(totalBatches);
+        m_staticBatchCenters.clear();
+        m_staticBatchCenters.reserve(totalBatches);
         m_staticBatchKeys.clear();
         m_staticBatchKeys.reserve(totalBatches);
         m_staticLightmapData.clear();
@@ -679,6 +692,8 @@ void GPUCullingManager::PrepareSceneGeometry(const GeometryCollector* geometry)
         m_terrainInstanceIdentities.reserve(totalBatches / 4);
         m_terrainBatchKeys.clear();
         m_terrainBatchKeys.reserve(totalBatches / 4);
+        m_terrainBatchCenters.clear();
+        m_terrainBatchCenters.reserve(totalBatches / 4);
         m_terrainLightmapData.clear();
         m_terrainLightmapData.reserve(totalBatches / 4);
     }
@@ -687,14 +702,17 @@ void GPUCullingManager::PrepareSceneGeometry(const GeometryCollector* geometry)
     m_transparentMaterialIDData.clear();
     m_transparentInstanceData.clear();
     m_transparentInstanceIdentities.clear();
+    m_transparentBatchVertexCounts.clear();
+    m_transparentBatchCenters.clear();
     m_transparentKeys.clear();
     m_transparentRanges.clear();
     m_transparentResidualCount = 0;
     m_rtRayOnlyDynamicCount = 0;
 
     auto batchFlags = [](const GeometryBatch& batch) -> u32 {
+        const bool hasBakedHemi = (batch.isStatic && !batch.isSkinned) || batch.rosSkyValid;
         return MaterialObjectFlags(batch.bindlessMaterialID) | (batch.isShadowOnly ? GPU_OBJECT_SHADOW_ONLY : 0u)
-            | (batch.isStatic && !batch.isSkinned ? GPU_OBJECT_BAKED_HEMI : 0u);
+            | (hasBakedHemi ? GPU_OBJECT_BAKED_HEMI : 0u);
     };
 
     auto batchKey = [](const GeometryBatch& batch) {
@@ -717,8 +735,18 @@ void GPUCullingManager::PrepareSceneGeometry(const GeometryCollector* geometry)
         inst.world = batch.worldMatrix;
         inst.materialID = materialID;
         inst.flags = flags;
-        inst.hemiScale = batch.hemiScale;
-        inst.hemiBias = batch.hemiBias;
+        if (batch.rosSkyValid && !batch.isStatic) {
+            if (batch.IsStrictB2F()) {
+                inst.hemiScale = 0.0f;
+                inst.hemiBias = batch.rosSkyAvg;
+            } else {
+                inst.hemiScale = float(batch.rosSkyPos & 0xFFFFFFu);
+                inst.hemiBias = float(batch.rosSkyNeg & 0xFFFFFFu);
+            }
+        } else {
+            inst.hemiScale = batch.isStatic ? batch.hemiScale : -1.0f;
+            inst.hemiBias = batch.hemiBias;
+        }
         instanceData.push_back(inst);
     };
 
@@ -752,6 +780,7 @@ void GPUCullingManager::PrepareSceneGeometry(const GeometryCollector* geometry)
                 m_terrainInstanceIdentities.push_back(GeometryInstanceKey{ batch.renderableLifetimeID,
                     batch.visualLifetimeID, batch.geometrySubset });
                 m_terrainBatchKeys.push_back(batchKey(batch));
+                m_terrainBatchCenters.push_back(batch.worldBoundsCenter);
                 m_terrainLightmapData.push_back(batch.lightmapTexture);
                 continue;
             }
@@ -769,6 +798,7 @@ void GPUCullingManager::PrepareSceneGeometry(const GeometryCollector* geometry)
             m_staticInstanceIdentities.push_back(GeometryInstanceKey{ batch.renderableLifetimeID,
                 batch.visualLifetimeID, batch.geometrySubset });
             m_staticBatchVertexCounts.push_back(batch.megaBufferAlloc.valid ? batch.megaBufferAlloc.vertexCount : 0);
+            m_staticBatchCenters.push_back(batch.worldBoundsCenter);
             m_staticBatchKeys.push_back(batchKey(batch));
             m_staticLightmapData.push_back(batch.lightmapTexture);
         }
@@ -783,6 +813,8 @@ void GPUCullingManager::PrepareSceneGeometry(const GeometryCollector* geometry)
             m_transparentDrawArgsData, m_transparentMaterialIDData, m_transparentInstanceData);
         m_transparentInstanceIdentities.push_back(GeometryInstanceKey{ batch.renderableLifetimeID,
             batch.visualLifetimeID, batch.geometrySubset });
+        m_transparentBatchVertexCounts.push_back(batch.megaBufferAlloc.valid ? batch.megaBufferAlloc.vertexCount : 0);
+        m_transparentBatchCenters.push_back(batch.worldBoundsCenter);
         m_transparentKeys.push_back(TransparentKeyForMaterial(batch.bindlessMaterialID));
     }
 
@@ -798,6 +830,7 @@ void GPUCullingManager::PrepareSceneGeometry(const GeometryCollector* geometry)
             m_terrainInstanceIdentities.push_back(GeometryInstanceKey{ batch.renderableLifetimeID,
                 batch.visualLifetimeID, batch.geometrySubset });
             m_terrainBatchKeys.push_back(batchKey(batch));
+            m_terrainBatchCenters.push_back(batch.worldBoundsCenter);
             m_terrainLightmapData.push_back(batch.lightmapTexture);
             continue;
         }
@@ -809,6 +842,8 @@ void GPUCullingManager::PrepareSceneGeometry(const GeometryCollector* geometry)
                 m_transparentDrawArgsData, m_transparentMaterialIDData, m_transparentInstanceData);
             m_transparentInstanceIdentities.push_back(GeometryInstanceKey{ batch.renderableLifetimeID,
                 batch.visualLifetimeID, batch.geometrySubset });
+            m_transparentBatchVertexCounts.push_back(batch.megaBufferAlloc.valid ? batch.megaBufferAlloc.vertexCount : 0);
+            m_transparentBatchCenters.push_back(batch.worldBoundsCenter);
             m_transparentKeys.push_back(TransparentKeyForMaterial(batch.bindlessMaterialID));
             continue;
         }
@@ -842,7 +877,8 @@ void GPUCullingManager::PrepareSceneGeometry(const GeometryCollector* geometry)
 
     PartitionTransparentDraws(m_transparentDrawArgsData, &m_transparentMaterialIDData,
         m_transparentInstanceData, m_transparentKeys,
-        m_transparentRanges, m_transparentDrawScratch, nullptr, &m_transparentInstanceIdentities);
+        m_transparentRanges, m_transparentDrawScratch, nullptr, &m_transparentInstanceIdentities,
+        &m_transparentBatchVertexCounts, &m_transparentBatchCenters);
     m_transparentObjectCount = u32(m_transparentDrawArgsData.size());
     m_transparentNativeArgs = m_transparentDrawArgsData;
     for (auto& args : m_transparentNativeArgs)
@@ -991,6 +1027,7 @@ void GPUCullingManager::InvalidateStaticCullingData()
     m_staticInstanceData.clear();
     m_staticInstanceIdentities.clear();
     m_staticBatchVertexCounts.clear();
+    m_staticBatchCenters.clear();
     m_staticBatchKeys.clear();
     m_staticLightmapData.clear();
 
@@ -1000,6 +1037,7 @@ void GPUCullingManager::InvalidateStaticCullingData()
     m_terrainInstanceData.clear();
     m_terrainInstanceIdentities.clear();
     m_terrainBatchKeys.clear();
+    m_terrainBatchCenters.clear();
     m_terrainLightmapData.clear();
     m_terrainObjectCount = 0;
 
@@ -1332,9 +1370,9 @@ void GPUCullingManager::PrepareSkinnedGeometry(const GeometryCollector* geometry
                     GPUInstanceData inst;
                     inst.world.identity();
                     inst.materialID = batch.bindlessMaterialID;
-                    inst.flags = GPU_OBJECT_SKINNED_FORWARD;
+                    inst.flags = GPU_OBJECT_SKINNED_FORWARD | (batch.rosSkyValid ? GPU_OBJECT_BAKED_HEMI : 0u);
                     inst.hemiScale = 0.0f;
-                    inst.hemiBias = 1.0f;
+                    inst.hemiBias = batch.rosSkyValid ? batch.rosSkyAvg : 1.0f;
                     m_skinnedForwardInstanceData.push_back(inst);
                     m_skinnedForwardKeys.push_back(TransparentKeyForMaterial(batch.bindlessMaterialID));
                     m_skinnedForwardSort.push_back(batch.ssa);
@@ -1348,6 +1386,8 @@ void GPUCullingManager::PrepareSkinnedGeometry(const GeometryCollector* geometry
                     entry.firstVertex = vertexTotal;
                     entry.batchIndex = slot;
                     entry.materialID = batch.bindlessMaterialID;
+                    entry.page = batch.rosSkyValid ? ((batch.rosSkyPos & 0xFFFFFFu) | 0x01000000u) : 0u;
+                    entry.geoPad = batch.rosSkyValid ? (batch.rosSkyNeg & 0xFFFFFFu) : 0u;
                     entry.flags = GPU_CLUSTER_ENTRY_SKINNED
                         | (kind == 2u ? GPU_CLUSTER_ENTRY_HUD : 0u)
                         | (shadowOnlyEntry ? GPU_CLUSTER_ENTRY_SHADOW_ONLY : 0u);
@@ -2584,6 +2624,7 @@ void GPUCullingManager::UnloadLevel()
     m_staticDrawArgsData.clear();
     m_staticMaterialIDData.clear();
     m_staticBatchVertexCounts.clear();
+    m_staticBatchCenters.clear();
     m_staticBatchKeys.clear();
     m_staticLightmapData.clear();
     m_staticInstanceIdentities.clear();
@@ -2605,6 +2646,7 @@ void GPUCullingManager::UnloadLevel()
     m_terrainInstanceData.clear();
     m_terrainInstanceIdentities.clear();
     m_terrainBatchKeys.clear();
+    m_terrainBatchCenters.clear();
     m_terrainLightmapData.clear();
     m_terrainObjectCount = 0;
 
@@ -2612,6 +2654,8 @@ void GPUCullingManager::UnloadLevel()
     m_transparentMaterialIDData.clear();
     m_transparentInstanceData.clear();
     m_transparentInstanceIdentities.clear();
+    m_transparentBatchVertexCounts.clear();
+    m_transparentBatchCenters.clear();
     m_skinnedPools.Reset();
     for (u32 f = SkinnedGeometryPools::FIRST_FORMAT; f < SkinnedGeometryPools::FORMAT_COUNT; ++f)
         m_skinnedBuckets[f] = SkinnedBucket{};
@@ -3432,7 +3476,7 @@ void GPUCullingManager::BuildDynamicGeometryInstances(const GeometryCollector* g
         u32 residual = 0;
 
         auto emitDynamic = [&](const ClusterMeshKey& key, const Fmatrix& world, u32 materialID,
-            const GeometryInstanceKey& identity, u32 extraFlags)
+            const GeometryInstanceKey& identity, u32 extraFlags, float rosPosEncoded, float rosNegEncoded)
         {
             u32 assetMember = 0;
             if (!m_clusterDAG.FindAssetMember(key, assetMember))
@@ -3472,8 +3516,8 @@ void GPUCullingManager::BuildDynamicGeometryInstances(const GeometryCollector* g
             inst.firstPage = am.firstPage;
             inst.historyValid = historyValid;
             inst.prevScaleBound = historyValid ? ConservativeScaleBound(prevWorld) : inst.scaleBound;
-            inst.hemiScale = 0.0f;
-            inst.hemiBias = 1.0f;
+            inst.hemiScale = rosPosEncoded;
+            inst.hemiBias = rosNegEncoded;
             inst.lightmapTexture = UINT32_MAX;
 
             refTotal += am.clusterCount;
@@ -3506,7 +3550,8 @@ void GPUCullingManager::BuildDynamicGeometryInstances(const GeometryCollector* g
                 extraFlags |= GPU_CLUSTER_ENTRY_SHADOW_ONLY;
 
             emitDynamic(key, m_dynamicInstanceData[i].world, m_dynamicMaterialIDData[i],
-                m_dynamicInstanceIdentities[i], extraFlags);
+                m_dynamicInstanceIdentities[i], extraFlags,
+                m_dynamicInstanceData[i].hemiScale, m_dynamicInstanceData[i].hemiBias);
         }
 
         xr_set<GeometryInstanceKey> emittedTransparent;
@@ -3534,7 +3579,8 @@ void GPUCullingManager::BuildDynamicGeometryInstances(const GeometryCollector* g
                 key.vertexCount = batch.megaBufferAlloc.vertexCount;
                 key.indexCount = batch.megaBufferAlloc.indexCount;
                 emitDynamic(key, batch.worldMatrix, batch.bindlessMaterialID, identity,
-                    GPU_CLUSTER_ENTRY_DYNAMIC | GPU_CLUSTER_ENTRY_SHADOW_ONLY | GPU_CLUSTER_ENTRY_AT);
+                    GPU_CLUSTER_ENTRY_DYNAMIC | GPU_CLUSTER_ENTRY_SHADOW_ONLY | GPU_CLUSTER_ENTRY_AT,
+                    -1.0f, 0.0f);
             }
         }
 

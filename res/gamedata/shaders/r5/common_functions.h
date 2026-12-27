@@ -180,8 +180,100 @@ f_forward output_forward_color(float3 albedo, float3 normal, float3 worldPos, fl
 	f_forward res;
 	res.color = float4(albedo, 1.0);
 	res.normal = float4(normalize(normal), roughness);
-	res.baseColor = float4(albedo, metallic);
+	res.baseColor = float4(sqrt(saturate(albedo)), metallic);
 	return res;
+}
+
+float WetHash21(float2 p)
+{
+	p = frac(p * float2(123.34, 456.21));
+	p += dot(p, p + 45.32);
+	return frac(p.x * p.y);
+}
+
+float WetValueNoise(float2 p)
+{
+	float2 i = floor(p);
+	float2 f = frac(p);
+	f = f * f * (3.0 - 2.0 * f);
+	float a = WetHash21(i);
+	float b = WetHash21(i + float2(1.0, 0.0));
+	float c = WetHash21(i + float2(0.0, 1.0));
+	float d = WetHash21(i + float2(1.0, 1.0));
+	return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
+}
+
+// Animated procedural raindrop concentric ripples on wet horizontal surfaces (R3/R4 dynamic wet surfaces)
+float2 WetRainRipples(float2 worldXZ, float time, float rainDensity)
+{
+	float2 grad = float2(0.0, 0.0);
+	float2 p = worldXZ * 1.65;
+	float2 cell = floor(p);
+	float2 f = frac(p) - 0.5;
+	[unroll]
+	for (int dy = -1; dy <= 1; ++dy)
+	[unroll]
+	for (int dx = -1; dx <= 1; ++dx)
+	{
+		float2 c = cell + float2(float(dx), float(dy));
+		float h = WetHash21(c);
+		float2 center = float2(dx, dy) + (float2(WetHash21(c + 17.3), WetHash21(c + 31.7)) - 0.5) * 0.7;
+		float2 d = f - center;
+		float dist = length(d);
+		float phase = frac(time * (0.85 + 0.45 * h) + h * 7.0);
+		float radius = phase * 0.55;
+		float ring = dist - radius;
+		float env = exp(-ring * ring * 180.0) * (1.0 - phase) * (1.0 - phase) * smoothstep(0.65, 0.05, dist);
+		float wave = sin(ring * 42.0) * env;
+		grad += (d / max(dist, 1e-3)) * wave;
+	}
+	return grad * rainDensity * 0.22;
+}
+
+void ApplyDynamicWetSurface(
+	inout float3 albedo,
+	inout float3 N,
+	inout float roughness,
+	float3 worldPos,
+	float skyUp,
+	bool foliage,
+	bool hud)
+{
+	if (wet_params.x <= 0.001 || foliage || hud)
+		return;
+	float outdoorMask = smoothstep(0.14, 0.46, skyUp);
+	if (outdoorMask <= 0.001)
+		return;
+	float camDist = length(worldPos - eye_position);
+	float distFade = 1.0 - smoothstep(wet_params.z, wet_params.w, camDist);
+	if (distFade <= 0.001)
+		return;
+
+	float wetness = wet_params.x * outdoorMask * distFade;
+	float upFactor = smoothstep(0.42, 0.86, N.y);
+
+	// Low-frequency world-space puddle variation on upward faces
+	float pNoise = WetValueNoise(worldPos.xz * 0.22) * 0.65 + WetValueNoise(worldPos.xz * 0.65) * 0.35;
+	float puddle = smoothstep(0.32, 0.72, pNoise + wetness * 0.35) * upFactor * wetness;
+
+	// Vertical wall water-streak wetness
+	float streakNoise = WetValueNoise(float2((worldPos.x + worldPos.z) * 2.5, worldPos.y * 0.65 + timers.x * 0.45 * wet_params.y));
+	float wallWet = (1.0 - upFactor) * wetness * (0.45 + 0.55 * streakNoise) * smoothstep(-0.25, 0.15, N.y);
+
+	float totalWet = saturate(max(wetness * upFactor * 0.85, max(puddle, wallWet)));
+	// Porous surfaces darken when soaked (classic physically-based wetness)
+	albedo *= lerp(1.0, 0.54, totalWet * saturate(roughness * 1.15));
+	// Glossy water film on puddles and wet surfaces
+	float targetRough = lerp(0.18, 0.05, puddle);
+	roughness = lerp(roughness, min(roughness, targetRough), saturate(totalWet * 0.85 + puddle * 0.5));
+
+	if (puddle > 0.08 && wet_params.y > 0.02 && camDist < wet_params.w * 0.85)
+	{
+		float rippleFade = (1.0 - smoothstep(wet_params.z * 0.5, wet_params.w * 0.85, camDist)) * puddle;
+		float2 rip = WetRainRipples(worldPos.xz, timers.x, wet_params.y) * rippleFade;
+		float3 flatUp = normalize(float3(rip.x, 1.0, rip.y));
+		N = normalize(lerp(N, flatUp, saturate(puddle * 0.75)));
+	}
 }
 
 float3 shade_pbr(
@@ -199,14 +291,18 @@ float3 shade_pbr(
 	float sunThickness = 0.0,
 	float3 skyNormal = float3(0.0, 0.0, 0.0),
 	float bakedSkyVisibility = -1.0,
-	bool hudReceiver = false)
+	bool hudReceiver = false,
+	uint hybridSkipMask = 0u)
 {
 	float3 V = normalize(eye_position - worldPos);
 	float3 L = normalize(-L_sun_dir_w);
 	bool foliage = shadingClass == SHADING_CLASS_FOLIAGE;
+	bool skipDirect = (hybridSkipMask & 1u) != 0u;
+	bool skipAmbient = !includeAmbient || ((hybridSkipMask & 2u) != 0u);
+	bool skipSpecIBL = (hybridSkipMask & 4u) != 0u;
 
 	float2 sun = float2(sunVis, sunThickness);
-	if (sunVis < 0.0)
+	if (!skipDirect && sunVis < 0.0)
 		sun = SunShadow(worldPos, svPosition, hudReceiver);
 
 	float3 ambientColor = L_ambient.rgb + L_hemi_color.rgb * L_hemi_color.w;
@@ -215,36 +311,58 @@ float3 shade_pbr(
 		skyVisibility = SkyVisibilityUniform(bakedSkyVisibility);
 	else
 		skyVisibility = SkyProbeSample(worldPos, dot(skyNormal, skyNormal) > 0.25 ? skyNormal : N, V);
+
+	ApplyDynamicWetSurface(albedo, N, roughness, worldPos,
+		SkyProbeVisibilityToward(skyVisibility, float3(0.0, 1.0, 0.0)), foliage, hudReceiver);
+
 	float3 sssColor = foliage ? albedo * foliage_sss.rgb * transmission * (1.0 - F_Schlick(saturate(dot(N, V)), DIELECTRIC_F0)) : 0.0;
-	float3 finalColor;
+	float3 finalColor = 0.0;
 	if (foliage)
 	{
-		float sunTransmit = sun.x + (1.0 - sun.x) * FoliageTransmittance(sun.y, foliage_sss.w);
-		float3 sunLight = PBRDirectLighting(albedo, N, V, L, L_sun_color, 0.0, roughness, 1u) * sun.x
-			+ FoliageTransmission(N, V, L, foliage_params2.x) * sunTransmit * sssColor * L_sun_color;
-		float3 ambient = SkyLightingEnabled()
-			? SkyAmbient(albedo, N, V, 0.0, roughness, ao, skyVisibility)
-				+ albedo * SkyIrradiance(-N) * SkyProbeVisibilityToward(skyVisibility, -N) * ao * foliage_sss.rgb
-					* (transmission * foliage_params.w)
-			: PBRAmbient(albedo, N, V, 0.0, roughness, ao, ambientColor)
-				+ albedo * ambientColor * ao * foliage_sss.rgb * (transmission * foliage_params.w);
-		finalColor = sunLight + (includeAmbient ? ambient : 0.0);
+		if (!skipDirect)
+		{
+			float sunTransmit = sun.x + (1.0 - sun.x) * FoliageTransmittance(sun.y, foliage_sss.w);
+			finalColor += PBRDirectLighting(albedo, N, V, L, L_sun_color, 0.0, roughness, 1u) * sun.x
+				+ FoliageTransmission(N, V, L, foliage_params2.x) * sunTransmit * sssColor * L_sun_color;
+		}
+		if (!skipAmbient)
+		{
+			float3 ambient = SkyLightingEnabled()
+				? SkyAmbient(albedo, N, V, 0.0, roughness, ao, skyVisibility)
+					+ PBRAmbient(albedo, N, V, 0.0, roughness, ao, L_ambient.rgb)
+					+ albedo * (SkyIrradiance(-N) * SkyProbeVisibilityToward(skyVisibility, -N) + L_ambient.rgb) * ao * foliage_sss.rgb
+						* (transmission * foliage_params.w)
+				: PBRAmbient(albedo, N, V, 0.0, roughness, ao, ambientColor)
+					+ albedo * ambientColor * ao * foliage_sss.rgb * (transmission * foliage_params.w);
+			finalColor += ambient;
+		}
 	}
 	else
 	{
-		float3 sunLight = PBRDirectLighting(
-			albedo, N, V, L,
-			L_sun_color,
-			metallic, roughness, (uint)pbr_diffuse_mode
-		) * sun.x;
-		float3 ambient = SkyLightingEnabled()
-			? SkyAmbient(albedo, N, V, metallic, roughness, ao, skyVisibility)
-			: PBRAmbient(albedo, N, V, metallic, roughness, ao, ambientColor);
-		finalColor = sunLight + (includeAmbient ? ambient : 0.0);
+		if (!skipDirect)
+		{
+			finalColor += PBRDirectLighting(
+				albedo, N, V, L,
+				L_sun_color,
+				metallic, roughness, (uint)pbr_diffuse_mode
+			) * sun.x;
+		}
+		if (!skipAmbient)
+		{
+			// When RT handles specular reflections, suppress raster specular IBL while keeping diffuse ambient.
+			float ambMetallic = skipSpecIBL ? 0.0 : metallic;
+			float ambRoughness = skipSpecIBL ? 1.0 : roughness;
+			float3 ambAlbedo = skipSpecIBL ? albedo * (1.0 - metallic) : albedo;
+			float3 ambient = SkyLightingEnabled()
+				? SkyAmbient(ambAlbedo, N, V, ambMetallic, ambRoughness, ao, skyVisibility)
+					+ PBRAmbient(ambAlbedo, N, V, ambMetallic, ambRoughness, ao, L_ambient.rgb)
+				: PBRAmbient(ambAlbedo, N, V, ambMetallic, ambRoughness, ao, ambientColor);
+			finalColor += ambient;
+		}
 	}
 
 #ifdef CLUSTERED_LIGHTING_FORWARD
-	if (svPosition.w != 0)
+	if (!skipDirect && svPosition.w != 0)
 	{
 		float linearDepth = mul(m_V, float4(worldPos, 1.0)).z;
 		finalColor += EvaluateClusteredLights(
@@ -271,7 +389,7 @@ f_forward output_forward_pbr(
 	f_forward res;
 	float3 N = normalize(worldNormal);
 	res.normal = float4(N, roughness);
-	res.baseColor = float4(albedo, metallic);
+	res.baseColor = float4(sqrt(saturate(albedo)), metallic);
 	if (!forwardOnly)
 	{
 		res.color = float4(0, 0, 0, ao);
@@ -286,7 +404,7 @@ f_forward output_gbuffer(float3 albedo, float3 worldNormal, float metallic, floa
 	f_forward res;
 	res.color = float4(0, 0, 0, ao);
 	res.normal = float4(normalize(worldNormal), roughness);
-	res.baseColor = float4(albedo, metallic);
+	res.baseColor = float4(sqrt(saturate(albedo)), metallic);
 	return res;
 }
 

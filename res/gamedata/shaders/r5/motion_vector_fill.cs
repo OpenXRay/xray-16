@@ -34,17 +34,26 @@ void main(uint3 dtid : SV_DispatchThreadID)
 
     float depth = t_Depth.Load(int3(pixel, 0));
 
-    if (depth <= 0.0 || g_MotionValid == 0u) {
+    if (g_MotionValid == 0u) {
         u_MotionVectors[pixel] = float2(0, 0);
         return;
     }
 
-    if (g_HasVis != 0u && VisIDValid(t_VisID.Load(int3(pixel, 0))) && asuint(t_VisDepth.Load(int3(pixel, 0))) == asuint(depth))
+    // Sky (reversed-Z far plane) still reprojects with camera rotation so temporal upscaling does not smear it.
+    if (depth > 0.0 && g_HasVis != 0u && VisIDValid(t_VisID.Load(int3(pixel, 0))) && asuint(t_VisDepth.Load(int3(pixel, 0))) == asuint(depth))
         return;
 
     float3 worldPos = ReconstructWorldPos(pixel, depth);
 
+    if (!all(isfinite(worldPos))) {
+        u_MotionVectors[pixel] = float2(0, 0);
+        return;
+    }
     float4 prevClip = mul(g_PrevViewProj, float4(worldPos, 1.0));
+    if (!(prevClip.w > 0.0)) {
+        u_MotionVectors[pixel] = float2(0, 0);
+        return;
+    }
     float2 prevNDC = prevClip.xy / prevClip.w;
     prevNDC.y = -prevNDC.y;
     float2 prevUV = prevNDC * 0.5 + 0.5;

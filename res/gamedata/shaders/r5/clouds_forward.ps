@@ -1,0 +1,25 @@
+Texture2D s_clouds0;
+Texture2D s_clouds1;
+SamplerState smp_linear;
+
+struct PS_INPUT
+{
+    float4 hpos  : SV_POSITION;
+    float4 color : COLOR0;
+    float2 tc0   : TEXCOORD0;
+    float2 tc1   : TEXCOORD1;
+    float  blend : TEXCOORD2;
+};
+
+float4 main(PS_INPUT I) : SV_TARGET
+{
+    float4 s0_0 = s_clouds0.Sample(smp_linear, I.tc0);
+    float4 s0_1 = s_clouds1.Sample(smp_linear, I.tc0);
+    float4 s1_0 = s_clouds0.Sample(smp_linear, I.tc1);
+    float4 s1_1 = s_clouds1.Sample(smp_linear, I.tc1);
+
+    float4 s0 = 0.5 * (s0_0 + s1_0);
+    float4 s1 = 0.5 * (s0_1 + s1_1);
+    float4 mixCloud = I.color * lerp(s0, s1, saturate(I.blend));
+    return float4(mixCloud.rgb, saturate(mixCloud.a));
+}

@@ -22,6 +22,8 @@ namespace
 constexpr u32 kExposureHistogramBins = 256;
 constexpr u32 kExposureHistogramGroupSize = 16;
 constexpr u32 kExposureHistogramStride = 2;
+constexpr u32 kExposureHistogramHighResStride = 4;
+constexpr u64 kExposureHistogramHighResPixels = 3000000ULL;
 constexpr float kExposureMiddleGrayLog2 = -2.4739312f;
 constexpr float kExposureMaxDeltaTime = 0.25f;
 
@@ -41,7 +43,7 @@ void ApplyDisplayOutput(const IRenderBackend::DisplayOutput& displayOutput, nvrh
         return;
 
     const float paperWhite = std::clamp(ps_r_hdr_paper_white, kMinPaperWhite, kMaxPaperWhite);
-    float peak = displayOutput.headroom / paperWhite;
+    float peak = displayOutput.headroom;
     if (ps_r_hdr_peak > 0.0f)
         peak = std::min(peak, ps_r_hdr_peak);
 
@@ -373,9 +375,12 @@ VirtualResourceHandle setupExposurePasses(
                 if (!constants)
                     return;
 
+                const u32 stride = (u64(data.width) * u64(data.height) > kExposureHistogramHighResPixels)
+                    ? kExposureHistogramHighResStride : kExposureHistogramStride;
                 ExposureHistogramConstants cb;
                 cb.sceneWidth = data.width;
                 cb.sceneHeight = data.height;
+                cb.stride = stride;
                 cmdList->writeBuffer(constants, &cb, sizeof(cb));
 
                 BindingSetBuilder bindings(*reflection, nvDevice, "ExposureHistogram");
@@ -391,8 +396,8 @@ VirtualResourceHandle setupExposurePasses(
                 computeState.bindings = { bindingSet };
                 cmdList->setComputeState(computeState);
 
-                const u32 sampleWidth = (data.width + kExposureHistogramStride - 1) / kExposureHistogramStride;
-                const u32 sampleHeight = (data.height + kExposureHistogramStride - 1) / kExposureHistogramStride;
+                const u32 sampleWidth = (data.width + stride - 1) / stride;
+                const u32 sampleHeight = (data.height + stride - 1) / stride;
                 cmdList->dispatch(
                     (sampleWidth + kExposureHistogramGroupSize - 1) / kExposureHistogramGroupSize,
                     (sampleHeight + kExposureHistogramGroupSize - 1) / kExposureHistogramGroupSize,
@@ -585,7 +590,10 @@ VirtualResourceHandle setupDisplayOutputPass(
 
             nvrhi::FramebufferDesc framebufferDesc;
             framebufferDesc.addColorAttachment(outputTexture);
-            nvrhi::FramebufferHandle framebuffer = cache.GetOrCreateFramebuffer(framebufferDesc, nvDevice);
+            nvrhi::FramebufferHandle framebuffer =
+                (GEnv.Backend && GEnv.Backend->GetAPI() == IRenderBackend::API::Metal)
+                ? nvDevice->createFramebuffer(framebufferDesc)
+                : cache.GetOrCreateFramebuffer(framebufferDesc, nvDevice);
 
             nvrhi::Viewport viewport(float(data.width), float(data.height));
             nvrhi::GraphicsState graphicsState;

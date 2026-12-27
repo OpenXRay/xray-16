@@ -562,6 +562,36 @@
       <options_item entry="r2_volumetric_lights" group="mm_opt_video_adv" depend="restart"/>
     </check_volumetric_light>
 
+    <cap_hdr_output x="17" y="0" width="119" height="21">
+      <text font="letterica16" color="ui_6">ui_mm_hdr_output</text>
+    </cap_hdr_output>
+    <check_hdr_output x="162" y="0" width="27" height="21" stretch="1">
+      <options_item entry="r_hdr_output" group="mm_opt_video_adv" depend="runtime"/>
+    </check_hdr_output>
+
+    <cap_hdr_paper_white x="17" y="0" width="119" height="21">
+      <text font="letterica16" color="ui_6">ui_mm_hdr_paper_white</text>
+    </cap_hdr_paper_white>
+    <track_hdr_paper_white x="162" y="4" width="200" height="16">
+      <options_item entry="r_hdr_paper_white" group="mm_opt_video_adv" depend="runtime"/>
+    </track_hdr_paper_white>
+
+    <cap_hdr_peak x="17" y="0" width="119" height="21">
+      <text font="letterica16" color="ui_6">ui_mm_hdr_peak</text>
+    </cap_hdr_peak>
+    <track_hdr_peak x="162" y="4" width="200" height="16">
+      <options_item entry="r_hdr_peak" group="mm_opt_video_adv" depend="runtime"/>
+    </track_hdr_peak>
+
+    <cap_tonemap x="17" y="0" width="119" height="21">
+      <text font="letterica16" color="ui_6">ui_mm_tonemap</text>
+    </cap_tonemap>
+    <combo_tonemap x="162" y="0" width="200" height="21" always_show_scroll="1">
+      <options_item entry="r_tonemap" group="mm_opt_video_adv" depend="runtime"/>
+      <list_font_s r="240" g="217" b="182"/>
+      <list_font r="216" g="186" b="140" font="letterica16"/>
+    </combo_tonemap>
+
     <cap_r3_msaa_alphatest x="17" y="0" width="119" height="21">
       <text font="letterica16" color="ui_6">ui_mm_msaa_alphatest</text>
     </cap_r3_msaa_alphatest>

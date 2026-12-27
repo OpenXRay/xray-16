@@ -17,24 +17,9 @@ void FGFlareRender::CreateShader(LPCSTR sh_name, LPCSTR tex_name)
 
     m_shaderName = sh_name;
     m_textureName = tex_name;
-
-    auto* shaderLoader = RImplementation.GetShaderLoader();
-    if (!shaderLoader)
-        return;
-
-    auto vsResult = shaderLoader->LoadVertexShader(sh_name, "main");
-    auto psResult = shaderLoader->LoadPixelShader(sh_name, "main");
-
-    if (vsResult.handle && psResult.handle)
-    {
-        m_vsHandle = vsResult.handle;
-        m_psHandle = psResult.handle;
-        Msg("* [FGFlareRender] Compiled flare shader: %s (tex: %s)", sh_name, tex_name);
-    }
-    else
-    {
-        Msg("! [FGFlareRender] Failed to compile flare shader: %s", sh_name);
-    }
+    // FGLensFlareRender and FGThunderboltRender render flares with their own FrameGraph pipelines
+    // (effects_world_textured / effects_flare) using m_textureName directly, so legacy R1-R4 flare
+    // shader names (effects\sun, effects\moon, effects\flare) do not need separate shader compilation.
 }
 
 void FGFlareRender::DestroyShader()

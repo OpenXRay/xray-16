@@ -7,7 +7,8 @@ RWByteAddressBuffer u_Histogram;
 cbuffer ExposureHistogramParams
 {
     uint2 g_SceneSize;
-    uint2 g_HistogramPad;
+    uint g_HistogramStride;
+    uint g_HistogramPad;
 };
 
 groupshared uint gs_Bins[EXPOSURE_HISTOGRAM_BINS];
@@ -26,7 +27,7 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID, uint groupIndex : SV_Gro
     gs_Bins[groupIndex] = 0u;
     GroupMemoryBarrierWithGroupSync();
 
-    uint2 pixel = dispatchThreadId.xy * 2u;
+    uint2 pixel = dispatchThreadId.xy * max(g_HistogramStride, 1u);
     if (all(pixel < g_SceneSize))
     {
         float luminance = LinearLuminance(t_Scene.Load(int3(pixel, 0)).rgb);

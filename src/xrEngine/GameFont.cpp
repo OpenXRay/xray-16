@@ -218,8 +218,15 @@ std::pair<u32, u32> CGameFont::get_actions_text_length(pcstr s)
     return { count, length };
 }
 
+static inline float GetFontScale(const CGameFont& font)
+{
+    return font.fHeight > 0.0f ? (font.fCurrentHeight / font.fHeight) : 1.0f;
+}
+
 void CGameFont::OnRender()
 {
+    if (pFontRender)
+        pFontRender->OnRender(*this);
 }
 
 u16 CGameFont::GetCutLengthPos(float fTargetWidth, pcstr pszText)
@@ -228,6 +235,7 @@ u16 CGameFont::GetCutLengthPos(float fTargetWidth, pcstr pszText)
 
     xr_wide_char wsStr[MAX_MB_CHARS], wsPos[MAX_MB_CHARS];
     float fCurWidth = 0.0f, fDelta = 0.0f;
+    const float scale = GetFontScale(*this) * vInterval.x;
 
     u16 len = mbhMulti2Wide(wsStr, wsPos, MAX_MB_CHARS, pszText);
 
@@ -239,6 +247,7 @@ u16 CGameFont::GetCutLengthPos(float fTargetWidth, pcstr pszText)
         if (IsNeedSpaceCharacter(wsStr[i]))
             fDelta += fXStep;
 
+        fDelta *= scale;
         if ((fCurWidth + fDelta) > fTargetWidth)
             break;
         else
@@ -254,6 +263,7 @@ u16 CGameFont::SplitByWidth(u16* puBuffer, u16 uBufferSize, float fTargetWidth, 
 
     xr_wide_char wsStr[MAX_MB_CHARS], wsPos[MAX_MB_CHARS];
     float fCurWidth = 0.0f, fDelta = 0.0f;
+    const float scale = GetFontScale(*this) * vInterval.x;
     u16 nLines = 0;
 
     u16 len = mbhMulti2Wide(wsStr, wsPos, MAX_MB_CHARS, pszText);
@@ -265,6 +275,7 @@ u16 CGameFont::SplitByWidth(u16* puBuffer, u16 uBufferSize, float fTargetWidth, 
         if (IsNeedSpaceCharacter(wsStr[i]))
             fDelta += fXStep;
 
+        fDelta *= scale;
         if (((fCurWidth + fDelta) > fTargetWidth) && // overlength
             (!IsBadStartCharacter(wsStr[i])) && // can start with this character
             (i < len) && // is not the last character
@@ -343,7 +354,7 @@ void CGameFont::OutNextVA(pcstr format, va_list args)
 void CGameFont::OutSkip(float val) { fCurrentY += val * CurrentHeight_(); }
 float CGameFont::SizeOf_(const char cChar)
 {
-    return (GetCharTC((u16)(u8)(((IsMultibyte() && cChar == ' ')) ? 0 : cChar)).z * vInterval.x);
+    return (GetCharTC((u16)(u8)(((IsMultibyte() && cChar == ' ')) ? 0 : cChar)).z * GetFontScale(*this) * vInterval.x);
 }
 
 float CGameFont::SizeOf_(pcstr s)
@@ -385,7 +396,7 @@ float CGameFont::SizeOf_(pcstr s)
             }
         }
     }
-    return (X * vInterval.x);
+    return (X * GetFontScale(*this) * vInterval.x);
 }
 
 float CGameFont::SizeOf_(const xr_wide_char* wsStr)
@@ -414,7 +425,7 @@ float CGameFont::SizeOf_(const xr_wide_char* wsStr)
                 for (u16 i = 1; i <= bindingLen; ++i)
                 {
                     float fDelta = GetCharTC(wideBinding[i]).z - 2;
-                    if (IsNeedSpaceCharacter(wsStr[j]))
+                    if (IsNeedSpaceCharacter(wideBinding[i]))
                         fDelta += fXStep;
                     X += fDelta;
                 }
@@ -428,7 +439,7 @@ float CGameFont::SizeOf_(const xr_wide_char* wsStr)
             }
         }
     }
-    return (X * vInterval.x);
+    return (X * GetFontScale(*this) * vInterval.x);
 }
 
 float CGameFont::CurrentHeight_() { return fCurrentHeight * vInterval.y; }

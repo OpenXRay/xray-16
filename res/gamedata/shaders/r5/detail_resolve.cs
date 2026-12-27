@@ -178,7 +178,7 @@ void ResolvePulled(uint2 p, uint kind, uint slot, uint tri, float2 uvPix, float2
 
     float transmission = sway ? foliage_params.y : 0.0;
     g_OutNormal[p] = float4(N, roughness);
-    g_OutBaseColor[p] = float4(albedo, metallic);
+    g_OutBaseColor[p] = float4(sqrt(saturate(albedo)), metallic);
     g_OutColor[p] = float4(0.0, 0.0, 0.0, ao);
     float3 geometricNormal = FaceToward(PulledFaceNormal(w0, w1, w2), eye_position - InterpolateBary3(bd, w0, w1, w2));
     g_OutMaterial[p] = PackGBufferMaterial(sway ? SHADING_CLASS_FOLIAGE : SHADING_CLASS_STANDARD, transmission, geometricNormal);
@@ -270,9 +270,30 @@ void main(uint3 dtid : SV_DispatchThreadID)
     float veinValue = veinDetail.a;
 
     GrassObjectTint tint = grass_object_tints[b.objectId];
-    float3 albedo = BladeBaseAlbedo(grass_color_base.rgb, grass_color_tip.rgb, float3(tint.r, tint.g, tint.b), grass_color_variation, b.bladeHash, t);
+    float3 bladeBase = grass_color_base.rgb;
+    float3 bladeTip = grass_color_tip.rgb;
+    DetailModelGPU mdl = detail_models[b.objectId];
+    if (buildDetailsIndex != 0u && mdl.uv_max_x > mdl.uv_min_x && mdl.uv_max_y > mdl.uv_min_y)
+    {
+        // Sample the level's actual build_details.dds palette for this grass species (like original CoP)
+        float2 uvMin = float2(mdl.uv_min_x, mdl.uv_min_y);
+        float2 uvSpan = float2(mdl.uv_max_x - mdl.uv_min_x, mdl.uv_max_y - mdl.uv_min_y);
+        float4 sBase = GetBindlessTexture(buildDetailsIndex).SampleLevel(smp_linear, uvMin + uvSpan * float2(0.5, 0.78), 3.0);
+        float4 sTip  = GetBindlessTexture(buildDetailsIndex).SampleLevel(smp_linear, uvMin + uvSpan * float2(0.5, 0.30), 3.0);
+        float4 sMid  = GetBindlessTexture(buildDetailsIndex).SampleLevel(smp_linear, uvMin + uvSpan * float2(0.5, 0.52), 3.0);
+        float3 fallbackCol = (sMid.a > 0.10) ? sMid.rgb : bladeBase;
+        if (sBase.a > 0.12)
+            bladeBase = lerp(bladeBase, sBase.rgb, 0.88);
+        else if (sMid.a > 0.10)
+            bladeBase = lerp(bladeBase, fallbackCol * 0.85, 0.88);
+        if (sTip.a > 0.12)
+            bladeTip = lerp(bladeTip, sTip.rgb, 0.88);
+        else if (sMid.a > 0.10)
+            bladeTip = lerp(bladeTip, fallbackCol * 1.10, 0.88);
+    }
+    float3 albedo = BladeBaseAlbedo(bladeBase, bladeTip, float3(tint.r, tint.g, tint.b), grass_color_variation, b.bladeHash, t);
     albedo = BladeVeinAlbedo(albedo, veinDetail, veinValue);
-    albedo = BladeDistanceFade(albedo, grass_color_base.rgb, grass_color_tip.rgb, worldPos);
+    albedo = BladeDistanceFade(albedo, bladeBase, bladeTip, worldPos);
 
     float roughness = BladeRoughness(t, veinValue, variance);
     float ao = BladeAmbientOcclusion(t, widthPercent, veinValue);
@@ -293,7 +314,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
 
     float transmission = foliage_params.x;
     g_OutNormal[p] = float4(N, roughness);
-    g_OutBaseColor[p] = float4(albedo, 0.0);
+    g_OutBaseColor[p] = float4(sqrt(saturate(albedo)), 0.0);
     g_OutColor[p] = float4(0.0, 0.0, 0.0, ao);
     float3 geometricNormal = FaceToward(normalize(cross(v1.pos - v0.pos, v2.pos - v0.pos)), eye_position - worldPos);
     g_OutMaterial[p] = PackGBufferMaterial(SHADING_CLASS_FOLIAGE, transmission, geometricNormal);

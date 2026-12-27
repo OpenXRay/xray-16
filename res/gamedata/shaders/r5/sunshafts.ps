@@ -1,0 +1,124 @@
+#define SM_6_0
+#include "common.h"
+#include "shared/vsm_sample.h"
+
+Texture2D<float> g_Depth : register(t0);
+Texture2D<float4> g_History : register(t1);
+
+cbuffer SunShaftParams : register(b4)
+{
+    float g_SunShaftIntensity;
+    float g_MaxRayDist;
+    uint g_SampleCount;
+    uint g_Flags;
+    uint g_FrameIndex;
+    uint g_HistoryValid;
+    float2 g_HalfInvSize;
+    float4x4 g_InvViewProj;
+    float4x4 g_PrevViewProj;
+};
+
+struct PS_INPUT
+{
+    float4 position : SV_POSITION;
+    float2 texcoord : TEXCOORD0;
+};
+
+float3 RayDirFromUV(float2 uv)
+{
+    float2 ndc = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    // Use unjittered InvViewProj so shaft rays stay 100% stable across MetalFX jitter phases
+    float4 world = mul(g_InvViewProj, float4(ndc, 0.5, 1.0));
+    return normalize(world.xyz / max(world.w, 1e-6) - eye_position);
+}
+
+float SunShaftIGN(float2 pixel, uint frameIndex)
+{
+    float baseIgn = frac(52.9829189 * frac(dot(pixel, float2(0.06711056, 0.00583715))));
+    // Golden-ratio quasirandom temporal offset converges 2x faster than linear phase stepping
+    return frac(baseIgn + float(frameIndex & 15u) * 0.61803399);
+}
+
+float4 main(PS_INPUT input) : SV_Target0
+{
+    bool vsmActive = (g_Flags & 1u) != 0u;
+    bool vsmDyn = (g_Flags & 2u) != 0u;
+    float elevFade = saturate(-L_sun_dir_w.y * 8.0);
+    float sunPeak = max(L_sun_color.r, max(L_sun_color.g, L_sun_color.b));
+    if (!vsmActive || g_SunShaftIntensity <= 0.0001 || elevFade <= 0.001 || sunPeak <= 0.001)
+        return float4(0.0, 0.0, 0.0, g_MaxRayDist);
+
+    float3 rayDir = RayDirFromUV(input.texcoord);
+    int2 maxPx = int2(screen_res.xy) - 1;
+    int2 basePx = clamp(int2(input.position.xy) * 2, int2(0, 0), maxPx);
+    // Take farthest Reverse-Z depth across the 2x2 full-res block so MetalFX sub-pixel jitter on grass doesn't flicker rays
+    float d00 = g_Depth.Load(int3(basePx, 0));
+    float d10 = g_Depth.Load(int3(min(basePx + int2(1, 0), maxPx), 0));
+    float d01 = g_Depth.Load(int3(min(basePx + int2(0, 1), maxPx), 0));
+    float d11 = g_Depth.Load(int3(min(basePx + int2(1, 1), maxPx), 0));
+    float depth = min(min(d00, d10), min(d01, d11));
+
+    float rayEnd = g_MaxRayDist;
+    if (depth > 0.0)
+    {
+        float3 hitPos = reconstruct_world_pos(float2(basePx) + 1.0, depth);
+        rayEnd = min(length(hitPos - eye_position), g_MaxRayDist);
+    }
+
+    uint sampleCount = clamp(g_SampleCount, 12u, 40u);
+    float jitter = SunShaftIGN(input.position.xy, g_FrameIndex);
+    float startDist = 0.35;
+
+    float accum = 0.0;
+    if (rayEnd > startDist)
+    {
+        float invN = 1.0 / float(sampleCount);
+        for (uint i = 0u; i < sampleCount; ++i)
+        {
+            float t = (float(i) + jitter) * invN;
+            float dist = lerp(startDist, rayEnd, t);
+            float3 wp = eye_position + rayDir * dist;
+            accum += SampleVSMWorld(wp, vsmActive, vsmDyn);
+        }
+        accum *= invN;
+    }
+
+    float distWeight = depth <= 0.0 ? 1.0 : saturate(rayEnd / 12.0);
+    float3 sunDir = normalize(-L_sun_dir_w);
+    float sunDot = dot(rayDir, sunDir);
+    // Original R4/OGL accum_volumetric_sun angular curve with subtle forward scatter & soft HDR sun tint
+    float fSaturation = 0.80 * (0.5 * sunDot + 0.5) + 0.20;
+    float mieBoost = 1.0 + 0.35 * pow(saturate(sunDot), 4.0);
+    float3 sunTint = L_sun_color / (1.0 + sunPeak * 0.45);
+
+    float shaftStrength = accum * g_SunShaftIntensity * distWeight * fSaturation * mieBoost * elevFade * 0.36;
+    float3 curColor = max(shaftStrength, 0.0) * sunTint;
+
+    if (g_HistoryValid != 0u)
+    {
+        // Reproject mid-ray world point with unjittered PrevViewProj so temporal accumulation eliminates step noise
+        float3 repWorld = eye_position + rayDir * min(rayEnd * 0.65, 55.0);
+        float4 prevClip = mul(g_PrevViewProj, float4(repWorld, 1.0));
+        if (prevClip.w > 0.0)
+        {
+            float2 prevUV = (prevClip.xy / prevClip.w) * float2(0.5, -0.5) + 0.5;
+            if (all(prevUV >= 0.0) && all(prevUV <= 1.0))
+            {
+                float4 hist = g_History.SampleLevel(smp_rtlinear, prevUV, 0);
+                float depthTol = max(rayEnd * 0.12, 1.5);
+                if (abs(hist.a - rayEnd) <= depthTol)
+                {
+                    float motionPx = length((prevUV - input.texcoord) / max(g_HalfInvSize, float2(1e-5, 1e-5)));
+                    float lumCur = max(curColor.r, max(curColor.g, curColor.b));
+                    float lumHist = max(hist.r, max(hist.g, hist.b));
+                    float lumJump = abs(lumCur - lumHist) / max(max(lumCur, lumHist), 0.05);
+                    float blend = lerp(0.14, 0.62, saturate(motionPx / 10.0));
+                    blend = max(blend, saturate(lumJump - 0.35) * 0.65);
+                    curColor = lerp(hist.rgb, curColor, blend);
+                }
+            }
+        }
+    }
+
+    return float4(curColor, rayEnd);
+}

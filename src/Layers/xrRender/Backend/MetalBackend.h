@@ -53,6 +53,7 @@ public:
     u32 GetBackBufferCount() const override { return 3; }
     std::pair<u32, u32> GetBackBufferSize() const override;
     void Present(bool vsync) override;
+    void SetPresentFollowup(nvrhi::ITexture* texture) override;
     void ResizeSwapChain(u32 width, u32 height) override;
     bool SetHDROutput(bool enabled) override;
     DisplayOutput GetDisplayOutput() const override;

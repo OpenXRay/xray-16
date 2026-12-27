@@ -24,8 +24,8 @@
 	url = https://github.com/pattonkan/sse2rvv.git
 [submodule "Externals/nvrhi"]
 	path = Externals/nvrhi
-	url = https://github.com/OpenXRay/NVRHI.git
-	branch = xray
+	url = https://github.com/FoxConED/NVRHI.git
+	branch = foxconed/feat/render-parity
 [submodule "Externals/DirectX-Headers"]
 	path = Externals/DirectX-Headers
 	url = https://github.com/microsoft/DirectX-Headers.git

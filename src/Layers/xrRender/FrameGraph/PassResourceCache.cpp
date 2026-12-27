@@ -500,12 +500,22 @@ nvrhi::FramebufferHandle PassResourceCache::GetOrCreateFramebuffer(
     key = HashFramebufferAttachment(key, desc.depthAttachment);
     key = HashFramebufferAttachment(key, desc.shadingRateAttachment);
 
+    const nvrhi::FramebufferInfoEx expectedInfo(desc);
     const auto range = m_framebuffers.equal_range(key);
-    for (auto it = range.first; it != range.second; ++it) {
+    for (auto it = range.first; it != range.second; ) {
         if (FramebufferDescsEqual(desc, it->second->getDesc())) {
-            m_stats.framebufferHits++;
-            return it->second;
+            const auto& cachedInfo = it->second->getFramebufferInfo();
+            if (static_cast<const nvrhi::FramebufferInfo&>(cachedInfo) == expectedInfo &&
+                cachedInfo.width == expectedInfo.width &&
+                cachedInfo.height == expectedInfo.height &&
+                cachedInfo.arraySize == expectedInfo.arraySize) {
+                m_stats.framebufferHits++;
+                return it->second;
+            }
+            it = m_framebuffers.erase(it);
+            continue;
         }
+        ++it;
     }
 
     m_stats.framebufferMisses++;

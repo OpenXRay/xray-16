@@ -219,6 +219,48 @@ private:
     xr_set<nvrhi::ITexture*> m_textures;
 };
 
+class RTOmmBatch
+{
+public:
+    u32 buildIndex = 0;
+    u32 geomIndex = 0;
+    u32 startIndex = 0;
+    s32 baseVertex = 0;
+    u32 triangleCount = 0;
+    u32 materialID = 0;
+    u32 ommBaseTriangle = 0;
+    nvrhi::rt::OpacityMicromapUsageCount usageCount = {};
+};
+
+struct RTOmmBatchGPU
+{
+    u32 startIndex;
+    s32 baseVertex;
+    u32 triangleCount;
+    u32 materialID;
+    u32 ommBaseTriangle;
+    u32 pad0;
+    u32 pad1;
+    u32 pad2;
+};
+static_assert(sizeof(RTOmmBatchGPU) == 32);
+
+struct RTOmmWorkItem
+{
+    u32 batchIndex;
+    u32 localTriOffset;
+};
+static_assert(sizeof(RTOmmWorkItem) == 8);
+
+struct RTOmmBakeCB
+{
+    u32 workItemCount;
+    u32 pad0;
+    u32 pad1;
+    u32 pad2;
+};
+static_assert(sizeof(RTOmmBakeCB) == 16);
+
 class RTStaticGeometry
 {
 public:
@@ -231,6 +273,19 @@ public:
     xr_vector<RTBatchSource> batchSources;
     RTBatchCounts counts;
     RTTextureBindings textures;
+    // Hardware Opacity Micromap (VK_EXT_opacity_micromap) for static alpha-tested foliage
+    nvrhi::rt::OpacityMicromapHandle omm;
+    nvrhi::rt::OpacityMicromapDesc ommDesc;
+    nvrhi::BufferHandle ommInputData;
+    nvrhi::BufferHandle ommDescs;
+    nvrhi::BufferHandle ommIndices;
+    nvrhi::BufferHandle ommBatchBuffer;
+    nvrhi::BufferHandle ommWorkBuffer;
+    xr_vector<RTOmmBatch> ommBatches;
+    xr_vector<RTOmmBatchGPU> ommBatchesGPU;
+    xr_vector<RTOmmWorkItem> ommWorkItems;
+    u32 ommTriangleCount = 0;
+    bool ommBuilt = false;
     bool emptySource = false;
     bool recorded = false;
     bool failed = false;
@@ -459,6 +514,10 @@ public:
 private:
     static void HashSceneData(u64& signature, const void* data, size_t size);
     static bool IsOpaqueMaterialForRT(u32 materialID, bool terrain);
+    static bool IsOmmCandidateMaterial(u32 materialID, bool terrain);
+    bool InitOmmBakePipeline();
+    void BakeStaticOpacityMicromaps(const RTBuildPassData& data, const framegraph::FrameGraph& graph,
+        nvrhi::ICommandList* commandList);
     static bool AccelStructShapeMatches(const nvrhi::rt::AccelStructDesc& cached,
         const nvrhi::rt::AccelStructDesc& requested);
     static bool AccelStructUpdateMatches(const nvrhi::rt::AccelStructDesc& cached,
@@ -505,6 +564,7 @@ private:
 
     RenderDevice* m_device = nullptr;
     bool m_rtSupported = false;
+    bool m_ommSupported = false;
     bool m_inPlaceUpdates = false;
     bool m_compaction = false;
     std::shared_ptr<RTStaticGeometry> m_staticGeometry;
@@ -547,5 +607,9 @@ private:
     static nvrhi::BindingLayoutHandle s_billboardSourceLayout;
     static BufferHandle s_billboardCB;
     static bool s_billboardAttempted;
+    static nvrhi::ComputePipelineHandle s_ommPipeline;
+    static nvrhi::BindingLayoutHandle s_ommLayout;
+    static nvrhi::IBuffer* s_ommCB;
+    static bool s_ommAttempted;
 };
 }

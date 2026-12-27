@@ -1,4 +1,5 @@
 #define RT_WORLD_CACHE 1
+#define RTGI_FAST_TRACE 1
 #define BINDLESS_NO_IMPLICIT_GRAD
 #include "bindless_common.h"
 #include "rtgi_trace_common.h"
@@ -44,6 +45,7 @@ uint4 RTGITracePixel(uint2 pixel)
 
     RTSceneParams scene = RTGIBuildRawScene(pixel);
     RTIntegratorSettings settings = RTGIBuildRawSettings(primary);
+    settings.requestedBounces = settings.maxBounces;
     if (RTWorldCacheEnabled())
     {
         settings.cacheBounce = g_WorldCacheBounce;
@@ -67,7 +69,7 @@ uint4 RTGITracePixel(uint2 pixel)
     return cacheEvents;
 }
 
-[numthreads(8, 8, 1)]
+[numthreads(8, 4, 1)]
 void main(uint3 dispatchID : SV_DispatchThreadID)
 {
     uint2 pixel = dispatchID.xy;

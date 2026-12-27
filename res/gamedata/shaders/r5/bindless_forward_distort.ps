@@ -1,6 +1,9 @@
 #define SM_6_0
 #include "common.h"
 #include "bindless_common.h"
+#include "shared/water_common.h"
+
+Texture2D<float> g_SceneDepth : register(t11);
 
 struct PS_INPUT
 {
@@ -18,11 +21,47 @@ struct PS_INPUT
 float4 main(PS_INPUT input) : SV_Target0
 {
     MaterialData mat = g_Materials[input.materialID];
+    float sourceViewZ = dot(input.worldPos - eye_position, camera_direction.xyz);
+
+    if ((mat.flags & MAT_FLAG_WATER) != 0u)
+    {
+        float4 t_base = SampleDiffuse(mat, input.texcoord);
+        float tSlow = timers.x * 0.1;
+        float2 tdist0 = WaterMoveTC(input.texcoord * W_DISTORT_BASE_TILE_0, input.worldPos.xz, W_DISTORT_AMP_0, tSlow);
+        float2 tdist1 = WaterMoveTC(input.texcoord * W_DISTORT_BASE_TILE_1, input.worldPos.xz, W_DISTORT_AMP_1, tSlow);
+
+        float2 d0 = g_VariantTextures[input.materialID].tex[0] != INVALID_TEXTURE_INDEX
+            ? SampleVariantTexture(input.materialID, 0u, tdist0).xy : float2(0.5, 0.5);
+        float2 d1 = g_VariantTextures[input.materialID].tex[0] != INVALID_TEXTURE_INDEX
+            ? SampleVariantTexture(input.materialID, 0u, tdist1).xy : float2(0.5, 0.5);
+        float2 distort = (d0 + d1) * 0.5;
+        float2 faded = lerp(distort, float2(0.5, 0.5), t_base.a);
+
+        float alphaDistort = 1.0;
+        if ((mat.flags & MAT_FLAG_SOFT_WATER) != 0u && water_params.z > 0.5)
+        {
+            float sceneDepth = g_SceneDepth.Load(int3(int2(input.position.xy), 0));
+            float bottomViewZ = sourceViewZ + 20.0;
+            if (sceneDepth > 0.0)
+            {
+                float3 bottomPos = reconstruct_world_pos(input.position.xy, sceneDepth);
+                bottomViewZ = max(dot(bottomPos - eye_position, camera_direction.xyz), sourceViewZ);
+            }
+            float waterDepth = max(bottomViewZ - sourceViewZ, 0.0);
+            alphaDistort = saturate(5.0 * waterDepth);
+            faded = lerp(float2(0.5, 0.5), faded, alphaDistort);
+        }
+
+        // OGL waterd.ps: POWER = 0.5, output offset in distortion buffer format
+        float2 offset = (faded - 0.5) * 0.5 * def_distort;
+        float intensity = 0.5 * alphaDistort;
+        return float4(offset, sourceViewZ * intensity, intensity);
+    }
+
     float4 distort = g_VariantTextures[input.materialID].tex[0] != INVALID_TEXTURE_INDEX
         ? SampleVariantTexture(input.materialID, 0u, input.texcoord)
         : SampleDiffuse(mat, input.texcoord);
     float intensity = distort.a * saturate(input.fade);
     float2 offset = (distort.xy - 0.5) * def_distort * intensity;
-    float sourceViewZ = dot(input.worldPos - eye_position, camera_direction.xyz);
     return float4(offset, sourceViewZ * intensity, intensity);
 }

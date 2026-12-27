@@ -132,4 +132,28 @@
 	<string id="ukr">
 		<text>Украинский (Ukrainian)</text>
 	</string>
+	<string id="ui_mm_hdr_output">
+		<text>HDR вывод</text>
+	</string>
+	<string id="ui_mm_hdr_paper_white">
+		<text>HDR яркость SDR</text>
+	</string>
+	<string id="ui_mm_hdr_peak">
+		<text>HDR пик (0=авто)</text>
+	</string>
+	<string id="ui_mm_tonemap">
+		<text>Тонмаппинг</text>
+	</string>
+	<string id="none">
+		<text>Нет</text>
+	</string>
+	<string id="neutral">
+		<text>Neutral</text>
+	</string>
+	<string id="agx">
+		<text>AgX</text>
+	</string>
+	<string id="aces">
+		<text>ACES</text>
+	</string>
 </string_table>

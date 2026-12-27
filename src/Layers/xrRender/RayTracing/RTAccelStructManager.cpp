@@ -18,6 +18,7 @@
 #include "Layers/xrRender/SkeletonCustom.h"
 #include "Layers/xrRender/FGDetailManager.h"
 #include "Layers/xrRender/ResourceManager/FGResourceManager.h"
+#include "Layers/xrRender/xrRender_console.h"
 #include "xrEngine/IRenderBackend.h"
 #include <nvrhi/utils.h>
 #include <tuple>
@@ -37,6 +38,9 @@ nvrhi::ComputePipelineHandle RTAccelStructManager::s_billboardPipeline;
 nvrhi::BindingLayoutHandle RTAccelStructManager::s_billboardLayout;
 nvrhi::BindingLayoutHandle RTAccelStructManager::s_billboardSourceLayout;
 BufferHandle RTAccelStructManager::s_billboardCB;
+nvrhi::ComputePipelineHandle RTAccelStructManager::s_ommPipeline;
+nvrhi::BindingLayoutHandle RTAccelStructManager::s_ommLayout;
+nvrhi::IBuffer* RTAccelStructManager::s_ommCB = nullptr;
 
 RTTextureBindings::RTTextureBindings() = default;
 
@@ -284,6 +288,7 @@ static nvrhi::rt::InstanceDesc RTInstance(nvrhi::rt::IAccelStruct* blas,
 bool RTAccelStructManager::s_skinAttempted = false;
 bool RTAccelStructManager::s_grassAttempted = false;
 bool RTAccelStructManager::s_billboardAttempted = false;
+bool RTAccelStructManager::s_ommAttempted = false;
 
 static constexpr u64 RT_IDENTITY_SEED = 14695981039346656037ull;
 static constexpr u64 RT_IDENTITY_DOMAIN = 1ull;
@@ -345,6 +350,27 @@ bool RTAccelStructManager::IsOpaqueMaterialForRT(u32 materialID, bool terrain)
     const auto* variant = bindless::VariantBuffer::Instance().Get(material->shaderVariant);
     if (!variant)
         return false;
+    return (variant->flags & rejectedVariantFlags) == 0;
+}
+
+bool RTAccelStructManager::IsOmmCandidateMaterial(u32 materialID, bool terrain)
+{
+    if (terrain)
+        return false;
+    const auto* material = bindless::MaterialBuffer::Instance().GetMaterial(materialID);
+    if (!material)
+        return false;
+    if ((material->flags & bindless::MAT_FLAG_ALPHA_TEST) == 0)
+        return false;
+    if ((material->flags & (bindless::MAT_FLAG_ALPHA_BLEND | bindless::MAT_FLAG_WATER)) != 0)
+        return false;
+    if (material->diffuseIndex == bindless::INVALID_TEXTURE_INDEX)
+        return false;
+    const auto* variant = bindless::VariantBuffer::Instance().Get(material->shaderVariant);
+    if (!variant)
+        return false;
+    constexpr u32 rejectedVariantFlags = bindless::VARIANT_FLAG_NO_SHADOW |
+        bindless::VARIANT_FLAG_ADDITIVE_EMISSION;
     return (variant->flags & rejectedVariantFlags) == 0;
 }
 
@@ -418,6 +444,7 @@ void RTAccelStructManager::Initialize(RenderDevice* device)
     auto* native = device->GetNVRHIDevice();
     m_rtSupported = native->queryFeatureSupport(nvrhi::Feature::RayTracingAccelStruct) &&
         native->queryFeatureSupport(nvrhi::Feature::RayQuery);
+    m_ommSupported = m_rtSupported && native->queryFeatureSupport(nvrhi::Feature::RayTracingOpacityMicromap);
     const auto* backend = device->GetBackend();
     m_inPlaceUpdates = m_rtSupported && backend && backend->GetCapabilities().rayTracingUpdates;
     m_compaction = m_rtSupported && backend && backend->GetCapabilities().rayTracingCompaction;
@@ -469,6 +496,10 @@ void RTAccelStructManager::InvalidateShaderPipelines()
     s_skinAttempted = false;
     s_grassAttempted = false;
     s_billboardAttempted = false;
+    s_ommPipeline = nullptr;
+    s_ommLayout = nullptr;
+    s_ommCB = nullptr;
+    s_ommAttempted = false;
 }
 
 bool RTAccelStructManager::IsSceneReady(const RTSceneGeneration& scene) const
@@ -664,6 +695,8 @@ void RTAccelStructManager::HashSceneData(u64& signature, const void* data, size_
 u64 RTAccelStructManager::ComputeStaticSignature(const GPUCullingManager* gpu)
 {
     u64 signature = 14695981039346656037ull;
+    const u8 ommActive = (m_ommSupported && ps_r_rt_foliage_opacity == 2) ? 1u : 0u;
+    HashSceneData(signature, &ommActive, sizeof(ommActive));
     const auto* vertices = gpu->GetRTVertexBuffer();
     const auto* indices = gpu->GetRTIndexBuffer();
     HashSceneData(signature, &vertices, sizeof(vertices));
@@ -870,7 +903,10 @@ RTPoseSignature RTAccelStructManager::ComputePoseSignature(const GPUCullingManag
     result.refresh = motion;
     const auto frame = detail ? detail->GetCompletedRayVisibilityFrame() : nullptr;
     if (frame && frame->source && frame->statsReady && RTGrassWaves(*frame))
-        HashSceneData(result.refresh, &Device.fTimeGlobal, sizeof(Device.fTimeGlobal));
+    {
+        const u32 grassWaveTick = static_cast<u32>(Device.fTimeGlobal * 20.0f);
+        HashSceneData(result.refresh, &grassWaveTick, sizeof(grassWaveTick));
+    }
     return result;
 }
 
@@ -933,29 +969,42 @@ void RTAccelStructManager::PrepareStatic(GPUCullingManager* gpu)
     const auto& staticArgs = gpu->GetStaticDrawArgsData();
     const auto& staticInstances = gpu->GetStaticInstanceData();
     const auto& staticCounts = gpu->GetStaticBatchVertexCounts();
+    const auto& staticCenters = gpu->GetStaticBatchCenters();
     const auto& staticMaterials = gpu->GetStaticMaterialIDData();
     const auto& staticIdentities = gpu->GetStaticInstanceIdentities();
     const auto& terrainArgs = gpu->GetTerrainDrawArgsData();
     const auto& terrainInstances = gpu->GetTerrainInstanceData();
+    const auto& terrainKeys = gpu->GetTerrainBatchKeys();
+    const auto& terrainCenters = gpu->GetTerrainBatchCenters();
     const auto& terrainMaterials = gpu->GetTerrainMaterialIDData();
     const auto& terrainIdentities = gpu->GetTerrainInstanceIdentities();
     const auto& transparentArgs = gpu->GetTransparentDrawArgsData();
     const auto& transparentInstances = gpu->GetTransparentInstanceData();
+    const auto& transparentCounts = gpu->GetTransparentBatchVertexCounts();
+    const auto& transparentCenters = gpu->GetTransparentBatchCenters();
     const auto& transparentMaterials = gpu->GetTransparentMaterialIDData();
     const auto& transparentIdentities = gpu->GetTransparentInstanceIdentities();
     R_ASSERT(staticArgs.size() == staticInstances.size());
     R_ASSERT(staticArgs.size() == staticCounts.size());
+    R_ASSERT(staticArgs.size() == staticCenters.size());
     R_ASSERT(staticArgs.size() == staticMaterials.size());
     R_ASSERT(staticArgs.size() == staticIdentities.size());
     R_ASSERT(terrainArgs.size() == terrainInstances.size());
+    R_ASSERT(terrainArgs.size() == terrainKeys.size());
+    R_ASSERT(terrainArgs.size() == terrainCenters.size());
     R_ASSERT(terrainArgs.size() == terrainMaterials.size());
     R_ASSERT(terrainArgs.size() == terrainIdentities.size());
     R_ASSERT(transparentArgs.size() == transparentInstances.size());
+    R_ASSERT(transparentArgs.size() == transparentCounts.size());
+    R_ASSERT(transparentArgs.size() == transparentCenters.size());
     R_ASSERT(transparentArgs.size() == transparentMaterials.size());
     R_ASSERT(transparentArgs.size() == transparentIdentities.size());
     auto* device = m_device->GetNVRHIDevice();
+    const bool useOmm = m_ommSupported && ps_r_rt_foliage_opacity == 2 && !emptySource;
+    xr_vector<u32> instanceBuildIndices;
     xr_map<std::tuple<u32, s32, u32, u32, bool>, u32> unique;
     auto resolveBatch = [&](const IndirectDrawArgs& args, u32 index, const xr_vector<u32>* batchCounts,
+        const xr_vector<ClusterMeshKey>* batchKeys,
         u32& startIndex, s32& baseVertex, u32& indexCount, u32& vertices)
     {
         indexCount = args.indexCountPerInstance;
@@ -970,51 +1019,90 @@ void RTAccelStructManager::PrepareStatic(GPUCullingManager* gpu)
         const u32 base = u32(baseVertex);
         if (base >= gpu->GetRTVertexCount() || u64(startIndex) + indexCount > gpu->GetRTIndexCount())
             return false;
-        vertices = batchCounts ? (*batchCounts)[index] : gpu->GetRTVertexCount() - base;
+        if (batchCounts && (*batchCounts)[index] > 0)
+            vertices = (*batchCounts)[index];
+        else if (batchKeys && (*batchKeys)[index].vertexCount > 0)
+            vertices = (*batchKeys)[index].vertexCount;
+        else
+            vertices = gpu->GetRTVertexCount() - base;
         if (u64(base) + vertices > gpu->GetRTVertexCount())
             return false;
         return true;
     };
     auto appendSharedBatches = [&](const char* name, u32 arrayIndex, const xr_vector<IndirectDrawArgs>& args,
         const xr_vector<u32>& materials, const xr_vector<GPUInstanceData>& instances,
-        const xr_vector<u32>* batchCounts)
+        const xr_vector<Fvector>& centers,
+        const xr_vector<u32>* batchCounts, const xr_vector<ClusterMeshKey>* batchKeys, int opaqueFilter = -1)
     {
-        RTGeometryBuild shared;
-        shared.desc.debugName = name;
-        shared.desc.buildFlags = StaticBuildFlags();
-        const u32 firstBatch = u32(geometry->batches.size());
-        bool opaque = true;
+        constexpr float kStaticRTCellSize = 48.0f;
+        const float invCell = 1.0f / kStaticRTCellSize;
+        xr_map<std::tuple<s32, s32, s32>, xr_vector<u32>> cells;
         for (u32 i = 0; i < args.size(); ++i)
         {
             if (!IsIdentityWorld(instances[i].world))
                 continue;
+            const bool batchOpaque = IsOpaqueMaterialForRT(materials[i], arrayIndex == RT_SOURCE_TERRAIN);
+            if (opaqueFilter >= 0 && batchOpaque != (opaqueFilter != 0))
+                continue;
             u32 startIndex = 0, indexCount = 0, vertices = 0;
             s32 baseVertex = 0;
-            if (!resolveBatch(args[i], i, batchCounts, startIndex, baseVertex, indexCount, vertices))
+            if (!resolveBatch(args[i], i, batchCounts, batchKeys, startIndex, baseVertex, indexCount, vertices))
                 continue;
-            const bool batchOpaque = IsOpaqueMaterialForRT(materials[i], arrayIndex == RT_SOURCE_TERRAIN);
-            shared.desc.addBottomLevelGeometry(RTTriangles(geometry->vertices, geometry->indices,
-                GPUCullingManager::RT_VERTEX_STRIDE, u32(baseVertex), vertices, startIndex, indexCount, batchOpaque));
-            opaque = opaque && batchOpaque;
-            geometry->batches.push_back({ materials[i], startIndex, baseVertex, indexCount });
-            geometry->batchSources.push_back({ arrayIndex, i });
+            const Fvector& c = centers[i];
+            const auto cell = std::make_tuple(
+                std::isfinite(c.x) ? s32(floorf(c.x * invCell)) : 0,
+                std::isfinite(c.y) ? s32(floorf(c.y * invCell)) : 0,
+                std::isfinite(c.z) ? s32(floorf(c.z * invCell)) : 0);
+            cells[cell].push_back(i);
         }
-        if (geometry->batches.size() == firstBatch)
-            return;
-        shared.handle = device->createAccelStruct(shared.desc);
-        if (!shared.handle)
+        for (const auto& [cellKey, indices] : cells)
         {
-            geometry->failed = true;
-            return;
+            RTGeometryBuild shared;
+            shared.desc.debugName = name;
+            shared.desc.buildFlags = StaticBuildFlags();
+            const u32 buildIndex = u32(geometry->builds.size());
+            const u32 firstBatch = u32(geometry->batches.size());
+            bool opaque = true;
+            for (u32 i : indices)
+            {
+                const bool batchOpaque = IsOpaqueMaterialForRT(materials[i], arrayIndex == RT_SOURCE_TERRAIN);
+                u32 startIndex = 0, indexCount = 0, vertices = 0;
+                s32 baseVertex = 0;
+                if (!resolveBatch(args[i], i, batchCounts, batchKeys, startIndex, baseVertex, indexCount, vertices))
+                    continue;
+                const u32 geomIndex = u32(shared.desc.bottomLevelGeometries.size());
+                shared.desc.addBottomLevelGeometry(RTTriangles(geometry->vertices, geometry->indices,
+                    GPUCullingManager::RT_VERTEX_STRIDE, u32(baseVertex), vertices, startIndex, indexCount, batchOpaque));
+                if (useOmm && !batchOpaque && IsOmmCandidateMaterial(materials[i], arrayIndex == RT_SOURCE_TERRAIN) && indexCount >= 3)
+                {
+                    RTOmmBatch ommBatch;
+                    ommBatch.buildIndex = buildIndex;
+                    ommBatch.geomIndex = geomIndex;
+                    ommBatch.startIndex = startIndex;
+                    ommBatch.baseVertex = baseVertex;
+                    ommBatch.triangleCount = indexCount / 3;
+                    ommBatch.materialID = materials[i];
+                    ommBatch.ommBaseTriangle = geometry->ommTriangleCount;
+                    ommBatch.usageCount = { ommBatch.triangleCount, 1u, nvrhi::rt::OpacityMicromapFormat::OC1_4_State };
+                    geometry->ommTriangleCount += ommBatch.triangleCount;
+                    geometry->ommBatches.push_back(ommBatch);
+                }
+                opaque = opaque && batchOpaque;
+                geometry->batches.push_back({ materials[i], startIndex, baseVertex, indexCount });
+                geometry->batchSources.push_back({ arrayIndex, i });
+            }
+            if (geometry->batches.size() == firstBatch)
+                continue;
+            geometry->instances.push_back(
+                RTInstance(nullptr, firstBatch, RTBatchTransformOf(Fidentity), opaque, RT_MASK_WORLD | RT_MASK_STATIC));
+            instanceBuildIndices.push_back(buildIndex);
+            geometry->instanceBatches.push_back(-1);
+            geometry->builds.push_back(std::move(shared));
         }
-        geometry->instances.push_back(
-            RTInstance(shared.handle, firstBatch, RTBatchTransformOf(Fidentity), opaque, RT_MASK_WORLD | RT_MASK_STATIC));
-        geometry->instanceBatches.push_back(-1);
-        geometry->builds.push_back(std::move(shared));
     };
     auto appendInstanceBatches = [&](u32 arrayIndex, const xr_vector<IndirectDrawArgs>& args,
         const xr_vector<u32>& materials, const xr_vector<GPUInstanceData>& instances,
-        const xr_vector<u32>* batchCounts)
+        const xr_vector<u32>* batchCounts, const xr_vector<ClusterMeshKey>* batchKeys)
     {
         for (u32 i = 0; i < args.size(); ++i)
         {
@@ -1022,9 +1110,10 @@ void RTAccelStructManager::PrepareStatic(GPUCullingManager* gpu)
                 continue;
             u32 startIndex = 0, indexCount = 0, vertices = 0;
             s32 baseVertex = 0;
-            if (!resolveBatch(args[i], i, batchCounts, startIndex, baseVertex, indexCount, vertices))
+            if (!resolveBatch(args[i], i, batchCounts, batchKeys, startIndex, baseVertex, indexCount, vertices))
                 continue;
             const bool batchOpaque = IsOpaqueMaterialForRT(materials[i], arrayIndex == RT_SOURCE_TERRAIN);
+            const bool ommCand = useOmm && !batchOpaque && IsOmmCandidateMaterial(materials[i], arrayIndex == RT_SOURCE_TERRAIN) && indexCount >= 3;
             const auto key = std::make_tuple(startIndex, baseVertex, indexCount, vertices, batchOpaque);
             auto found = unique.find(key);
             u32 buildIndex;
@@ -1035,41 +1124,147 @@ void RTAccelStructManager::PrepareStatic(GPUCullingManager* gpu)
                 build.desc.buildFlags = StaticBuildFlags();
                 build.desc.addBottomLevelGeometry(RTTriangles(geometry->vertices, geometry->indices,
                     GPUCullingManager::RT_VERTEX_STRIDE, u32(baseVertex), vertices, startIndex, indexCount, batchOpaque));
-                build.handle = device->createAccelStruct(build.desc);
-                if (!build.handle)
-                {
-                    geometry->failed = true;
-                    return;
-                }
                 buildIndex = u32(geometry->builds.size());
+                if (ommCand)
+                {
+                    RTOmmBatch ommBatch;
+                    ommBatch.buildIndex = buildIndex;
+                    ommBatch.geomIndex = 0;
+                    ommBatch.startIndex = startIndex;
+                    ommBatch.baseVertex = baseVertex;
+                    ommBatch.triangleCount = indexCount / 3;
+                    ommBatch.materialID = materials[i];
+                    ommBatch.ommBaseTriangle = geometry->ommTriangleCount;
+                    ommBatch.usageCount = { ommBatch.triangleCount, 1u, nvrhi::rt::OpacityMicromapFormat::OC1_4_State };
+                    geometry->ommTriangleCount += ommBatch.triangleCount;
+                    geometry->ommBatches.push_back(ommBatch);
+                }
                 geometry->builds.push_back(std::move(build));
                 unique.emplace(key, buildIndex);
             }
             else
                 buildIndex = found->second;
             const u32 batchIndex = u32(geometry->batches.size());
-            geometry->instances.push_back(RTInstance(geometry->builds[buildIndex].handle,
+            geometry->instances.push_back(RTInstance(nullptr,
                 batchIndex, RTBatchTransformOf(Fidentity), batchOpaque, RT_MASK_WORLD | RT_MASK_STATIC));
+            instanceBuildIndices.push_back(buildIndex);
             geometry->instanceBatches.push_back(s32(batchIndex));
             geometry->batches.push_back({ materials[i], startIndex, baseVertex, indexCount });
             geometry->batchSources.push_back({ arrayIndex, i });
         }
     };
     const u32 identityStaticFirst = u32(geometry->batches.size());
-    appendSharedBatches("RT_IdentityBLAS", RT_SOURCE_STATIC, staticArgs, staticMaterials, staticInstances, &staticCounts);
+    appendSharedBatches("RT_IdentityOpaqueBLAS", RT_SOURCE_STATIC, staticArgs, staticMaterials, staticInstances, staticCenters, &staticCounts, nullptr, 1);
+    appendSharedBatches("RT_IdentityAlphaBLAS", RT_SOURCE_STATIC, staticArgs, staticMaterials, staticInstances, staticCenters, &staticCounts, nullptr, 0);
     geometry->counts.identityStatic = u32(geometry->batches.size()) - identityStaticFirst;
     const u32 terrainFirst = u32(geometry->batches.size());
-    appendSharedBatches("RT_TerrainBLAS", RT_SOURCE_TERRAIN, terrainArgs, terrainMaterials, terrainInstances, nullptr);
-    appendInstanceBatches(RT_SOURCE_TERRAIN, terrainArgs, terrainMaterials, terrainInstances, nullptr);
+    appendSharedBatches("RT_TerrainBLAS", RT_SOURCE_TERRAIN, terrainArgs, terrainMaterials, terrainInstances, terrainCenters, nullptr, &terrainKeys);
+    appendInstanceBatches(RT_SOURCE_TERRAIN, terrainArgs, terrainMaterials, terrainInstances, nullptr, &terrainKeys);
     geometry->counts.terrain = u32(geometry->batches.size()) - terrainFirst;
     const u32 transparentFirst = u32(geometry->batches.size());
     appendSharedBatches("RT_TransparentBLAS", RT_SOURCE_TRANSPARENT, transparentArgs, transparentMaterials,
-        transparentInstances, nullptr);
-    appendInstanceBatches(RT_SOURCE_TRANSPARENT, transparentArgs, transparentMaterials, transparentInstances, nullptr);
+        transparentInstances, transparentCenters, &transparentCounts, nullptr);
+    appendInstanceBatches(RT_SOURCE_TRANSPARENT, transparentArgs, transparentMaterials, transparentInstances, &transparentCounts, nullptr);
     geometry->counts.transparent = u32(geometry->batches.size()) - transparentFirst;
     const u32 instancedFirst = u32(geometry->batches.size());
-    appendInstanceBatches(RT_SOURCE_STATIC, staticArgs, staticMaterials, staticInstances, &staticCounts);
+    appendInstanceBatches(RT_SOURCE_STATIC, staticArgs, staticMaterials, staticInstances, &staticCounts, nullptr);
     geometry->counts.instancedTotal = u32(geometry->batches.size()) - instancedFirst;
+
+    // Create Hardware Opacity Micromap for all static alpha-tested foliage triangles BEFORE BLAS creation
+    Msg("* [RT] PrepareStatic: ommSupported=%d foliageMode=%d empty=%d builds=%u ommBatches=%u ommTris=%u",
+        int(m_ommSupported), ps_r_rt_foliage_opacity, int(emptySource), u32(geometry->builds.size()),
+        u32(geometry->ommBatches.size()), geometry->ommTriangleCount);
+    if (useOmm && geometry->ommTriangleCount > 0 && !geometry->ommBatches.empty() && InitOmmBakePipeline())
+    {
+        auto makeOmmBuf = [&](const char* dbgName, u64 bytes, u32 stride, bool uav, bool buildInput) -> nvrhi::BufferHandle
+        {
+            nvrhi::BufferDesc d;
+            d.debugName = dbgName;
+            d.byteSize = bytes;
+            d.structStride = stride;
+            d.canHaveUAVs = uav;
+            d.canHaveRawViews = uav;
+            d.isAccelStructBuildInput = buildInput;
+            d.initialState = uav ? nvrhi::ResourceStates::UnorderedAccess : nvrhi::ResourceStates::ShaderResource;
+            d.keepInitialState = true;
+            return device->createBuffer(d);
+        };
+        geometry->ommBatchesGPU.reserve(geometry->ommBatches.size());
+        for (u32 bIdx = 0; bIdx < geometry->ommBatches.size(); ++bIdx)
+        {
+            const auto& b = geometry->ommBatches[bIdx];
+            RTOmmBatchGPU gpuBatch = {};
+            gpuBatch.startIndex = b.startIndex;
+            gpuBatch.baseVertex = b.baseVertex;
+            gpuBatch.triangleCount = b.triangleCount;
+            gpuBatch.materialID = b.materialID;
+            gpuBatch.ommBaseTriangle = b.ommBaseTriangle;
+            geometry->ommBatchesGPU.push_back(gpuBatch);
+            for (u32 triOff = 0; triOff < b.triangleCount; triOff += 64u)
+                geometry->ommWorkItems.push_back({ bIdx, triOff });
+        }
+        geometry->ommInputData = makeOmmBuf("RT_OmmInputData", u64(geometry->ommTriangleCount) * sizeof(u32), sizeof(u32), true, true);
+        geometry->ommDescs = makeOmmBuf("RT_OmmDescs", u64(geometry->ommTriangleCount) * sizeof(u32) * 2u, sizeof(u32) * 2u, true, true);
+        geometry->ommIndices = makeOmmBuf("RT_OmmIndices", u64(geometry->ommTriangleCount) * sizeof(u32), sizeof(u32), true, true);
+        geometry->ommBatchBuffer = makeOmmBuf("RT_OmmBatches", u64(geometry->ommBatchesGPU.size()) * sizeof(RTOmmBatchGPU), sizeof(RTOmmBatchGPU), false, false);
+        geometry->ommWorkBuffer = makeOmmBuf("RT_OmmWorkItems", u64(geometry->ommWorkItems.size()) * sizeof(RTOmmWorkItem), sizeof(RTOmmWorkItem), false, false);
+
+        if (geometry->ommInputData && geometry->ommDescs && geometry->ommIndices &&
+            geometry->ommBatchBuffer && geometry->ommWorkBuffer)
+        {
+            geometry->ommDesc.setDebugName("RT_StaticFoliageOMM")
+                .setFlags(nvrhi::rt::OpacityMicromapBuildFlags::FastTrace)
+                .setCounts({ { geometry->ommTriangleCount, 1u, nvrhi::rt::OpacityMicromapFormat::OC1_4_State } })
+                .setInputBuffer(geometry->ommInputData)
+                .setInputBufferOffset(0)
+                .setPerOmmDescs(geometry->ommDescs)
+                .setPerOmmDescsOffset(0);
+            geometry->omm = device->createOpacityMicromap(geometry->ommDesc);
+        }
+        if (geometry->omm)
+        {
+            for (auto& b : geometry->ommBatches)
+            {
+                auto& tris = geometry->builds[b.buildIndex].desc.bottomLevelGeometries[b.geomIndex].geometryData.triangles;
+                tris.setOpacityMicromap(geometry->omm)
+                    .setOmmIndexBuffer(geometry->ommIndices)
+                    .setOmmIndexBufferOffset(u64(b.ommBaseTriangle) * sizeof(u32))
+                    .setOmmIndexFormat(nvrhi::Format::R32_UINT)
+                    .setPOmmUsageCounts(&b.usageCount)
+                    .setNumOmmUsageCounts(1);
+            }
+        }
+        else
+        {
+            Msg("! [RT] Hardware Opacity Micromap creation failed; falling back to stochastic foliage");
+            geometry->ommInputData = nullptr;
+            geometry->ommDescs = nullptr;
+            geometry->ommIndices = nullptr;
+            geometry->ommBatchBuffer = nullptr;
+            geometry->ommWorkBuffer = nullptr;
+            geometry->ommBatches.clear();
+            geometry->ommBatchesGPU.clear();
+            geometry->ommWorkItems.clear();
+            geometry->ommTriangleCount = 0;
+        }
+    }
+
+    for (auto& build : geometry->builds)
+    {
+        build.handle = device->createAccelStruct(build.desc);
+        if (!build.handle)
+        {
+            geometry->failed = true;
+            break;
+        }
+    }
+    if (!geometry->failed)
+    {
+        R_ASSERT(instanceBuildIndices.size() == geometry->instances.size());
+        for (size_t k = 0; k < geometry->instances.size(); ++k)
+            geometry->instances[k].setBLAS(geometry->builds[instanceBuildIndices[k]].handle);
+    }
+
     if (geometry->failed)
     {
         m_staticGeometry = std::move(geometry);
@@ -1218,7 +1413,7 @@ bool RTAccelStructManager::InitSkinningPipeline()
     desc.byteSize = sizeof(RTSkinningCB);
     desc.isConstantBuffer = true;
     desc.isVolatile = true;
-    desc.maxVersions = RenderDevice::BufferDesc::VOLATILE_CB_MAX_VERSIONS;
+    desc.maxVersions = 1024;
     s_skinCB = m_device->CreateBuffer(desc);
     s_skinLayout = cache.GetOrCreateBindingLayoutFromReflection(*shader.reflection, device);
     if (!s_skinLayout || !s_skinCB.IsValid() || !m_device->GetNativeBuffer(s_skinCB))
@@ -1452,8 +1647,12 @@ void RTAccelStructManager::PrepareSkin(RTSceneGeneration& scene, GPUCullingManag
                 pinned.push_back(job.build.get());
         }
     }
+    xr_map<u64, u32> seenSkinIDs;
     for (auto& job : scene.skinJobs)
     {
+        const u32 occurrence = seenSkinIDs[job.geometryID]++;
+        if (occurrence > 0)
+            job.geometryID = RTIdentity(job.geometryID, u64(occurrence));
         const bool jobOpaque = IsOpaqueMaterialForRT(job.materialID, false);
         nvrhi::rt::AccelStructDesc desc;
         desc.debugName = "RT_SkinBLAS";
@@ -1472,6 +1671,7 @@ void RTAccelStructManager::PrepareSkin(RTSceneGeneration& scene, GPUCullingManag
             return;
         }
         job.build = slot;
+        pinned.push_back(slot.get());
         scene.instances.push_back(RTInstance(slot->handle, batchIndex, identityTransform, jobOpaque, RT_MASK_WORLD));
     }
     if (!scene.hudSkinJobs.empty())
@@ -1554,7 +1754,7 @@ bool RTAccelStructManager::InitGrassPipeline(const FGDetailManager::InstanceGene
         desc.byteSize = sizeof(GrassRTCB);
         desc.isConstantBuffer = true;
         desc.isVolatile = true;
-        desc.maxVersions = RenderDevice::BufferDesc::VOLATILE_CB_MAX_VERSIONS;
+        desc.maxVersions = 1024;
         s_grassCB = m_device->CreateBuffer(desc);
     }
     s_grassLayout = cache.GetOrCreateBindingLayoutFromReflection(*shader.reflection, device);
@@ -1586,7 +1786,7 @@ bool RTAccelStructManager::InitBillboardPipeline(const FGDetailManager::Instance
         desc.byteSize = sizeof(BillboardRTCB);
         desc.isConstantBuffer = true;
         desc.isVolatile = true;
-        desc.maxVersions = RenderDevice::BufferDesc::VOLATILE_CB_MAX_VERSIONS;
+        desc.maxVersions = 1024;
         s_billboardCB = m_device->CreateBuffer(desc);
     }
     s_billboardLayout = cache.GetOrCreateBindingLayoutFromReflection(*shader.reflection, device);
@@ -2475,6 +2675,8 @@ void RTAccelStructManager::RegisterBuildPasses(framegraph::FrameGraph& graph, FG
             {
                 input(resources.vertices);
                 input(resources.indices);
+                if (scene->geometry->omm && !scene->geometry->ommBuilt)
+                    data.buffers.push_back(pb.read(resources.materials, ResourceState::ShaderResource));
                 sourceDeclared = true;
                 for (const auto& build : scene->geometry->builds)
                     output(build);
@@ -2727,6 +2929,109 @@ void RTAccelStructManager::RecordInputs(const RTBuildPassData& data,
     }
 }
 
+bool RTAccelStructManager::InitOmmBakePipeline()
+{
+    if (s_ommPipeline && s_ommLayout && s_ommCB)
+        return true;
+    if (s_ommAttempted)
+        return false;
+    s_ommAttempted = true;
+
+    auto* device = m_device ? m_device->GetNVRHIDevice() : nullptr;
+    auto* backend = m_device ? m_device->GetBackend() : nullptr;
+    auto* loader = GEnv.Render ? GEnv.Render->GetShaderLoader() : nullptr;
+    if (!device || !backend || !backend->GetBindlessLayout() || !loader)
+        return false;
+
+    auto cs = loader->LoadComputeShader("rt_bake_omm");
+    if (!cs.handle || !cs.reflection)
+    {
+        Msg("! [RT] Failed to load rt_bake_omm.cs; hardware OMM disabled");
+        return false;
+    }
+    auto& cache = framegraph::GetPassResourceCache();
+    s_ommLayout = cache.GetOrCreateBindingLayoutFromReflection(*cs.reflection, device);
+    if (!s_ommLayout)
+        return false;
+    nvrhi::ComputePipelineDesc desc;
+    desc.CS = cs.handle;
+    desc.bindingLayouts = { s_ommLayout, backend->GetBindlessLayout() };
+    s_ommPipeline = cache.GetOrCreateComputePipeline("RT.BakeOMM", desc, device);
+    s_ommCB = cache.GetOrCreateVolatileCB("RT", "RTOmmBakeCB", sizeof(RTOmmBakeCB), m_device);
+    return s_ommPipeline && s_ommLayout && s_ommCB;
+}
+
+void RTAccelStructManager::BakeStaticOpacityMicromaps(const RTBuildPassData& data,
+    const framegraph::FrameGraph& graph, nvrhi::ICommandList* commandList)
+{
+    auto& scene = *data.scene;
+    auto& geom = *scene.geometry;
+    if (!geom.omm || geom.ommBuilt || geom.ommWorkItems.empty())
+        return;
+
+    auto* device = m_device ? m_device->GetNVRHIDevice() : nullptr;
+    auto* loader = GEnv.Render ? GEnv.Render->GetShaderLoader() : nullptr;
+    const auto* refl = loader ? loader->GetCachedReflection("rt_bake_omm", ".cs") : nullptr;
+    auto* materials = graph.GetPhysicalBuffer(data.resources.materials);
+    if (!device || !refl || !s_ommPipeline || !s_ommLayout || !s_ommCB || !materials || !scene.textures.GetTable())
+        return;
+
+    commandList->writeBuffer(geom.ommBatchBuffer, geom.ommBatchesGPU.data(),
+        geom.ommBatchesGPU.size() * sizeof(RTOmmBatchGPU));
+    commandList->writeBuffer(geom.ommWorkBuffer, geom.ommWorkItems.data(),
+        geom.ommWorkItems.size() * sizeof(RTOmmWorkItem));
+
+    RTOmmBakeCB cb = {};
+    cb.workItemCount = u32(geom.ommWorkItems.size());
+    commandList->writeBuffer(s_ommCB, &cb, sizeof(cb));
+
+    commandList->setBufferState(geom.vertices, nvrhi::ResourceStates::ShaderResource);
+    commandList->setBufferState(geom.indices, nvrhi::ResourceStates::ShaderResource);
+    commandList->setBufferState(geom.ommInputData, nvrhi::ResourceStates::UnorderedAccess);
+    commandList->setBufferState(geom.ommDescs, nvrhi::ResourceStates::UnorderedAccess);
+    commandList->setBufferState(geom.ommIndices, nvrhi::ResourceStates::UnorderedAccess);
+    commandList->commitBarriers();
+
+    framegraph::BindingSetBuilder bsb(*refl, device, "RT.BakeOMM");
+    bsb.ConstantBuffer("RTOmmBakeCB", s_ommCB)
+        .BufferSRV("g_MegaVB", geom.vertices)
+        .BufferSRV("g_MegaIB", geom.indices)
+        .BufferSRV("g_Materials", materials)
+        .BufferSRV("g_OmmBatches", geom.ommBatchBuffer)
+        .BufferSRV("g_OmmWorkItems", geom.ommWorkBuffer)
+        .BufferUAV("u_OmmData", geom.ommInputData)
+        .BufferUAV("u_OmmDescs", geom.ommDescs)
+        .BufferUAV("u_OmmIndices", geom.ommIndices);
+    auto bindingSet = framegraph::GetPassResourceCache().GetOrCreateBindingSet(bsb.Build(), s_ommLayout, device);
+    if (bindingSet)
+    {
+        nvrhi::ComputeState cs;
+        cs.pipeline = s_ommPipeline;
+        cs.bindings = { bindingSet, scene.textures.GetTable() };
+        commandList->setComputeState(cs);
+        commandList->dispatch(u32(geom.ommWorkItems.size()), 1, 1);
+
+        commandList->setBufferState(geom.ommInputData, nvrhi::ResourceStates::OpacityMicromapBuildInput);
+        commandList->setBufferState(geom.ommDescs, nvrhi::ResourceStates::OpacityMicromapBuildInput);
+        commandList->commitBarriers();
+
+        commandList->buildOpacityMicromap(geom.omm, geom.ommDesc);
+    }
+
+    commandList->setBufferState(geom.vertices, nvrhi::ResourceStates::AccelStructBuildInput);
+    commandList->setBufferState(geom.indices, nvrhi::ResourceStates::AccelStructBuildInput);
+    commandList->setBufferState(geom.ommIndices, nvrhi::ResourceStates::AccelStructBuildInput);
+    commandList->commitBarriers();
+
+    geom.ommBuilt = true;
+    Msg("* [RT] Baked Hardware Opacity Micromap: %u triangles across %u foliage batches (subdiv=1, 4-state)",
+        geom.ommTriangleCount, u32(geom.ommBatches.size()));
+    geom.ommBatchesGPU.clear();
+    geom.ommBatchesGPU.shrink_to_fit();
+    geom.ommWorkItems.clear();
+    geom.ommWorkItems.shrink_to_fit();
+}
+
 void RTAccelStructManager::RecordBLAS(const RTBuildPassData& data,
     const framegraph::FrameGraph& graph, nvrhi::ICommandList* commandList)
 {
@@ -2748,6 +3053,8 @@ void RTAccelStructManager::RecordBLAS(const RTBuildPassData& data,
     auto& scene = *data.scene;
     if (!scene.geometry->recorded)
     {
+        if (scene.geometry->omm && !scene.geometry->ommBuilt)
+            BakeStaticOpacityMicromaps(data, graph, commandList);
         for (auto& item : scene.geometry->builds)
             build(item);
         scene.geometry->recorded = true;

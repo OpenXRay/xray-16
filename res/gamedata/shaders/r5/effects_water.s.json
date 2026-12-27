@@ -1,0 +1,24 @@
+{
+    "transparent": true,
+    "castsShadow": false,
+    "fog": true,
+    "distort": true,
+    "sorting": {
+        "priority": 2,
+        "backToFront": false
+    },
+    "colorMode": "lit",
+    "blend": {
+        "src": "srcalpha",
+        "dst": "invsrcalpha"
+    },
+    "depth": {
+        "test": true,
+        "write": false
+    },
+    "textures": {
+        "s_distort": "water\\water_dudv",
+        "s_nmap": "water\\water_normal",
+        "s_leaves": "water\\water_foam"
+    }
+}

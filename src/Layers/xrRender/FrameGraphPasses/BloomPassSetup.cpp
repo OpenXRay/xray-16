@@ -184,8 +184,9 @@ BloomOutput setupBloomPass(
     if (!sceneColor.is_valid() || !exposure.is_valid() || width < 2 || height < 2 || !EnsureBloomPipelines(device, state))
         return output;
 
-    const u32 bloomWidth = width / 2;
-    const u32 bloomHeight = height / 2;
+    const u32 divisor = (width > 2048u || height > 1440u) ? 4u : 2u;
+    const u32 bloomWidth = std::max(1u, width / divisor);
+    const u32 bloomHeight = std::max(1u, height / divisor);
     const u32 levels = CalculateBloomLevels(bloomWidth, bloomHeight);
 
     ResourceDesc desc;
@@ -193,7 +194,7 @@ BloomOutput setupBloomPass(
     desc.width = bloomWidth;
     desc.height = bloomHeight;
     desc.mipLevels = levels;
-    desc.format = nvrhi::Format::RGBA16_FLOAT;
+    desc.format = nvrhi::Format::R11G11B10_FLOAT;
     desc.isUAV = true;
     desc.isTransient = true;
     desc.debugName = "rt_Bloom";

@@ -844,9 +844,15 @@ MaterialPSO* MaterialCache::GetOrCreateUIPSO(
     MaterialKey key;
     key.psoType = PSOType::UI;
     key.textureHash = shaderHash ^ (static_cast<u64>(topology) << 56);
+    const auto& fbInfo = framebuffer->getFramebufferInfo();
+    const u64 colorFmt = fbInfo.colorFormats.empty() ? 0ull : static_cast<u64>(fbInfo.colorFormats[0]);
+    const u64 depthFmt = static_cast<u64>(fbInfo.depthFormat);
     key.stateHash = static_cast<u64>(dxShader->m_blendMode)
                   | (static_cast<u64>(cullMode & 0x3) << 8)
-                  | (static_cast<u64>(isWorldSpace ? 1u : 0u) << 10);
+                  | (static_cast<u64>(isWorldSpace ? 1u : 0u) << 10)
+                  | (static_cast<u64>(dxShader->m_clamp ? 1u : 0u) << 11)
+                  | (colorFmt << 16)
+                  | (depthFmt << 32);
     key.element = elementIndex;
     key.framebuffer = framebuffer;
 
@@ -948,13 +954,14 @@ MaterialPSO* MaterialCache::CreateUIPSO(
 
             nvrhi::SamplerDesc samplerDesc;
             if (strstr(samp.name.c_str(), "smp_base")) {
+                const auto addr = dxShader->m_clamp ? nvrhi::SamplerAddressMode::Clamp : nvrhi::SamplerAddressMode::Wrap;
                 samplerDesc.minFilter = true;
                 samplerDesc.magFilter = true;
-                samplerDesc.mipFilter = true;
-                samplerDesc.maxAnisotropy = 16;
-                samplerDesc.addressU = nvrhi::SamplerAddressMode::Wrap;
-                samplerDesc.addressV = nvrhi::SamplerAddressMode::Wrap;
-                samplerDesc.addressW = nvrhi::SamplerAddressMode::Wrap;
+                samplerDesc.mipFilter = isWorldSpace;
+                samplerDesc.maxAnisotropy = isWorldSpace ? 16 : 1;
+                samplerDesc.addressU = addr;
+                samplerDesc.addressV = addr;
+                samplerDesc.addressW = addr;
             } else if (strstr(samp.name.c_str(), "smp_linear") || strstr(samp.name.c_str(), "smp_rtlinear")) {
                 samplerDesc.minFilter = true;
                 samplerDesc.magFilter = true;
@@ -1071,7 +1078,7 @@ MaterialPSO* MaterialCache::CreateUIPSO(
         psoDesc.depthStencilState.depthTestEnable = true;
         psoDesc.depthStencilState.depthFunc = isWorldSpace ? fg::ComparisonFunc::GreaterEqual : fg::ComparisonFunc::Always;
         psoDesc.depthStencilState.depthWriteEnable = false;
-        psoDesc.depthStencilState.stencilEnable = !isWorldSpace;
+        psoDesc.depthStencilState.stencilEnable = false;
     } else {
         psoDesc.depthStencilState.depthTestEnable = false;
         psoDesc.depthStencilState.depthWriteEnable = false;
@@ -1087,29 +1094,29 @@ MaterialPSO* MaterialCache::CreateUIPSO(
         rtBlend.blendEnable = true;
         rtBlend.srcBlend = fg::BlendFactor::One;
         rtBlend.dstBlend = fg::BlendFactor::One;
-        rtBlend.srcBlendAlpha = fg::BlendFactor::Zero;
-        rtBlend.dstBlendAlpha = fg::BlendFactor::One;
+        rtBlend.srcBlendAlpha = fg::BlendFactor::One;
+        rtBlend.dstBlendAlpha = fg::BlendFactor::InvSrcAlpha;
         break;
     case UIBlendMode::AlphaAdd:
         rtBlend.blendEnable = true;
         rtBlend.srcBlend = fg::BlendFactor::SrcAlpha;
         rtBlend.dstBlend = fg::BlendFactor::One;
-        rtBlend.srcBlendAlpha = fg::BlendFactor::Zero;
-        rtBlend.dstBlendAlpha = fg::BlendFactor::One;
+        rtBlend.srcBlendAlpha = fg::BlendFactor::One;
+        rtBlend.dstBlendAlpha = fg::BlendFactor::InvSrcAlpha;
         break;
     case UIBlendMode::Multiply:
         rtBlend.blendEnable = true;
         rtBlend.srcBlend = fg::BlendFactor::DstColor;
         rtBlend.dstBlend = fg::BlendFactor::Zero;
-        rtBlend.srcBlendAlpha = fg::BlendFactor::Zero;
-        rtBlend.dstBlendAlpha = fg::BlendFactor::One;
+        rtBlend.srcBlendAlpha = fg::BlendFactor::One;
+        rtBlend.dstBlendAlpha = fg::BlendFactor::InvSrcAlpha;
         break;
     case UIBlendMode::Multiply2X:
         rtBlend.blendEnable = true;
         rtBlend.srcBlend = fg::BlendFactor::DstColor;
         rtBlend.dstBlend = fg::BlendFactor::SrcColor;
-        rtBlend.srcBlendAlpha = fg::BlendFactor::Zero;
-        rtBlend.dstBlendAlpha = fg::BlendFactor::One;
+        rtBlend.srcBlendAlpha = fg::BlendFactor::One;
+        rtBlend.dstBlendAlpha = fg::BlendFactor::InvSrcAlpha;
         break;
     case UIBlendMode::AlphaBlend:
     default:
@@ -1740,6 +1747,14 @@ void MaterialCache::FinalizePendingMaterials()
                 matData.flags |= MAT_FLAG_HAS_NORMAL;
                 updated = true;
             }
+            string_path bumpXName;
+            strconcat(sizeof(bumpXName), bumpXName, bumpName.c_str(), "#");
+            const u32 heightDesc = AcquireMaterialTexture(bumpXName, fg::TextureColorSpace::Linear);
+            if (heightDesc != INVALID_TEXTURE_INDEX) {
+                matData.heightIndex = heightDesc;
+                matData.flags |= MAT_FLAG_HAS_HEIGHT;
+                updated = true;
+            }
         }
 
         LPCSTR detailTexName = nullptr;
@@ -1750,6 +1765,15 @@ void MaterialCache::FinalizePendingMaterials()
                 matData.detailScale = texDescMgr.GetDetailScale(diffuseName);
                 matData.flags |= MAT_FLAG_HAS_DETAIL;
                 updated = true;
+            }
+            shared_str detailBumpName = texDescMgr.GetBumpName(shared_str(detailTexName));
+            if (detailBumpName.size() && detailBumpName[0]) {
+                const u32 detailBumpIdx = AcquireMaterialTexture(detailBumpName.c_str(), fg::TextureColorSpace::Linear);
+                if (detailBumpIdx != INVALID_TEXTURE_INDEX) {
+                    matData.detailBumpIndex = detailBumpIdx;
+                    matData.flags |= MAT_FLAG_HAS_DETAIL_BUMP;
+                    updated = true;
+                }
             }
         }
 
@@ -1767,7 +1791,32 @@ void MaterialCache::FinalizePendingMaterials()
             materialBuffer.UpdateMaterial(materialID, matData);
         }
 
-        if (matData.shaderVariant > 0) {
+        if ((matData.flags & MAT_FLAG_WATER) != 0u) {
+            auto& vtb = bindless::VariantTextureBuffer::Instance();
+            bindless::VariantTextureData vtData;
+            for (u32 i = 0; i < bindless::MAX_VARIANT_TEXTURE_SLOTS; i++)
+                vtData.tex[i] = INVALID_TEXTURE_INDEX;
+
+            const ShaderVariantDesc* variant = matData.shaderVariant > 0
+                ? ShaderVariantRegistry::Instance().GetVariantByIndex(matData.shaderVariant)
+                : nullptr;
+            auto lookupTex = [&](const char* key, const char* fallback) -> const char* {
+                if (variant) {
+                    auto it = variant->textures.find(shared_str(key));
+                    if (it != variant->textures.end() && it->second.size() && it->second.c_str()[0] != '$')
+                        return it->second.c_str();
+                }
+                return fallback;
+            };
+
+            vtData.tex[0] = AcquireMaterialTexture(lookupTex("s_distort", "water\\water_dudv"), fg::TextureColorSpace::Linear);
+            vtData.tex[1] = AcquireMaterialTexture(lookupTex("s_nmap", "water\\water_normal"), fg::TextureColorSpace::Linear);
+            if ((matData.flags & MAT_FLAG_SOFT_WATER) != 0u)
+                vtData.tex[2] = AcquireMaterialTexture(lookupTex("s_leaves", "water\\water_foam"), fg::TextureColorSpace::Srgb);
+
+            vtb.SetVariantTextures(materialID, vtData);
+        }
+        else if (matData.shaderVariant > 0) {
             auto& registry = ShaderVariantRegistry::Instance();
             const auto* variant = registry.GetVariantByIndex(matData.shaderVariant);
             if (variant && !variant->textures.empty()) {

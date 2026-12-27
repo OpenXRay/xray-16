@@ -1,210 +1,96 @@
 #include "stdafx.h"
 #include "fgFontRender.h"
+#include "Layers/xrRender/fgUIRender.h"
 #include "Layers/xrRender/r_FrameGraphRenderer.h"
-#include "Layers/xrRender/RenderContext/RenderDevice.h"
-#include "Layers/xrRender/ResourceManager/FGResourceManager.h"
-#include "Layers/xrRender/ResourceManager/TextureManager.h"
-#include "Layers/xrRender/FrameGraph/ShaderLoader.h"
-#include "Layers/xrRender/FrameGraph/PassResourceCache.h"
 #include "xrCore/Text/StringConversion.hpp"
-#include "xrEngine/IRenderBackend.h"
+#include "xrEngine/xr_level_controller.h"
 
-extern ENGINE_API bool g_bRendering;
 extern ENGINE_API Fvector2 g_current_font_scale;
 
 namespace xray::render::fg
 {
 namespace
 {
-    constexpr u32 kMaxQuads      = 4096;
-    constexpr u32 kInitialVerts  = 1024;
+    constexpr u32 kMaxChunkQuads = 1024;
 
-    struct FontCB
+    void ExpandActionTokens(pcstr src, string1024& dst)
     {
-        Fvector4 screen_res;
-    };
-}
-
-FGFontRender::FGFontRender()
-{
-    InitResources();
-}
-
-FGFontRender::~FGFontRender()
-{
-}
-
-void FGFontRender::InitResources()
-{
-    auto* fgRenderer = static_cast<FrameGraphRenderer*>(GEnv.Render);
-    auto* renderDevice = fgRenderer->GetRenderDevice();
-    m_device = renderDevice->GetNVRHIDevice();
-    R_ASSERT(m_device);
-
-    auto* shaderLoader = RImplementation.GetShaderLoader();
-    R_ASSERT(shaderLoader);
-
-    auto vsResult = shaderLoader->LoadVertexShader("font_basic", "main");
-    R_ASSERT2(vsResult.handle, "FGFontRender: failed to load font_basic.vs");
-    m_vs = vsResult.handle;
-
-    auto psResult = shaderLoader->LoadPixelShader("font_basic", "main");
-    R_ASSERT2(psResult.handle, "FGFontRender: failed to load font_basic.ps");
-    m_ps = psResult.handle;
-
-    nvrhi::VertexAttributeDesc vertexAttrs[] = {
-        nvrhi::VertexAttributeDesc().setName("POSITION").setFormat(nvrhi::Format::RGBA32_FLOAT).setOffset(0).setElementStride(sizeof(Vertex)),
-        nvrhi::VertexAttributeDesc().setName("COLOR")   .setFormat(nvrhi::Format::RGBA8_UNORM) .setOffset(16).setElementStride(sizeof(Vertex)),
-        nvrhi::VertexAttributeDesc().setName("TEXCOORD").setFormat(nvrhi::Format::RG32_FLOAT)  .setOffset(20).setElementStride(sizeof(Vertex)),
-    };
-    m_inputLayout = framegraph::GetPassResourceCache().GetOrCreateInputLayout(vertexAttrs, 3, m_vs, m_device);
-    R_ASSERT2(m_inputLayout, "FGFontRender: createInputLayout failed");
-
-    nvrhi::BufferDesc cbDesc;
-    cbDesc.byteSize = sizeof(FontCB);
-    cbDesc.isConstantBuffer = true;
-    cbDesc.isVolatile = true;
-    cbDesc.maxVersions = 16;
-    cbDesc.debugName = "FGFontRender_CB";
-    m_constantBuffer = m_device->createBuffer(cbDesc);
-    R_ASSERT2(m_constantBuffer, "FGFontRender: createBuffer(CB) failed");
-
-    nvrhi::SamplerDesc samplerDesc;
-    samplerDesc.setAllAddressModes(nvrhi::SamplerAddressMode::Clamp);
-    samplerDesc.setAllFilters(true);
-    m_sampler = m_device->createSampler(samplerDesc);
-    R_ASSERT2(m_sampler, "FGFontRender: createSampler failed");
-
-    nvrhi::BindingLayoutDesc bindingLayoutDesc;
-    bindingLayoutDesc.visibility = nvrhi::ShaderType::All;
-    bindingLayoutDesc.bindings = {
-        nvrhi::BindingLayoutItem::VolatileConstantBuffer(0),
-        nvrhi::BindingLayoutItem::Texture_SRV(0),
-        nvrhi::BindingLayoutItem::Sampler(0),
-    };
-    m_bindingLayout = framegraph::GetPassResourceCache().GetOrCreateBindingLayout(bindingLayoutDesc, m_device);
-    R_ASSERT2(m_bindingLayout, "FGFontRender: createBindingLayout failed");
-
-    xr_vector<u16> quadIndices;
-    quadIndices.reserve(kMaxQuads * 6);
-    for (u16 q = 0; q < kMaxQuads; ++q)
-    {
-        const u16 base = q * 4;
-        quadIndices.push_back(base + 0);
-        quadIndices.push_back(base + 1);
-        quadIndices.push_back(base + 2);
-        quadIndices.push_back(base + 1);
-        quadIndices.push_back(base + 3);
-        quadIndices.push_back(base + 2);
-    }
-
-    nvrhi::BufferDesc ibDesc;
-    ibDesc.byteSize = quadIndices.size() * sizeof(u16);
-    ibDesc.isIndexBuffer = true;
-    ibDesc.debugName = "FGFontRender_IB";
-    ibDesc.initialState = nvrhi::ResourceStates::IndexBuffer;
-    ibDesc.keepInitialState = true;
-    m_indexBuffer = m_device->createBuffer(ibDesc);
-    R_ASSERT2(m_indexBuffer, "FGFontRender: createBuffer(IB) failed");
-
-    nvrhi::CommandListHandle uploadCL = m_device->createCommandList();
-    uploadCL->open();
-    uploadCL->writeBuffer(m_indexBuffer, quadIndices.data(), ibDesc.byteSize);
-    uploadCL->close();
-    GEnv.Backend->ExecuteCommandList(uploadCL);
-
-    u32 frameCount = GEnv.Backend ? GEnv.Backend->GetBackBufferCount() : 2u;
-    if (frameCount < 2)
-        frameCount = 2;
-    m_frames.resize(frameCount);
-    for (auto& frame : m_frames)
-    {
-        CreateFrameBuffer(frame, kInitialVerts);
-        R_ASSERT2(frame.vertexBuffer, "FGFontRender: createBuffer(VB) failed");
+        size_t out = 0;
+        const size_t cap = sizeof(dst) - 1;
+        for (size_t i = 0; src[i] != '\0' && out < cap; ++i)
+        {
+            if (src[i] == GAME_ACTION_MARK && src[i + 1] != '\0')
+            {
+                const EGameActions actionId = static_cast<EGameActions>(static_cast<u8>(src[++i]));
+                cpcstr binding = GetActionBinding(actionId);
+                for (size_t k = 0; binding && binding[k] != '\0' && out < cap; ++k)
+                    dst[out++] = binding[k];
+            }
+            else
+            {
+                dst[out++] = src[i];
+            }
+        }
+        dst[out] = '\0';
     }
 }
 
-void FGFontRender::Initialize(cpcstr, cpcstr cTexture)
+void FGFontRender::Initialize(cpcstr cShader, cpcstr cTexture)
 {
-    R_ASSERT(m_device);
+    m_textureSize.set(0.f, 0.f);
+    m_formatResolved = false;
+    m_invertAlpha = (cShader && strstr(cShader, "font2") != nullptr);
+    m_shader.destroy();
+
     if (!cTexture)
         return;
 
-    m_texture = m_textureRef.Load(cTexture, TextureColorSpace::Linear);
-    R_ASSERT2(m_texture, "FGFontRender: failed to load font texture");
-
-    const auto& desc = m_texture->getDesc();
-    m_textureSize.set(float(desc.width), float(desc.height));
-
-    nvrhi::BindingSetDesc bindingSetDesc;
-    bindingSetDesc.bindings = {
-        nvrhi::BindingSetItem::ConstantBuffer(0, m_constantBuffer),
-        nvrhi::BindingSetItem::Texture_SRV(0, m_texture),
-        nvrhi::BindingSetItem::Sampler(0, m_sampler),
-    };
-    m_bindingSet = m_device->createBindingSet(bindingSetDesc, m_bindingLayout);
-    R_ASSERT2(m_bindingSet, "FGFontRender: createBindingSet failed");
+    m_shader.create((cShader && cShader[0]) ? cShader : "hud\\font", cTexture);
+    EnsureShaderReady();
 }
 
-bool FGFontRender::CreateFrameBuffer(FrameBuffer& frame, size_t vertexCount)
+bool FGFontRender::EnsureShaderReady()
 {
-    nvrhi::BufferDesc d;
-    d.byteSize = vertexCount * sizeof(Vertex);
-    d.isVertexBuffer = true;
-    d.cpuAccess = nvrhi::CpuAccessMode::Write;
-    d.debugName = "FGFontRender_VB";
-    frame.vertexBuffer = m_device->createBuffer(d);
-    frame.vertexCapacity = frame.vertexBuffer ? vertexCount : 0;
-    return frame.vertexBuffer != nullptr;
-}
+    if (!m_shader.inited())
+        return false;
+    if (m_formatResolved)
+        return true;
 
-FGFontRender::FrameBuffer& FGFontRender::AcquireFrameBuffer(size_t vertexCount)
-{
-    if (m_frameStamp != Device.dwFrame)
+    if (!m_shader.GetBaseTextureResolution(m_textureSize))
+        return false;
+
+    u32 fontFlags = UI_FLAG_FONT_R;
+    if (CTexture* tex = m_shader.GetBaseTexture())
     {
-        m_frameStamp = Device.dwFrame;
-        m_frameSlot = (m_frameSlot + 1) % static_cast<u32>(m_frames.size());
-        m_frameVertexUsed = 0;
+        if (nvrhi::ITexture* native = tex->surface_get_native())
+        {
+            const nvrhi::Format fmt = native->getDesc().format;
+            if (fmt != nvrhi::Format::R8_UNORM && fmt != nvrhi::Format::R8_SNORM && fmt != nvrhi::Format::R8_UINT)
+                fontFlags = UI_FLAG_FONT_A;
+        }
     }
+    if (m_invertAlpha)
+        fontFlags |= UI_FLAG_FONT_INV_A;
 
-    FrameBuffer& frame = m_frames[m_frameSlot];
-    if (m_frameVertexUsed + vertexCount > frame.vertexCapacity)
-    {
-        CreateFrameBuffer(frame, (m_frameVertexUsed + vertexCount) * 2);
-        m_frameVertexUsed = 0;
-    }
-    return frame;
+    m_shader.m_extraFlags = (m_shader.m_extraFlags & ~(UI_FLAG_FONT_R | UI_FLAG_FONT_A | UI_FLAG_FONT_INV_A)) | fontFlags;
+    m_shader.m_blendMode = UIBlendMode::AlphaBlend;
+    m_shader.m_clamp = true;
+    m_formatResolved = true;
+    return true;
 }
 
-void FGFontRender::EnsurePipeline(nvrhi::IFramebuffer* framebuffer)
-{
-    if (m_pipeline)
-        return;
-
-    nvrhi::GraphicsPipelineDesc pipelineDesc;
-    pipelineDesc.VS = m_vs;
-    pipelineDesc.PS = m_ps;
-    pipelineDesc.inputLayout = m_inputLayout;
-    pipelineDesc.bindingLayouts = { m_bindingLayout };
-    pipelineDesc.primType = nvrhi::PrimitiveType::TriangleList;
-    pipelineDesc.renderState.rasterState.cullMode = nvrhi::RasterCullMode::None;
-    pipelineDesc.renderState.depthStencilState.depthTestEnable = false;
-    pipelineDesc.renderState.depthStencilState.depthWriteEnable = false;
-    pipelineDesc.renderState.blendState.targets[0]
-        .setBlendEnable(true)
-        .setSrcBlend(nvrhi::BlendFactor::SrcAlpha)
-        .setDestBlend(nvrhi::BlendFactor::InvSrcAlpha)
-        .setSrcBlendAlpha(nvrhi::BlendFactor::One)
-        .setDestBlendAlpha(nvrhi::BlendFactor::InvSrcAlpha);
-
-    m_pipeline = framegraph::GetPassResourceCache().GetOrCreatePipeline("FGFont", pipelineDesc, framebuffer->getFramebufferInfo(), m_device);
-    R_ASSERT2(m_pipeline, "FGFontRender: createGraphicsPipeline failed");
-}
-
-void FGFontRender::BuildGeometry(CGameFont& owner)
+void FGFontRender::OnRender(CGameFont& owner)
 {
     if (owner.strings.empty())
         return;
+
+    auto* fgRenderer = static_cast<FrameGraphRenderer*>(GEnv.Render);
+    FGUIRender* uiRender = fgRenderer ? fgRenderer->GetUIRender() : nullptr;
+    if (!uiRender || !EnsureShaderReady())
+    {
+        owner.strings.clear();
+        return;
+    }
 
     if (!(owner.uFlags & CGameFont::fsValid) && m_textureSize.x > 0.f)
     {
@@ -213,40 +99,66 @@ void FGFontRender::BuildGeometry(CGameFont& owner)
         owner.uFlags |= CGameFont::fsValid;
     }
 
+    IUIShader* prevShader = uiRender->GetCurrentUIShader();
+    const int prevAlphaRef = uiRender->GetCurrentAlphaRef();
+
+    uiRender->SetShader(m_shader);
+    uiRender->SetAlphaRef(0);
+
+    u32 chunkQuads = 0;
+    auto beginChunk = [&]() {
+        if (chunkQuads == 0)
+            uiRender->StartPrimitive(kMaxChunkQuads * 6, IUIRender::ptTriList, IUIRender::pttTL);
+    };
+    auto flushChunk = [&]() {
+        if (chunkQuads > 0)
+        {
+            uiRender->FlushPrimitive();
+            chunkQuads = 0;
+        }
+    };
+
+    const bool isMB = owner.IsMultibyte();
+    string1024 expanded;
+
     for (const auto& str : owner.strings)
     {
+        ExpandActionTokens(str.string, expanded);
+
         xr_wide_char wsStr[MAX_MB_CHARS];
-        const u16 len = owner.IsMultibyte()
-            ? mbhMulti2Wide(wsStr, nullptr, MAX_MB_CHARS, str.string)
-            : xr_strlen(str.string);
+        const u16 len = isMB
+            ? mbhMulti2Wide(wsStr, nullptr, MAX_MB_CHARS, expanded)
+            : u16(xr_strlen(expanded));
         if (len == 0)
             continue;
+
+        const float strScale = owner.fHeight > 0.f ? (str.height / owner.fHeight) : 1.f;
+        const float scaleX = strScale * g_current_font_scale.x;
 
         float X = float(iFloor(str.x));
         float Y = float(iFloor(str.y));
         const float S = str.height * g_current_font_scale.y;
         float Y2 = Y + S;
 
-        float fSize = 0.f;
         if (str.align)
-            fSize = owner.IsMultibyte() ? owner.SizeOf_(wsStr) : owner.SizeOf_(str.string);
-
-        switch (str.align)
         {
-        case CGameFont::alCenter: X -= iFloor(fSize * 0.5f) * g_current_font_scale.x; break;
-        case CGameFont::alRight:  X -= iFloor(fSize); break;
+            const float prevHeight = owner.fCurrentHeight;
+            owner.fCurrentHeight = str.height;
+            const float fSize = isMB ? owner.SizeOf_(wsStr) : owner.SizeOf_(expanded);
+            owner.fCurrentHeight = prevHeight;
+
+            switch (str.align)
+            {
+            case CGameFont::alCenter: X -= iFloor(fSize * 0.5f * g_current_font_scale.x); break;
+            case CGameFont::alRight:  X -= iFloor(fSize * g_current_font_scale.x); break;
+            default: break;
+            }
         }
 
         const u32 clr = str.c;
         u32 clr2 = clr;
         if (owner.uFlags & CGameFont::fsGradient)
-        {
-            const u32 r = color_get_R(clr) / 2;
-            const u32 g = color_get_G(clr) / 2;
-            const u32 b = color_get_B(clr) / 2;
-            const u32 a = color_get_A(clr);
-            clr2 = color_rgba(r, g, b, a);
-        }
+            clr2 = color_rgba(color_get_R(clr) / 2, color_get_G(clr) / 2, color_get_B(clr) / 2, color_get_A(clr));
 
         X  -= 0.5f;
         Y  -= 0.5f;
@@ -254,111 +166,50 @@ void FGFontRender::BuildGeometry(CGameFont& owner)
 
         for (u16 j = 0; j < len; ++j)
         {
-            const u16 wc = owner.IsMultibyte() ? wsStr[1 + j] : (u16)(u8)str.string[j];
+            const u16 wc = isMB ? wsStr[1 + j] : u16(u8(expanded[j]));
             const Fvector charTC = owner.GetCharTC(wc);
-
-            const float scw = charTC.z * g_current_font_scale.x;
-            const float fTCWidth = charTC.z / owner.vTS.x;
+            const float scw = charTC.z * scaleX;
 
             if (!fis_zero(charTC.z))
             {
+                if (chunkQuads >= kMaxChunkQuads)
+                    flushChunk();
+                beginChunk();
+
+                const float fTCWidth = charTC.z / owner.vTS.x;
                 const float tu = charTC.x / owner.vTS.x;
                 const float tv = charTC.y / owner.vTS.y;
+                const float tv2 = tv + owner.fTCHeight;
+                const float tu2 = tu + fTCWidth;
 
-                m_vertices.push_back({ X,       Y2, 0.f, 1.f, clr2, tu,            tv + owner.fTCHeight });
-                m_vertices.push_back({ X,       Y,  0.f, 1.f, clr,  tu,            tv });
-                m_vertices.push_back({ X + scw, Y2, 0.f, 1.f, clr2, tu + fTCWidth, tv + owner.fTCHeight });
-                m_vertices.push_back({ X + scw, Y,  0.f, 1.f, clr,  tu + fTCWidth, tv });
+                uiRender->PushPoint(X,       Y2, 0.f, clr2, tu,  tv2);
+                uiRender->PushPoint(X,       Y,  0.f, clr,  tu,  tv);
+                uiRender->PushPoint(X + scw, Y2, 0.f, clr2, tu2, tv2);
+
+                uiRender->PushPoint(X,       Y,  0.f, clr,  tu,  tv);
+                uiRender->PushPoint(X + scw, Y,  0.f, clr,  tu2, tv);
+                uiRender->PushPoint(X + scw, Y2, 0.f, clr2, tu2, tv2);
+                ++chunkQuads;
             }
 
-            X += scw * owner.vInterval.x;
-            if (owner.IsMultibyte())
+            if (isMB)
             {
-                X -= 2;
+                float adv = charTC.z - 2.f;
                 if (IsNeedSpaceCharacter(wsStr[1 + j]))
-                    X += owner.fXStep;
+                    adv += owner.fXStep;
+                X += adv * scaleX * owner.vInterval.x;
+            }
+            else
+            {
+                X += scw * owner.vInterval.x;
             }
         }
     }
-}
 
-void FGFontRender::OnRender(CGameFont& owner)
-{
-    BuildGeometry(owner);
+    flushChunk();
+    if (prevShader)
+        uiRender->SetShader(*prevShader);
+    uiRender->SetAlphaRef(prevAlphaRef);
     owner.strings.clear();
-}
-
-void FGFontRender::Draw(nvrhi::ICommandList* cmdList, nvrhi::IFramebuffer* framebuffer)
-{
-    if (m_vertices.empty() || !m_bindingSet || !cmdList || !framebuffer)
-    {
-        m_vertices.clear();
-        return;
-    }
-
-    EnsurePipeline(framebuffer);
-    if (!m_pipeline)
-    {
-        m_vertices.clear();
-        return;
-    }
-
-    const u32 maxVerts = kMaxQuads * 4;
-    if (m_vertices.size() > maxVerts)
-        m_vertices.resize(maxVerts);
-
-    FrameBuffer& frame = AcquireFrameBuffer(m_vertices.size());
-    if (!frame.vertexBuffer)
-    {
-        m_vertices.clear();
-        return;
-    }
-
-    const u32 baseVertex = static_cast<u32>(m_frameVertexUsed);
-    void* vertexData = m_device->mapBuffer(frame.vertexBuffer, nvrhi::CpuAccessMode::Write);
-    if (!vertexData)
-    {
-        m_vertices.clear();
-        return;
-    }
-    memcpy(static_cast<u8*>(vertexData) + baseVertex * sizeof(Vertex), m_vertices.data(), m_vertices.size() * sizeof(Vertex));
-    m_device->unmapBuffer(frame.vertexBuffer);
-    m_frameVertexUsed += m_vertices.size();
-
-    FontCB cb{};
-    cb.screen_res.set(
-        float(Device.dwWidth),
-        float(Device.dwHeight),
-        1.f / float(Device.dwWidth),
-        1.f / float(Device.dwHeight));
-    cmdList->writeBuffer(m_constantBuffer, &cb, sizeof(cb));
-
-    const auto& fbInfo = framebuffer->getFramebufferInfo();
-
-    nvrhi::VertexBufferBinding vb;
-    vb.buffer = frame.vertexBuffer;
-    vb.slot = 0;
-    vb.offset = 0;
-
-    nvrhi::GraphicsState state;
-    state.pipeline = m_pipeline;
-    state.framebuffer = framebuffer;
-    state.bindings = { m_bindingSet };
-    state.vertexBuffers = { vb };
-    state.indexBuffer.buffer = m_indexBuffer;
-    state.indexBuffer.format = nvrhi::Format::R16_UINT;
-    state.indexBuffer.offset = 0;
-    state.viewport = nvrhi::ViewportState().addViewportAndScissorRect(
-        nvrhi::Viewport(float(fbInfo.width), float(fbInfo.height)));
-    cmdList->setGraphicsState(state);
-
-    const u32 quadCount = u32(m_vertices.size()) / 4;
-    nvrhi::DrawArguments args;
-    args.vertexCount = quadCount * 6;
-    args.instanceCount = 1;
-    args.startVertexLocation = baseVertex;
-    cmdList->drawIndexed(args);
-
-    m_vertices.clear();
 }
 }

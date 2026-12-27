@@ -179,6 +179,20 @@ struct VsmDebugParams {
     u32 pad[3];
 };
 
+struct VsmFilterParams {
+    Fvector4 screen;
+};
+
+struct VSMFilterData {
+    VirtualResourceHandle maskIn;
+    VirtualResourceHandle normal;
+    VirtualResourceHandle maskOut;
+    VSMState* state;
+    fg::RenderDevice* device;
+    u32 width;
+    u32 height;
+};
+
 struct VSMMarkData {
     VirtualResourceHandle depth;
     VirtualResourceHandle material;
@@ -342,6 +356,7 @@ bool EnsurePipelines(fg::RenderDevice* device, VSMState& state)
         state.pipelinesFailed = true;
         return false;
     }
+    auto filterResult = shaderLoader->LoadComputeShader("vsm_filter");
     auto allocResult = shaderLoader->LoadComputeShader("vsm_alloc");
     auto dynBinResult = shaderLoader->LoadComputeShader("vsm_bin_dyn");
     auto dynArgsResult = shaderLoader->LoadComputeShader("vsm_dyn_draw_args");
@@ -381,6 +396,8 @@ bool EnsurePipelines(fg::RenderDevice* device, VSMState& state)
     state.pageLayout = cache.GetOrCreateBindingLayoutFromReflection(*pageVsResult.reflection, *pagePsResult.reflection, nvDevice);
     state.pageATLayout = cache.GetOrCreateBindingLayoutFromReflection(*pageVsResult.reflection, *pageATPsResult.reflection, nvDevice);
     state.resolveLayout = cache.GetOrCreateBindingLayoutFromReflection(*resolveResult.reflection, nvDevice);
+    if (filterResult.handle && filterResult.reflection)
+        state.filterLayout = cache.GetOrCreateBindingLayoutFromReflection(*filterResult.reflection, nvDevice);
     state.allocLayout = cache.GetOrCreateBindingLayoutFromReflection(*allocResult.reflection, nvDevice);
     state.dynBinLayout = cache.GetOrCreateBindingLayoutFromReflection(*dynBinResult.reflection, nvDevice);
     state.dynArgsLayout = cache.GetOrCreateBindingLayoutFromReflection(*dynArgsResult.reflection, nvDevice);
@@ -457,6 +474,13 @@ bool EnsurePipelines(fg::RenderDevice* device, VSMState& state)
     resolveDesc.CS = resolveResult.handle;
     resolveDesc.bindingLayouts = { state.resolveLayout };
     state.resolvePipeline = cache.GetOrCreateComputePipeline("VSMResolve", resolveDesc, nvDevice);
+
+    if (filterResult.handle && state.filterLayout) {
+        nvrhi::ComputePipelineDesc filterDesc;
+        filterDesc.CS = filterResult.handle;
+        filterDesc.bindingLayouts = { state.filterLayout };
+        state.filterPipeline = cache.GetOrCreateComputePipeline("VSMFilter", filterDesc, nvDevice);
+    }
 
     nvrhi::ComputePipelineDesc allocDesc;
     allocDesc.CS = allocResult.handle;
@@ -1018,7 +1042,7 @@ void ExecuteMark(fg::RenderContext* ctx, const FrameGraph& fg, const VSMMarkData
         {1,0},{3,2},{3,0},{1,2}, {0,1},{2,3},{2,1},{0,3},
     };
     VsmMarkParams mp = {};
-    mp.invViewProj = Device.mInvFullTransform;
+    mp.invViewProj = state.curViewProjValid ? state.curInvViewProj : Device.mInvFullTransform;
     mp.screen.set(float(data.width), float(data.height), 1.0f / float(data.width), 1.0f / float(data.height));
     mp.markStep = markStep;
     mp.lodBias = state.lodBias;
@@ -2173,7 +2197,7 @@ void ExecuteResolve(fg::RenderContext* ctx, const FrameGraph& fg, const VSMResol
     const u32 prev = (state.maskSlot + 1) % 2;
     const bool histOK = ps_r_vsm_temporal && state.resolveCount >= 1;
     VsmResolveParams rp = {};
-    rp.invViewProj = Device.mInvFullTransform;
+    rp.invViewProj = state.curViewProjValid ? state.curInvViewProj : Device.mInvFullTransform;
     rp.hudViewProj = state.hudViewProj;
     rp.hudParams.set(hudOn ? 1.0f / float(kVSMHudMapSize) : 0.0f, ps_r_vsm_hud_bias, state.hudTexelWorld, 1.0f / std::max(state.hudDepthRange, 1e-3f));
     rp.prevViewProj = state.prevViewProj;
@@ -2183,7 +2207,8 @@ void ExecuteResolve(fg::RenderContext* ctx, const FrameGraph& fg, const VSMResol
     rp.prevCamPos.set(state.prevCamPos.x, state.prevCamPos.y, state.prevCamPos.z, dynOn ? float(std::max(ps_r_vsm_debug_dyn, 0)) : 0.0f);
     rp.curCamPos.set(Device.vCameraPosition.x, Device.vCameraPosition.y, Device.vCameraPosition.z, ps_r_vsm_ta_blend_dyn);
     rp.screen.set(float(data.width), float(data.height), 1.0f / float(data.width), 1.0f / float(data.height));
-    rp.params.set(histOK ? ps_r_vsm_ta_blend : 0.0f, kVSMRejectTol, histOK ? 1.0f : 0.0f, 1.0f);
+    const float jitterFloor = (state.jitterDeltaPx > 1e-4f) ? (state.jitterDeltaPx + 0.25f) : 0.0f;
+    rp.params.set(histOK ? ps_r_vsm_ta_blend : 0.0f, kVSMRejectTol, histOK ? 1.0f : 0.0f, jitterFloor);
     const bool softOn = ps_r_vsm_soft >= 1;
     rp.params2.set(softOn ? ps_r_vsm_soft_clamp : ps_r_vsm_ta_clamp, ps_r_vsm_ta_motion, ps_r_vsm_ta_motion_floor, ps_r_vsm_bias_min);
     rp.params3.set(softOn ? float(ps_r_vsm_soft) : 0.0f, float(ps_r_vsm_soft_search), tanf(deg2rad(ps_r_vsm_soft_angle)), ps_r_vsm_soft_range);
@@ -2220,12 +2245,50 @@ void ExecuteResolve(fg::RenderContext* ctx, const FrameGraph& fg, const VSMResol
     cmdList->setComputeState(cs);
     cmdList->dispatch((data.width + 7) / 8, (data.height + 7) / 8, 1);
 
-    state.prevViewProj = Device.mFullTransform;
-    state.prevHudRasterViewProj.mul(Device.mFullTransform, HudFovWarp());
+    state.prevViewProj = state.curViewProjValid ? state.curViewProj : Device.mFullTransform;
+    state.prevHudRasterViewProj.mul(state.prevViewProj, HudFovWarp());
     state.prevCamPos = Device.vCameraPosition;
     if (state.resolveCount < 0xFFFF)
         state.resolveCount++;
     state.maskReady = true;
+}
+
+void ExecuteFilter(fg::RenderContext* ctx, const FrameGraph& fg, const VSMFilterData& data)
+{
+    VSMState& state = *data.state;
+    nvrhi::ICommandList* cmdList = ctx->GetCommandList();
+    nvrhi::IDevice* nvDevice = data.device->GetNVRHIDevice();
+    nvrhi::ITexture* maskIn = fg.GetPhysicalTexture(data.maskIn);
+    nvrhi::ITexture* normal = fg.GetPhysicalTexture(data.normal);
+    nvrhi::ITexture* maskOut = fg.GetPhysicalTexture(data.maskOut);
+    if (!cmdList || !nvDevice || !maskIn || !normal || !maskOut || !state.filterPipeline)
+        return;
+
+    auto& cache = GetPassResourceCache();
+    auto* shaderLoader = GEnv.Render->GetShaderLoader();
+    auto* refl = shaderLoader->GetCachedReflection("vsm_filter", ".cs");
+    if (!refl)
+        return;
+
+    VsmFilterParams fp = {};
+    fp.screen.set(float(data.width), float(data.height), 1.0f / float(data.width), 1.0f / float(data.height));
+    auto filterCB = cache.GetOrCreateVolatileCB("VSM", "FilterParams", sizeof(VsmFilterParams), data.device);
+    cmdList->writeBuffer(filterCB, &fp, sizeof(fp));
+
+    BindingSetBuilder bsb(*refl, nvDevice, "VSM.Filter");
+    bsb.ConstantBuffer("VsmFilterParams", filterCB)
+       .Texture("g_MaskIn", maskIn)
+       .Texture("g_Normal", normal)
+       .TextureUAV("g_MaskOut", maskOut);
+    auto bindingSet = cache.GetOrCreateBindingSet(bsb.Build(), state.filterLayout, nvDevice);
+    if (!bindingSet)
+        return;
+
+    nvrhi::ComputeState cs;
+    cs.pipeline = state.filterPipeline;
+    cs.bindings = { bindingSet };
+    cmdList->setComputeState(cs);
+    cmdList->dispatch((data.width + 7) / 8, (data.height + 7) / 8, 1);
 }
 
 void ExecuteDebugView(fg::RenderContext* ctx, const FrameGraph& fg, const VSMDebugData& data)
@@ -2251,7 +2314,7 @@ void ExecuteDebugView(fg::RenderContext* ctx, const FrameGraph& fg, const VSMDeb
     auto vsmCB = VsmParamsCB(cmdList, data.device, state);
 
     VsmDebugParams dp = {};
-    dp.invViewProj = Device.mInvFullTransform;
+    dp.invViewProj = state.curViewProjValid ? state.curInvViewProj : Device.mInvFullTransform;
     dp.screen.set(float(data.width), float(data.height), 1.0f / float(data.width), 1.0f / float(data.height));
     dp.mode = u32(ps_r_vsm_debug);
     dp.pad[0] = (state.dynActive && state.dynRendered) ? u32(std::max(ps_r_vsm_debug_dyn, 0)) : 0u;
@@ -2912,7 +2975,37 @@ framegraph::VirtualResourceHandle setupVSMResolvePasses(
         [](const VSMResolveData& data, const FrameGraph& fg, fg::RenderContext* ctx) {
             ExecuteResolve(ctx, fg, data);
         });
-    fg.GetRTRegistry().RegisterRT("rt_VSMMask", resolveData.mask);
+    VirtualResourceHandle finalMask = resolveData.mask;
+    if (ps_r_vsm_soft >= 1 && ps_r_vsm_debug < 2 && state->filterPipeline) {
+        ResourceDesc filtDesc;
+        filtDesc.type = ResourceDesc::Type::Texture2D;
+        filtDesc.width = width;
+        filtDesc.height = height;
+        filtDesc.format = nvrhi::Format::RGBA16_FLOAT;
+        filtDesc.isUAV = true;
+        filtDesc.allowUAV = true;
+        filtDesc.isTransient = true;
+        filtDesc.debugName = "rt_VSMMaskFiltered";
+        VirtualResourceHandle filtHandle = fg.CreateTexture("rt_VSMMaskFiltered", filtDesc);
+
+        auto& filterData = fg.addCallbackPass<VSMFilterData>(
+            "VSM Filter",
+            [&, normal, filtHandle, width, height, state, resolveData](FrameGraph& builder, PassHandle passHandle, VSMFilterData& data) {
+                data.state = state;
+                data.device = device;
+                data.width = width;
+                data.height = height;
+                RenderPassBuilder passBuilder(builder, passHandle);
+                data.maskIn = passBuilder.read(resolveData.mask, ResourceState::ShaderResource);
+                data.normal = passBuilder.read(normal, ResourceState::ShaderResource);
+                data.maskOut = passBuilder.write(filtHandle, ResourceState::UnorderedAccess);
+            },
+            [](const VSMFilterData& data, const FrameGraph& fg, fg::RenderContext* ctx) {
+                ExecuteFilter(ctx, fg, data);
+            });
+        finalMask = filterData.maskOut;
+    }
+    fg.GetRTRegistry().RegisterRT("rt_VSMMask", finalMask);
 
     if (ps_r_vsm_debug >= 2) {
         ResourceDesc viewDesc;
@@ -2951,7 +3044,7 @@ framegraph::VirtualResourceHandle setupVSMResolvePasses(
             *outDebugView = debugData.output;
     }
 
-    return resolveData.mask;
+    return finalMask;
 }
 
 }

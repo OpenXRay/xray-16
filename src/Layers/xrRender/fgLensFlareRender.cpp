@@ -362,9 +362,11 @@ void FGLensFlareRender::DispatchVisibility(nvrhi::ICommandList* cmdList, nvrhi::
     }
 
     FlareVisParams cb{};
-    cb.sunPosX = m_sunPosPx.x;
-    cb.sunPosY = m_sunPosPx.y;
-    cb.radiusPx = m_sunRadiusPx;
+    // Depth may be at the internal (upscaled) resolution while the sun position is in display pixels.
+    const float depthScale = float(depth->getDesc().width) / float(std::max(Device.dwWidth, 1u));
+    cb.sunPosX = m_sunPosPx.x * depthScale;
+    cb.sunPosY = m_sunPosPx.y * depthScale;
+    cb.radiusPx = m_sunRadiusPx * depthScale;
     cb.emaAlpha = 1.f - expf(-8.f * Device.fTimeDelta);
     cb.valid = m_sunValid ? 1u : 0u;
     cmdList->writeBuffer(m_visConstantBuffer, &cb, sizeof(cb));

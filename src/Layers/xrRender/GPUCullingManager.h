@@ -414,10 +414,15 @@ public:
     const xr_vector<IndirectDrawArgs>& GetStaticDrawArgsData() const { return m_staticDrawArgsData; }
     const xr_vector<u32>& GetStaticMaterialIDData() const { return m_staticMaterialIDData; }
     const xr_vector<u32>& GetStaticBatchVertexCounts() const { return m_staticBatchVertexCounts; }
+    const xr_vector<Fvector>& GetStaticBatchCenters() const { return m_staticBatchCenters; }
     const xr_vector<IndirectDrawArgs>& GetTerrainDrawArgsData() const { return m_terrainDrawArgsData; }
     const xr_vector<u32>& GetTerrainMaterialIDData() const { return m_terrainMaterialIDData; }
+    const xr_vector<ClusterMeshKey>& GetTerrainBatchKeys() const { return m_terrainBatchKeys; }
+    const xr_vector<Fvector>& GetTerrainBatchCenters() const { return m_terrainBatchCenters; }
     const xr_vector<IndirectDrawArgs>& GetTransparentDrawArgsData() const { return m_transparentDrawArgsData; }
     const xr_vector<u32>& GetTransparentMaterialIDData() const { return m_transparentMaterialIDData; }
+    const xr_vector<u32>& GetTransparentBatchVertexCounts() const { return m_transparentBatchVertexCounts; }
+    const xr_vector<Fvector>& GetTransparentBatchCenters() const { return m_transparentBatchCenters; }
     const xr_vector<GPUInstanceData>& GetStaticInstanceData() const { return m_staticInstanceData; }
     const xr_vector<GPUInstanceData>& GetTerrainInstanceData() const { return m_terrainInstanceData; }
     const xr_vector<GPUInstanceData>& GetTransparentInstanceData() const { return m_transparentInstanceData; }
@@ -525,6 +530,8 @@ public:
         xr_vector<u32> keys;
         xr_vector<u32> materialIDs;
         xr_vector<GeometryInstanceKey> identities;
+        xr_vector<u32> vertexCounts;
+        xr_vector<Fvector> centers;
     };
 
     struct SkinnedChunk {
@@ -768,6 +775,7 @@ private:
     xr_vector<GPUInstanceData> m_staticInstanceData;
     xr_vector<u32> m_staticLightmapData;
     xr_vector<u32> m_staticBatchVertexCounts;
+    xr_vector<Fvector> m_staticBatchCenters;
     xr_vector<GeometryInstanceKey> m_staticInstanceIdentities;
 
     xr_vector<u32> m_dynamicObjectFlags;
@@ -779,6 +787,7 @@ private:
     xr_vector<GPUInstanceData> m_terrainInstanceData;
     xr_vector<u32> m_terrainLightmapData;
     xr_vector<ClusterMeshKey> m_terrainBatchKeys;
+    xr_vector<Fvector> m_terrainBatchCenters;
     xr_vector<GeometryInstanceKey> m_terrainInstanceIdentities;
     bool m_terrainDataCached = false;
 
@@ -787,6 +796,8 @@ private:
     xr_vector<u32> m_transparentMaterialIDData;
     xr_vector<GPUInstanceData> m_transparentInstanceData;
     xr_vector<GeometryInstanceKey> m_transparentInstanceIdentities;
+    xr_vector<u32> m_transparentBatchVertexCounts;
+    xr_vector<Fvector> m_transparentBatchCenters;
     xr_vector<u32> m_transparentKeys;
     xr_vector<TransparentDrawRange> m_transparentRanges;
     TransparentDrawScratch m_transparentDrawScratch;

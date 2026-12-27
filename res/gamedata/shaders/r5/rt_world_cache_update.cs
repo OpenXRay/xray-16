@@ -1,5 +1,6 @@
 #define RT_WORLD_CACHE 1
 #define RT_WORLD_CACHE_UPDATE 1
+#define RTGI_FAST_TRACE 1
 #define BINDLESS_NO_IMPLICIT_GRAD
 #include "bindless_common.h"
 #include "rtgi_raw_params.h"

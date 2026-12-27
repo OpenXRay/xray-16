@@ -38,6 +38,8 @@ u32 MaterialSystem::MaterialInfo::GetMaterialFlags() const
         flags |= MAT_FLAG_FOLIAGE;
     if (water)
         flags |= MAT_FLAG_WATER;
+    if (softWater)
+        flags |= MAT_FLAG_SOFT_WATER;
     if (emissive > 0.0f)
         flags |= MAT_FLAG_EMISSIVE;
     return flags;
@@ -111,6 +113,9 @@ const MaterialSystem::MaterialInfo& MaterialSystem::GetMaterialInfo(const shared
 
     MaterialInfo info = GetDefaultMaterialInfo();
     info.water = strstr(shaderName, "water") != nullptr;
+    info.softWater = info.water && strstr(shaderName, "ryaska") == nullptr && strstr(shaderName, "studen") == nullptr;
+    if (info.water)
+        info.transparent = true;
 
     using BlendMode = shader_info::ShaderBlendMode;
     shader_info::ShaderBlendInfo blendInfo;

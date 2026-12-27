@@ -24,17 +24,22 @@ inline const char* GetTextureTypeName(TextureType type) {
 }
 
 struct alignas(16) MaterialData {
-    u32 diffuseIndex;
-    u32 normalIndex;
-    u32 detailIndex;
-    u32 pbrIndex;
+    u32 diffuseIndex = INVALID_TEXTURE_INDEX;
+    u32 normalIndex = INVALID_TEXTURE_INDEX;
+    u32 detailIndex = INVALID_TEXTURE_INDEX;
+    u32 pbrIndex = INVALID_TEXTURE_INDEX;
 
-    float detailScale;
-    float alphaRef;
-    u32 flags;
-    u32 shaderVariant;
+    float detailScale = 1.0f;
+    float alphaRef = 0.5f;
+    u32 flags = 0;
+    u32 shaderVariant = 0;
+
+    u32 heightIndex = INVALID_TEXTURE_INDEX;
+    u32 detailBumpIndex = INVALID_TEXTURE_INDEX;
+    u32 pad1 = 0;
+    u32 pad2 = 0;
 };
-static_assert(sizeof(MaterialData) == 32, "MaterialData must be 32 bytes for GPU alignment");
+static_assert(sizeof(MaterialData) == 48, "MaterialData must be 48 bytes for GPU alignment");
 
 enum MaterialFlags : u32 {
     MAT_FLAG_ALPHA_TEST    = (1 << 0),
@@ -47,6 +52,9 @@ enum MaterialFlags : u32 {
     MAT_FLAG_ALPHA_BLEND   = (1 << 8),
     MAT_FLAG_WATER         = (1 << 9),
     MAT_FLAG_FOLIAGE       = (1 << 10),
+    MAT_FLAG_SOFT_WATER    = (1 << 11),
+    MAT_FLAG_HAS_HEIGHT    = (1 << 12),
+    MAT_FLAG_HAS_DETAIL_BUMP = (1 << 13),
 };
 
 constexpr u32 MAX_TERRAIN_MATERIALS = 512 * 4;

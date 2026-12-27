@@ -15,6 +15,7 @@
 struct RTIntegratorSettings
 {
     uint maxBounces;
+    uint requestedBounces;
     float coneWidth;
     float coneSpread;
     bool trackDiagnostics;
@@ -26,12 +27,16 @@ struct RTIntegratorSettings
     float roughnessFloor;
     bool indirectOnly;
     bool pixelPrimary;
+    bool enablePrimaryDI;
+    bool enableDiffuseGI;
+    bool enableSpecularRefl;
 };
 
 RTIntegratorSettings RTIntegratorDefaultSettings()
 {
     RTIntegratorSettings settings;
     settings.maxBounces = 1u;
+    settings.requestedBounces = 1u;
     settings.coneWidth = 0.0;
     settings.coneSpread = 0.0;
     settings.trackDiagnostics = false;
@@ -43,6 +48,9 @@ RTIntegratorSettings RTIntegratorDefaultSettings()
     settings.roughnessFloor = 0.0;
     settings.indirectOnly = false;
     settings.pixelPrimary = true;
+    settings.enablePrimaryDI = true;
+    settings.enableDiffuseGI = true;
+    settings.enableSpecularRefl = true;
     return settings;
 }
 
@@ -232,6 +240,8 @@ bool RTIntegratorLightingStage(inout RTIntegratorState s, RTSceneParams scene, R
         return false;
     if (!lighting.apply)
         return true;
+    if (s.bounces == 0u && !s.settings.enablePrimaryDI)
+        return true;
 
     RTDirectTerms direct = RTDirectLightingTerms(scene, lighting.surface, lighting.position,
         lighting.geoNormal, lighting.V, lighting.coneWidth, lighting.coneSpread, true, rng,
@@ -273,10 +283,20 @@ bool RTIntegratorAdvanceStage(inout RTIntegratorState s, RTSceneParams scene, RT
     {
         if (s.bounces == 0u)
         {
-            s.diffuseThroughput = s.throughput * bounce.diffuseWeight;
-            s.specularThroughput = s.throughput * bounce.specularWeight;
-            float diffuseLuminance = Luminance(bounce.diffuseWeight);
-            float specularLuminance = Luminance(bounce.specularWeight);
+            if (!s.settings.enableDiffuseGI && !s.settings.enableSpecularRefl)
+                return false;
+            float3 diffW = s.settings.enableDiffuseGI ? bounce.diffuseWeight : 0.0;
+            float3 specW = s.settings.enableSpecularRefl ? bounce.specularWeight : 0.0;
+            if (!s.settings.enableDiffuseGI || !s.settings.enableSpecularRefl)
+            {
+                bounce.weight = diffW + specW;
+                if (Luminance(bounce.weight) <= 1e-6)
+                    return false;
+            }
+            s.diffuseThroughput = s.throughput * diffW;
+            s.specularThroughput = s.throughput * specW;
+            float diffuseLuminance = Luminance(diffW);
+            float specularLuminance = Luminance(specW);
             float totalLuminance = diffuseLuminance + specularLuminance;
             if (s.settings.trackSegmentMetrics && totalLuminance > 0.0)
             {
@@ -403,8 +423,10 @@ bool RTIntegratorContinue(inout RTIntegratorState s, RTSceneParams scene, RTHitS
     if (substitute)
     {
         RTIntegratorCacheApply(s, hit, cache);
-        s.settings.maxBounces = s.bounces + 1u;
+        return false;
     }
+    if (RTWorldCacheEnabled() && s.bounces >= s.settings.requestedBounces)
+        return false;
 #endif
     return RTIntegratorAdvanceStage(s, scene, hit, geometry, hitPosition, segmentDistance, rng);
 }
@@ -429,6 +451,7 @@ uint RTIntegratorTraceStage(inout RTIntegratorState s, RTSceneParams scene, inou
     if (s.settings.trackSegmentMetrics && s.pendingFirstSegment)
         RTIntegratorRecordSegment(s, trace.hit ? trace.t : s.remainingReach);
 
+    hitPosition = float3(0.0, 0.0, 0.0);
     if (trace.exhausted || s.nullEvents >= scene.maxNullEvents)
     {
         s.result.invalid = true;
@@ -448,8 +471,38 @@ uint RTIntegratorTraceStage(inout RTIntegratorState s, RTSceneParams scene, inou
 uint RTIntegratorMaterialStage(inout RTIntegratorState s, RTSceneParams scene, RTSceneTrace trace,
     float3 hitPosition, out RTHitGeometry geometry, out RTHitSurface hit)
 {
-    geometry = RTFetchHitGeometry(scene, trace, s.direction);
-    hit = RTResolveHitSurface(scene, trace, geometry);
+    geometry = (RTHitGeometry)0;
+    hit = (RTHitSurface)0;
+    if (s.bounces == s.settings.maxBounces &&
+        !(s.settings.trackDiagnostics && !s.firstSurfaceRecorded))
+    {
+        if (IsGrassBatch(scene, trace.batchIdx) || IsTerrainBatch(scene, trace.batchIdx))
+            return RT_INTEGRATOR_STAGE_DONE;
+        MaterialData mat = g_Materials[trace.info.materialID];
+        VariantData variant = g_Variants[mat.shaderVariant];
+        bool isWater = (mat.flags & MAT_FLAG_WATER) != 0u;
+        bool isEmissive = (mat.flags & MAT_FLAG_EMISSIVE) != 0u ||
+            (variant.flags & (VARIANT_FLAG_EMISSIVE | VARIANT_FLAG_ADDITIVE_EMISSION)) != 0u;
+        if (!isWater && !isEmissive)
+            return RT_INTEGRATOR_STAGE_DONE;
+    }
+
+#ifdef RTGI_FAST_TRACE
+    geometry = RTFetchHitGeometryFast(scene, trace, s.direction);
+    hit = RTResolveHitSurfaceFast(scene, trace, geometry);
+#else
+    bool fastBounce = s.bounces >= 1u && !s.previousDelta && s.coneSpread >= 0.15 && !s.settings.trackDiagnostics;
+    if (fastBounce)
+    {
+        geometry = RTFetchHitGeometryFast(scene, trace, s.direction);
+        hit = RTResolveHitSurfaceFast(scene, trace, geometry);
+    }
+    else
+    {
+        geometry = RTFetchHitGeometry(scene, trace, s.direction);
+        hit = RTResolveHitSurface(scene, trace, geometry);
+    }
+#endif
     s.coneWidth += s.coneSpread * trace.t;
     if (!all(isfinite(hit.surface.albedo)) || !all(isfinite(hit.surface.N)) ||
         !isfinite(hit.surface.roughness) || !isfinite(hit.surface.metallic))
@@ -525,20 +578,35 @@ RTIntegratorResult RTIntegratorRunPrimary(RTSceneParams scene, RTIntegratorSetti
     s.origin = position;
     s.direction = -V;
     s.previousPosition = position;
-    RTHitSurface primaryHit = (RTHitSurface)0;
-    primaryHit.surface = primary;
-    primaryHit.surface.emissive = 0.0;
-    RTHitGeometry primaryGeometry = (RTHitGeometry)0;
-    primaryGeometry.normal = normal;
-    primaryGeometry.geoNormal = normal;
-    primaryGeometry.tangent = 0.0;
-    primaryGeometry.bitangent = 0.0;
-    primaryGeometry.uv = 0.0;
-    primaryGeometry.uvDx = 0.0;
-    primaryGeometry.uvDy = 0.0;
-    bool cont = RTIntegratorContinue(s, scene, primaryHit, primaryGeometry, position, 0.0, rng);
-    while (cont)
-        cont = RTIntegratorStep(s, scene, rng);
+    for (uint step = 0u; ; ++step)
+    {
+        RTHitSurface hit;
+        RTHitGeometry geometry;
+        float3 hitPosition;
+        float segmentDistance;
+        if (step == 0u)
+        {
+            hit = (RTHitSurface)0;
+            hit.surface = primary;
+            hit.surface.emissive = 0.0;
+            geometry = (RTHitGeometry)0;
+            geometry.normal = normal;
+            geometry.geoNormal = normal;
+            hitPosition = position;
+            segmentDistance = 0.0;
+        }
+        else
+        {
+            RTSceneTrace trace;
+            if (RTIntegratorTraceStage(s, scene, rng, trace, hitPosition) != RT_INTEGRATOR_STAGE_READY)
+                break;
+            if (RTIntegratorMaterialStage(s, scene, trace, hitPosition, geometry, hit) != RT_INTEGRATOR_STAGE_READY)
+                break;
+            segmentDistance = trace.t;
+        }
+        if (!RTIntegratorContinue(s, scene, hit, geometry, hitPosition, segmentDistance, rng))
+            break;
+    }
     return RTIntegratorFinish(s);
 }
 

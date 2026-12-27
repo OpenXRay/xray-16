@@ -18,6 +18,8 @@
 #include "Layers/xrRender/RayTracing/RTAccelStructManager.h"
 #include "Layers/xrRender/ResourceManager/FGResourceManager.h"
 #include "Layers/xrRender/ResourceManager/TextureManager.h"
+#include "Layers/xrRender/FrameGraphPasses/MetalFXPassSetup.h"
+#include "Layers/xrRender/xrRender_console.h"
 #include "xrEngine/IGame_Persistent.h"
 #include <nvrhi/utils.h>
 
@@ -167,12 +169,12 @@ static void EnsureRawTextures(nvrhi::IDevice* nvDevice, ReSTIRGIPassState& state
         return nvDevice->createTexture(desc);
     };
 
-    state.rawDiffuse = create("RTGI_RawDiffuse", nvrhi::Format::RGBA32_FLOAT);
-    state.rawSpecular = create("RTGI_RawSpecular", nvrhi::Format::RGBA32_FLOAT);
+    state.rawDiffuse = create("RTGI_RawDiffuse", nvrhi::Format::RGBA16_FLOAT);
+    state.rawSpecular = create("RTGI_RawSpecular", nvrhi::Format::RGBA16_FLOAT);
     state.emission = create("RTGI_Emission", nvrhi::Format::RGBA16_FLOAT);
     state.normalRoughness = create("RTGI_NormalRoughness", nvrhi::Format::RGBA16_FLOAT);
     state.albedoMetallic = create("RTGI_AlbedoMetallic", nvrhi::Format::RGBA16_FLOAT);
-    state.pathData = create("RTGI_PathData", nvrhi::Format::RGBA32_FLOAT);
+    state.pathData = create("RTGI_PathData", nvrhi::Format::RGBA16_FLOAT);
     state.surfaceData = create("RTGI_SurfaceData", nvrhi::Format::RGBA32_FLOAT);
     state.motion = create("RTGI_Motion", nvrhi::Format::RG16_FLOAT);
     state.texWidth = width;
@@ -264,19 +266,39 @@ static LightingFallback EnsureReconstructionResources(RenderDevice* device, ReST
     return LightingFallback::None;
 }
 
-LightingFallback EnsureReSTIRGIResources(RenderDevice* device, ReSTIRGIPassState& state, u32 width, u32 height, bool reuseRequested)
+u32 ResolveRTGIScale(RenderDevice* device, u32 width, u32 height, bool dlssRayReconstruction)
+{
+    const u64 pixels = static_cast<u64>(width) * static_cast<u64>(height);
+    u32 autoScale = 1u;
+    if (pixels >= 5000000ull) autoScale = 4u;
+    else if (pixels >= 2500000ull) autoScale = 3u;
+    else if (pixels >= 1000000ull) autoScale = 2u;
+    if (dlssRayReconstruction && ps_r_rt_gi_scale == 0)
+        return 1u;
+    u32 scale = ps_r_rt_gi_scale > 0 ? static_cast<u32>(std::clamp(ps_r_rt_gi_scale, 1, 4)) : autoScale;
+    // Full-res MetalFX denoise is ~50 ms at native; only clamp when MetalFX denoise is actually active.
+    if (ps_r_mfx_denoise != 0 && MetalFXSupported(device, MetalFXFeature::Denoise))
+        scale = std::max(scale, autoScale);
+    return scale;
+}
+
+LightingFallback EnsureReSTIRGIResources(RenderDevice* device, ReSTIRGIPassState& state, u32 width, u32 height,
+    bool reuseRequested, bool dlssRayReconstruction)
 {
     if (!device || !device->GetNVRHIDevice() || !width || !height)
         return LightingFallback::ResourcesUnavailable;
     InitializeResources(device, state);
     if (state.readiness != LightingFallback::None)
         return state.readiness;
-    EnsureRawTextures(device->GetNVRHIDevice(), state, width, height);
+    const u32 rtScale = ResolveRTGIScale(device, width, height, dlssRayReconstruction);
+    const u32 rtWidth = std::max(1u, (width + rtScale - 1u) / rtScale);
+    const u32 rtHeight = std::max(1u, (height + rtScale - 1u) / rtScale);
+    EnsureRawTextures(device->GetNVRHIDevice(), state, rtWidth, rtHeight);
     if (!state.rawDiffuse || !state.rawSpecular || !state.emission || !state.normalRoughness ||
         !state.albedoMetallic || !state.pathData || !state.surfaceData || !state.motion)
         return LightingFallback::ResourcesUnavailable;
-    if (ps_r_rt_gi_reconstruct != 0)
-        state.reconstruction.status = EnsureReconstructionResources(device, state, width, height);
+    if (!dlssRayReconstruction && ps_r_rt_gi_reconstruct != 0)
+        state.reconstruction.status = EnsureReconstructionResources(device, state, rtWidth, rtHeight);
     else
     {
         ReleaseReconstructionResources(state.reconstruction);
@@ -289,7 +311,7 @@ ReSTIRGIOutput setupReSTIRGIPass(FrameGraph& fg, fg::RenderDevice* device, RTAcc
     WorldRadianceCache* worldCache, const DefaultOutputLayout& inputs,
     const ClusterLightOutput& clusterLights, const SkyEnvironmentFrame& sky, VirtualResourceHandle prevNormals, VirtualResourceHandle prevDepth,
     VirtualResourceHandle motionVectors, const ViewFrame& viewFrame, float giIntensity, ReSTIRGIPassState& state,
-    LightingFrameState& lighting)
+    LightingFrameState& lighting, MetalFXPassState* metalFX, bool dlssRayReconstruction, u32 rtFlags, bool additiveComposite)
 {
     const Fmatrix& invViewProj = viewFrame.invViewProj;
     const Fmatrix& prevViewProj = viewFrame.prevViewProj;
@@ -300,6 +322,9 @@ ReSTIRGIOutput setupReSTIRGIPass(FrameGraph& fg, fg::RenderDevice* device, RTAcc
     const Fvector& cameraPos = viewFrame.cameraPos;
     const u32 width = viewFrame.width;
     const u32 height = viewFrame.height;
+    const u32 rtScale = ResolveRTGIScale(device, width, height, dlssRayReconstruction);
+    const u32 rtWidth = std::max(1u, (width + rtScale - 1u) / rtScale);
+    const u32 rtHeight = std::max(1u, (height + rtScale - 1u) / rtScale);
     const bool hasPrevFrameData = viewFrame.hasPrevFrameData;
     const auto depth = inputs.depth;
     const auto normal = inputs.normal;
@@ -311,7 +336,7 @@ ReSTIRGIOutput setupReSTIRGIPass(FrameGraph& fg, fg::RenderDevice* device, RTAcc
     lighting.reuseAvailable = false;
     lighting.reuseReservoirs = false;
 
-    const auto readiness = EnsureReSTIRGIResources(device, state, width, height, lighting.reuseRequested);
+    const auto readiness = EnsureReSTIRGIResources(device, state, width, height, lighting.reuseRequested, dlssRayReconstruction);
     if (readiness != LightingFallback::None)
     {
         lighting.Fail(readiness);
@@ -411,8 +436,8 @@ ReSTIRGIOutput setupReSTIRGIPass(FrameGraph& fg, fg::RenderDevice* device, RTAcc
     rawCB.cameraPos = { cameraPos.x, cameraPos.y, cameraPos.z, 0 };
     rawCB.sunDir_intensity = { sunDir.x, sunDir.y, sunDir.z, sunIntensity };
     rawCB.sunColor = { sunColor.x, sunColor.y, sunColor.z, 0.0f };
-    rawCB.screenWidth = (float)width;
-    rawCB.screenHeight = (float)height;
+    rawCB.screenWidth = (float)rtWidth;
+    rawCB.screenHeight = (float)rtHeight;
     rawCB.giIntensity = giIntensity;
     rawCB.frameIndex = viewFrame.frameIndex;
     rawCB.identityStaticCount = batchCounts.identityStatic;
@@ -430,6 +455,7 @@ ReSTIRGIOutput setupReSTIRGIPass(FrameGraph& fg, fg::RenderDevice* device, RTAcc
     rawCB.maxBounces = bounces;
     rawCB.samplesPerPixel = samples;
     rawCB.rayDistance = rayDistance;
+    rawCB.pad3 = rtFlags;
     rawCB.sunAngularRadius = deg2rad(ps_r_rt_sun_radius);
     rawCB.cameraConeSpread = ComputeRTGICameraConeSpread(invViewProj, cameraPos, width, height);
     rawCB.clusterLights = clusterListsActive ? 1u : 0u;
@@ -438,6 +464,9 @@ ReSTIRGIOutput setupReSTIRGIPass(FrameGraph& fg, fg::RenderDevice* device, RTAcc
     rawCB.detailPbrIndex = scene->detailPbrIndex;
     rawCB.detailBumpIndex = scene->detailBumpIndex;
     rawCB.lightRays = static_cast<u32>(std::clamp(ps_r_rt_light_rays, 0, 2));
+    rawCB.fullWidth = width;
+    rawCB.fullHeight = height;
+    rawCB.scale = rtScale;
     rawCB.hudUnwarp = HudFovUnwarp(view);
 
     WorldCachePassInputs cacheInputs;
@@ -465,8 +494,8 @@ ReSTIRGIOutput setupReSTIRGIPass(FrameGraph& fg, fg::RenderDevice* device, RTAcc
 
     ResourceDesc rawDesc;
     rawDesc.type = ResourceDesc::Type::Texture2D;
-    rawDesc.width = width;
-    rawDesc.height = height;
+    rawDesc.width = rtWidth;
+    rawDesc.height = rtHeight;
     rawDesc.isImported = true;
     rawDesc.isTransient = false;
     rawDesc.isUAV = true;
@@ -478,12 +507,12 @@ ReSTIRGIOutput setupReSTIRGIPass(FrameGraph& fg, fg::RenderDevice* device, RTAcc
         return fg.ImportTexture(name, texture, desc);
     };
 
-    auto fgRawDiffuse = importRaw("rtgi_RawDiffuse", state.rawDiffuse.Get(), nvrhi::Format::RGBA32_FLOAT);
-    auto fgRawSpecular = importRaw("rtgi_RawSpecular", state.rawSpecular.Get(), nvrhi::Format::RGBA32_FLOAT);
+    auto fgRawDiffuse = importRaw("rtgi_RawDiffuse", state.rawDiffuse.Get(), nvrhi::Format::RGBA16_FLOAT);
+    auto fgRawSpecular = importRaw("rtgi_RawSpecular", state.rawSpecular.Get(), nvrhi::Format::RGBA16_FLOAT);
     auto fgEmission = importRaw("rtgi_Emission", state.emission.Get(), nvrhi::Format::RGBA16_FLOAT);
     auto fgNormalRoughness = importRaw("rtgi_NormalRoughness", state.normalRoughness.Get(), nvrhi::Format::RGBA16_FLOAT);
     auto fgAlbedoMetallic = importRaw("rtgi_AlbedoMetallic", state.albedoMetallic.Get(), nvrhi::Format::RGBA16_FLOAT);
-    auto fgPathData = importRaw("rtgi_PathData", state.pathData.Get(), nvrhi::Format::RGBA32_FLOAT);
+    auto fgPathData = importRaw("rtgi_PathData", state.pathData.Get(), nvrhi::Format::RGBA16_FLOAT);
     auto fgSurfaceData = importRaw("rtgi_SurfaceData", state.surfaceData.Get(), nvrhi::Format::RGBA32_FLOAT);
     auto fgOutMotion = importRaw("rtgi_Motion", state.motion.Get(), nvrhi::Format::RG16_FLOAT);
 
@@ -538,8 +567,8 @@ ReSTIRGIOutput setupReSTIRGIPass(FrameGraph& fg, fg::RenderDevice* device, RTAcc
             data.state = &state;
             data.lighting = &lighting;
             data.cbData = rawCB;
-            data.width = width;
-            data.height = height;
+            data.width = rtWidth;
+            data.height = rtHeight;
         },
         [](const RTGITracePassData& data, const FrameGraph& fg, fg::RenderContext* ctx)
         {
@@ -687,7 +716,7 @@ ReSTIRGIOutput setupReSTIRGIPass(FrameGraph& fg, fg::RenderDevice* device, RTAcc
             cs.bindings = { bindingSet };
             cs.addBindingSet(scene.textures);
             cmdList->setComputeState(cs);
-            cmdList->dispatch((data.width + 7) / 8, (data.height + 7) / 8, 1);
+            cmdList->dispatch((data.width + 7) / 8, (data.height + 3) / 4, 1);
 
             data.state->initialRecorded = true;
             data.lighting->worldCacheRecorded = worldCacheActive;
@@ -705,11 +734,11 @@ ReSTIRGIOutput setupReSTIRGIPass(FrameGraph& fg, fg::RenderDevice* device, RTAcc
 
     auto& recon = state.reconstruction;
     recon.recorded = false;
-    const bool reconstructionRequested = ps_r_rt_gi_reconstruct != 0;
+    const bool reconstructionRequested = !dlssRayReconstruction && ps_r_rt_gi_reconstruct != 0;
     const u32 maxHistory = static_cast<u32>(std::clamp(ps_r_rt_gi_history, 1, 64));
     bool reconstructionReady = reconstructionRequested && recon.status == LightingFallback::None &&
         recon.readiness == LightingFallback::None && recon.temporalPipeline && recon.temporalLayout && recon.cb &&
-        recon.width == width && recon.height == height;
+        recon.width == rtWidth && recon.height == rtHeight;
     lighting.reconstructionRequested = reconstructionRequested;
     lighting.reconstructionHistory = maxHistory;
     lighting.reconstructionFallback = LightingFallback::None;
@@ -730,8 +759,8 @@ ReSTIRGIOutput setupReSTIRGIPass(FrameGraph& fg, fg::RenderDevice* device, RTAcc
     {
         ResourceDesc historyDesc;
         historyDesc.type = ResourceDesc::Type::Texture2D;
-        historyDesc.width = width;
-        historyDesc.height = height;
+        historyDesc.width = rtWidth;
+        historyDesc.height = rtHeight;
         historyDesc.isUAV = true;
         historyDesc.format = nvrhi::Format::RGBA16_FLOAT;
         const auto historyDiffuse = fg.ImportHistoryTexture("rtgi_HistoryDiffuse", historyDesc);
@@ -752,8 +781,8 @@ ReSTIRGIOutput setupReSTIRGIPass(FrameGraph& fg, fg::RenderDevice* device, RTAcc
         ResourceDesc reconDesc;
         reconDesc.type = ResourceDesc::Type::Texture2D;
         reconDesc.debugName = "rt_GI_Reconstruction";
-        reconDesc.width = width;
-        reconDesc.height = height;
+        reconDesc.width = rtWidth;
+        reconDesc.height = rtHeight;
         reconDesc.format = nvrhi::Format::RGBA16_FLOAT;
         reconDesc.isUAV = true;
         reconDesc.isTransient = true;
@@ -793,16 +822,17 @@ ReSTIRGIOutput setupReSTIRGIPass(FrameGraph& fg, fg::RenderDevice* device, RTAcc
             temporalCB.prevInvProj.invert_44(prevProject);
         }
         temporalCB.cameraPos = { cameraPos.x, cameraPos.y, cameraPos.z, 0 };
-        temporalCB.screenWidth = static_cast<float>(width);
-        temporalCB.screenHeight = static_cast<float>(height);
-        temporalCB.invScreenWidth = 1.0f / static_cast<float>(width);
-        temporalCB.invScreenHeight = 1.0f / static_cast<float>(height);
+        temporalCB.screenWidth = static_cast<float>(rtWidth);
+        temporalCB.screenHeight = static_cast<float>(rtHeight);
+        temporalCB.invScreenWidth = 1.0f / static_cast<float>(rtWidth);
+        temporalCB.invScreenHeight = 1.0f / static_cast<float>(rtHeight);
         temporalCB.historyValid = historyValid ? 1u : 0u;
         temporalCB.maxHistory = maxHistory;
         temporalCB.planeTolerance = 0.02f;
         temporalCB.normalTolerance = 0.9f;
         temporalCB.frameIndex = viewFrame.frameIndex;
         temporalCB.hudFov = psHUD_FOV > 0.0f ? psHUD_FOV : 1.0f;
+        temporalCB.scale = rtScale;
         const auto prevDepthInput = historyValid ? prevDepth : depth;
         const auto prevNormalInput = historyValid ? prevNormals : normal;
 
@@ -833,8 +863,8 @@ ReSTIRGIOutput setupReSTIRGIPass(FrameGraph& fg, fg::RenderDevice* device, RTAcc
                 data.state = &state;
                 data.lighting = &lighting;
                 data.cbData = temporalCB;
-                data.width = width;
-                data.height = height;
+                data.width = rtWidth;
+                data.height = rtHeight;
             },
             [](const RTGITemporalPassData& data, const FrameGraph& fg, fg::RenderContext* ctx)
             {
@@ -928,7 +958,8 @@ ReSTIRGIOutput setupReSTIRGIPass(FrameGraph& fg, fg::RenderDevice* device, RTAcc
     recon.varianceRecorded = false;
     recon.filterRecorded = false;
     recon.filterIterationsRecorded = 0;
-    const bool spatialRequested = ps_r_rt_gi_reconstruct >= 2;
+    const bool metalFXDenoise = !dlssRayReconstruction && ps_r_mfx_denoise != 0 && MetalFXSupported(device, MetalFXFeature::Denoise);
+    const bool spatialRequested = !metalFXDenoise && !dlssRayReconstruction && ps_r_rt_gi_reconstruct >= 2;
     const u32 filterPasses = static_cast<u32>(std::clamp(ps_r_rt_gi_filter_passes, 1, 6));
     bool spatialReady = spatialRequested && reconstructionReady && recon.filterReadiness == LightingFallback::None &&
         recon.variancePipeline && recon.varianceLayout && recon.atrousPipeline && recon.atrousLayout && recon.filterCB;
@@ -953,8 +984,8 @@ ReSTIRGIOutput setupReSTIRGIPass(FrameGraph& fg, fg::RenderDevice* device, RTAcc
             ResourceDesc desc;
             desc.type = ResourceDesc::Type::Texture2D;
             desc.debugName = name;
-            desc.width = width;
-            desc.height = height;
+            desc.width = rtWidth;
+            desc.height = rtHeight;
             desc.format = format;
             desc.isUAV = true;
             desc.isTransient = true;
@@ -979,8 +1010,8 @@ ReSTIRGIOutput setupReSTIRGIPass(FrameGraph& fg, fg::RenderDevice* device, RTAcc
     if (spatialReady)
     {
         RTGIFilterCB filterCB = {};
-        filterCB.width = width;
-        filterCB.height = height;
+        filterCB.width = rtWidth;
+        filterCB.height = rtHeight;
         filterCB.stepSize = 1;
         filterCB.iteration = 0;
         filterCB.phiColor = 10.0f;
@@ -1004,8 +1035,8 @@ ReSTIRGIOutput setupReSTIRGIPass(FrameGraph& fg, fg::RenderDevice* device, RTAcc
                 data.state = &state;
                 data.lighting = &lighting;
                 data.cbData = filterCB;
-                data.width = width;
-                data.height = height;
+                data.width = rtWidth;
+                data.height = rtHeight;
             },
             [](const RTGIVariancePassData& data, const FrameGraph& fg, fg::RenderContext* ctx)
             {
@@ -1104,8 +1135,8 @@ ReSTIRGIOutput setupReSTIRGIPass(FrameGraph& fg, fg::RenderDevice* device, RTAcc
                     data.state = &state;
                     data.lighting = &lighting;
                     data.cbData = iterationCB;
-                    data.width = width;
-                    data.height = height;
+                    data.width = rtWidth;
+                    data.height = rtHeight;
                     data.iteration = iteration;
                     data.iterations = filterPasses;
                 },
@@ -1179,102 +1210,190 @@ ReSTIRGIOutput setupReSTIRGIPass(FrameGraph& fg, fg::RenderDevice* device, RTAcc
         fg.GetRTRegistry().RegisterRT("rt_GI_FilteredSpecular", fgFilteredSpecular);
     }
 
-    RTGICompositeParams compositeCB = {};
-    compositeCB.width = width;
-    compositeCB.height = height;
-    compositeCB.remodulate = reconstructionReady ? 1u : 0u;
-    compositeCB.pad1 = 0;
     const auto compositeDiffuse = spatialReady ? fgFilteredDiffuse : (reconstructionReady ? fgHistoryDiffuse : fgRawDiffuse);
     const auto compositeSpecular = spatialReady ? fgFilteredSpecular : (reconstructionReady ? fgHistorySpecular : fgRawSpecular);
 
-    auto& compositeData = fg.addCallbackPass<RTGICompositePassData>(
-        "RTGI Opaque Lighting",
-        [&](FrameGraph& builder, PassHandle passHandle, RTGICompositePassData& data)
+    auto addComposite = [&](const char* name, VirtualResourceHandle diffuse, VirtualResourceHandle specular,
+        VirtualResourceHandle sceneColor, const RTGICompositeParams& cb, u32 dispatchW, u32 dispatchH, bool markRecorded)
+    {
+        auto& compositeData = fg.addCallbackPass<RTGICompositePassData>(
+            name,
+            [&, diffuse, specular, sceneColor, cb, dispatchW, dispatchH, markRecorded](FrameGraph& builder, PassHandle passHandle, RTGICompositePassData& data)
+            {
+                RenderPassBuilder pb(builder, passHandle);
+                data.diffuse = pb.read(diffuse, ResourceState::ShaderResource);
+                data.specular = pb.read(specular, ResourceState::ShaderResource);
+                data.emission = pb.read(fgEmission, ResourceState::ShaderResource);
+                data.albedoMetallic = pb.read(fgAlbedoMetallic, ResourceState::ShaderResource);
+                data.depth = pb.read(depth, ResourceState::ShaderResource);
+                data.normal = pb.read(normal, ResourceState::ShaderResource);
+                data.baseColor = pb.read(baseColor, ResourceState::ShaderResource);
+                data.rtNormalRoughness = pb.read(fgNormalRoughness, ResourceState::ShaderResource);
+                data.rtSurfaceData = pb.read(fgSurfaceData, ResourceState::ShaderResource);
+                data.sceneColor = pb.readWrite(sceneColor, ResourceState::UnorderedAccess);
+                pb.sideEffects();
+                data.device = device;
+                data.state = &state;
+                data.lighting = &lighting;
+                data.cbData = cb;
+                data.bounces = bounces;
+                data.samples = samples;
+                data.rayDistance = rayDistance;
+                data.staticDetailInstanceCount = scene->staticDetailInstanceCount;
+                data.width = dispatchW;
+                data.height = dispatchH;
+                data.reconstructed = reconstructionReady;
+                data.spatial = spatialReady;
+                data.markRecorded = markRecorded;
+            },
+            [](const RTGICompositePassData& data, const FrameGraph& fg, fg::RenderContext* ctx)
+            {
+                if (!data.state->initialRecorded || data.lighting->effective != LightingMode::RTGI)
+                    return;
+                if (data.reconstructed && !data.state->reconstruction.recorded)
+                    return;
+                if (data.spatial && !data.state->reconstruction.filterRecorded)
+                    return;
+
+                auto* diffuseTex = fg.GetPhysicalTexture(data.diffuse);
+                auto* specularTex = fg.GetPhysicalTexture(data.specular);
+                auto* emission = fg.GetPhysicalTexture(data.emission);
+                auto* albedoMetallic = fg.GetPhysicalTexture(data.albedoMetallic);
+                auto* depthTex = fg.GetPhysicalTexture(data.depth);
+                auto* normalTex = fg.GetPhysicalTexture(data.normal);
+                auto* baseColorTex = fg.GetPhysicalTexture(data.baseColor);
+                auto* rtNormalRoughness = fg.GetPhysicalTexture(data.rtNormalRoughness);
+                auto* rtSurfaceData = fg.GetPhysicalTexture(data.rtSurfaceData);
+                auto* outTex = fg.GetPhysicalTexture(data.sceneColor);
+                if (!diffuseTex || !specularTex || !emission || !albedoMetallic || !depthTex || !normalTex || !baseColorTex ||
+                    !rtNormalRoughness || !rtSurfaceData || !outTex)
+                {
+                    Msg("! [RTGI Composite] Null FG texture: diffuse=%d specular=%d emission=%d albedo=%d out=%d",
+                        !!diffuseTex, !!specularTex, !!emission, !!albedoMetallic, !!outTex);
+                    data.lighting->Fail(LightingFallback::ResourcesUnavailable);
+                    return;
+                }
+
+                auto* shaderLoader = GEnv.Render->GetShaderLoader();
+                auto* csReflection = shaderLoader->GetCachedReflection("rtgi_composite", ".cs");
+                if (!csReflection)
+                {
+                    data.lighting->Fail(LightingFallback::ShaderUnavailable);
+                    return;
+                }
+
+                nvrhi::IDevice* nvDevice = data.device->GetNVRHIDevice();
+                nvrhi::ICommandList* cmdList = ctx->GetCommandList();
+                cmdList->writeBuffer(data.state->cb, &data.cbData, sizeof(RTGICompositeParams));
+
+                framegraph::BindingSetBuilder bsb(*csReflection, nvDevice, "RTGI.Composite");
+                bsb.ConstantBuffer("RTGICompositeParams", data.state->cb);
+                bsb.Texture("t_Diffuse", diffuseTex);
+                bsb.Texture("t_Specular", specularTex);
+                bsb.Texture("t_Emission", emission);
+                bsb.Texture("t_AlbedoMetallic", albedoMetallic);
+                bsb.Texture("t_Depth", depthTex);
+                bsb.Texture("t_Normal", normalTex);
+                bsb.Texture("t_BaseColor", baseColorTex);
+                bsb.Texture("t_RTNormalRoughness", rtNormalRoughness);
+                bsb.Texture("t_RTSurfaceData", rtSurfaceData);
+                bsb.TextureUAV("u_SceneColor", outTex);
+                auto bindingSet = GetPassResourceCache().GetOrCreateBindingSet(bsb.Build(), data.state->compositeLayout, nvDevice);
+                if (!bindingSet)
+                {
+                    data.lighting->Fail(LightingFallback::BindingUnavailable);
+                    return;
+                }
+
+                nvrhi::ComputeState cs;
+                cs.pipeline = data.state->compositePipeline;
+                cs.bindings = { bindingSet };
+
+                cmdList->setComputeState(cs);
+                cmdList->dispatch((data.width + 7) / 8, (data.height + 7) / 8, 1);
+                if (data.markRecorded)
+                {
+                    data.lighting->recorded = true;
+                    data.lighting->rawSignalsRecorded = true;
+                    data.lighting->rtgiBounces = data.bounces;
+                    data.lighting->rtgiSamples = data.samples;
+                    data.lighting->rtgiRayDistance = data.rayDistance;
+                    data.lighting->rayStaticDetailInstances = data.staticDetailInstanceCount;
+                }
+            });
+        return compositeData.sceneColor;
+    };
+
+    VirtualResourceHandle composited = sourceColorIn;
+    bool denoised = false;
+    if (metalFXDenoise && metalFX && motionVectors.is_valid())
+    {
+        ResourceDesc packedDesc;
+        packedDesc.type = ResourceDesc::Type::Texture2D;
+        packedDesc.width = rtWidth;
+        packedDesc.height = rtHeight;
+        packedDesc.format = nvrhi::Format::RGBA16_FLOAT;
+        packedDesc.isUAV = true;
+        packedDesc.isTransient = true;
+        packedDesc.debugName = "rtgi_PackedRadiance";
+        const auto packed = fg.CreateTexture("rtgi_PackedRadiance", packedDesc);
+        if (packed.is_valid())
         {
-            RenderPassBuilder pb(builder, passHandle);
-            data.diffuse = pb.read(compositeDiffuse, ResourceState::ShaderResource);
-            data.specular = pb.read(compositeSpecular, ResourceState::ShaderResource);
-            data.emission = pb.read(fgEmission, ResourceState::ShaderResource);
-            data.albedoMetallic = pb.read(fgAlbedoMetallic, ResourceState::ShaderResource);
-            data.sceneColor = pb.readWrite(sourceColorIn, ResourceState::UnorderedAccess);
-            pb.sideEffects();
-            data.device = device;
-            data.state = &state;
-            data.lighting = &lighting;
-            data.cbData = compositeCB;
-            data.bounces = bounces;
-            data.samples = samples;
-            data.rayDistance = rayDistance;
-            data.staticDetailInstanceCount = scene->staticDetailInstanceCount;
-            data.width = width;
-            data.height = height;
-            data.reconstructed = reconstructionReady;
-            data.spatial = spatialReady;
-        },
-        [](const RTGICompositePassData& data, const FrameGraph& fg, fg::RenderContext* ctx)
-        {
-            if (!data.state->initialRecorded || data.lighting->effective != LightingMode::RTGI)
-                return;
-            if (data.reconstructed && !data.state->reconstruction.recorded)
-                return;
-            if (data.spatial && !data.state->reconstruction.filterRecorded)
-                return;
+            RTGICompositeParams packCB = {};
+            packCB.width = rtWidth;
+            packCB.height = rtHeight;
+            packCB.remodulate = reconstructionReady ? 1u : 0u;
+            packCB.scale = 1;
+            packCB.radiance = 1;
+            const auto packedOut = addComposite("RTGI Pack Radiance", compositeDiffuse, compositeSpecular, packed, packCB,
+                rtWidth, rtHeight, false);
 
-            auto* diffuse = fg.GetPhysicalTexture(data.diffuse);
-            auto* specular = fg.GetPhysicalTexture(data.specular);
-            auto* emission = fg.GetPhysicalTexture(data.emission);
-            auto* albedoMetallic = fg.GetPhysicalTexture(data.albedoMetallic);
-            auto* outTex = fg.GetPhysicalTexture(data.sceneColor);
-            if (!diffuse || !specular || !emission || !albedoMetallic || !outTex)
+            MetalFXGuideInputs guidesIn;
+            guidesIn.baseColor = baseColor;
+            guidesIn.normal = normal;
+            guidesIn.albedoMetallic = fgAlbedoMetallic;
+            guidesIn.normalRoughness = fgNormalRoughness;
+            guidesIn.depth = depth;
+            guidesIn.motion = motionVectors;
+            const auto guides = setupMetalFXGuidePass(fg, device, *metalFX, guidesIn, rtWidth, rtHeight);
+            if (guides.diffuseAlbedo.is_valid() && guides.depth.is_valid() && guides.motion.is_valid())
             {
-                Msg("! [RTGI Composite] Null FG texture: diffuse=%d specular=%d emission=%d albedo=%d out=%d",
-                    !!diffuse, !!specular, !!emission, !!albedoMetallic, !!outTex);
-                data.lighting->Fail(LightingFallback::ResourcesUnavailable);
-                return;
+                MetalFXDenoiseInputs denoiseIn;
+                denoiseIn.color = packedOut;
+                denoiseIn.depth = guides.depth;
+                denoiseIn.motion = guides.motion;
+                denoiseIn.diffuseAlbedo = guides.diffuseAlbedo;
+                denoiseIn.specularAlbedo = guides.specularAlbedo;
+                denoiseIn.normal = guides.normal;
+                denoiseIn.roughness = guides.roughness;
+                const auto denoisedGI = setupMetalFXDenoisePass(fg, device, *metalFX, denoiseIn, viewFrame, !hasPrevFrameData);
+
+                RTGICompositeParams upCB = {};
+                upCB.width = width;
+                upCB.height = height;
+                upCB.scale = rtScale;
+                upCB.radiance = 1;
+                upCB.pad0 = additiveComposite ? 1u : 0u;
+                composited = addComposite("RTGI Opaque Lighting", denoisedGI, compositeSpecular, sourceColorIn, upCB,
+                    width, height, true);
+                denoised = true;
             }
-
-            auto* shaderLoader = GEnv.Render->GetShaderLoader();
-            auto* csReflection = shaderLoader->GetCachedReflection("rtgi_composite", ".cs");
-            if (!csReflection)
-            {
-                data.lighting->Fail(LightingFallback::ShaderUnavailable);
-                return;
-            }
-
-            nvrhi::IDevice* nvDevice = data.device->GetNVRHIDevice();
-            nvrhi::ICommandList* cmdList = ctx->GetCommandList();
-            cmdList->writeBuffer(data.state->cb, &data.cbData, sizeof(RTGICompositeParams));
-
-            framegraph::BindingSetBuilder bsb(*csReflection, nvDevice, "RTGI.Composite");
-            bsb.ConstantBuffer("RTGICompositeParams", data.state->cb);
-            bsb.Texture("t_Diffuse", diffuse);
-            bsb.Texture("t_Specular", specular);
-            bsb.Texture("t_Emission", emission);
-            bsb.Texture("t_AlbedoMetallic", albedoMetallic);
-            bsb.TextureUAV("u_SceneColor", outTex);
-            auto bindingSet = GetPassResourceCache().GetOrCreateBindingSet(bsb.Build(), data.state->compositeLayout, nvDevice);
-            if (!bindingSet)
-            {
-                data.lighting->Fail(LightingFallback::BindingUnavailable);
-                return;
-            }
-
-            nvrhi::ComputeState cs;
-            cs.pipeline = data.state->compositePipeline;
-            cs.bindings = { bindingSet };
-
-            cmdList->setComputeState(cs);
-            cmdList->dispatch((data.width + 7) / 8, (data.height + 7) / 8, 1);
-            data.lighting->recorded = true;
-            data.lighting->rawSignalsRecorded = true;
-            data.lighting->rtgiBounces = data.bounces;
-            data.lighting->rtgiSamples = data.samples;
-            data.lighting->rtgiRayDistance = data.rayDistance;
-            data.lighting->rayStaticDetailInstances = data.staticDetailInstanceCount;
-        });
+        }
+    }
+    if (!denoised)
+    {
+        RTGICompositeParams compositeCB = {};
+        compositeCB.width = width;
+        compositeCB.height = height;
+        compositeCB.remodulate = reconstructionReady ? 1u : 0u;
+        compositeCB.scale = rtScale;
+        compositeCB.pad0 = additiveComposite ? 1u : 0u;
+        composited = addComposite("RTGI Opaque Lighting", compositeDiffuse, compositeSpecular, sourceColorIn, compositeCB,
+            width, height, true);
+    }
 
     ReSTIRGIOutput output;
-    output.sceneColor = compositeData.sceneColor;
+    output.sceneColor = composited;
     output.rawDiffuse = fgRawDiffuse;
     output.rawSpecular = fgRawSpecular;
     output.emission = fgEmission;

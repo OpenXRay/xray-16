@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "VulkanBackend.h"
+#include "Layers/xrRender/Upscaling/NgxDLSS.h"
 
 #include "xrCore/Threading/TaskManager.hpp"
 
@@ -154,14 +155,8 @@ bool VulkanBackend::Initialize(SDL_Window* window, u32 width, u32 height, bool e
         deviceDesc.computeQueueIndex = static_cast<int>(m_computeQueueFamily);
     }
 
-    Uint32 sdlExtCount = 0;
-    const char* const* sdlExts = SDL_Vulkan_GetInstanceExtensions(&sdlExtCount);
-    xr_vector<const char*> instanceExts(sdlExts, sdlExts + sdlExtCount);
-    instanceExts.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
-    if (m_swapchainColorSpaceEnabled && !ContainsExtension(instanceExts, VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME))
-        instanceExts.push_back(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
-    deviceDesc.instanceExtensions = instanceExts.data();
-    deviceDesc.numInstanceExtensions = instanceExts.size();
+    deviceDesc.instanceExtensions = m_instanceExtensions.data();
+    deviceDesc.numInstanceExtensions = m_instanceExtensions.size();
 
     deviceDesc.deviceExtensions = m_deviceExtensions.data();
     deviceDesc.numDeviceExtensions = m_deviceExtensions.size();
@@ -216,6 +211,17 @@ bool VulkanBackend::Initialize(SDL_Window* window, u32 width, u32 height, bool e
         Shutdown();
         return false;
     }
+    m_followupCommandList = m_nvrhiDevice->createCommandList(cmdParams);
+
+    {
+        xray::render::fg::DLSSVulkanInitInfo dlssInfo;
+        dlssInfo.instance = m_instance;
+        dlssInfo.physicalDevice = m_physicalDevice;
+        dlssInfo.device = m_device;
+        dlssInfo.getInstanceProcAddr = reinterpret_cast<void*>(VULKAN_HPP_DEFAULT_DISPATCHER.vkGetInstanceProcAddr);
+        dlssInfo.getDeviceProcAddr = reinterpret_cast<void*>(VULKAN_HPP_DEFAULT_DISPATCHER.vkGetDeviceProcAddr);
+        xray::render::fg::NgxDLSS_Initialize(dlssInfo);
+    }
 
     if (m_computeQueue) {
         m_asyncComputeEnabled = true;
@@ -261,6 +267,16 @@ void VulkanBackend::Shutdown() {
         m_submitThread.join();
     }
 
+    if (m_followupThread.joinable()) {
+        DrainFollowupPacer(false);
+        {
+            std::lock_guard<std::mutex> lk(m_followupMutex);
+            m_followupRun = false;
+        }
+        m_followupCv.notify_one();
+        m_followupThread.join();
+    }
+
     m_bindless.Shutdown();
     {
         std::lock_guard<std::mutex> qk(m_queueMutex);
@@ -275,6 +291,10 @@ void VulkanBackend::Shutdown() {
         pool.lists.clear();
     m_currentGraphics = nullptr;
     m_uploadCommandList = nullptr;
+    m_followupCommandList = nullptr;
+    m_presentFollowup = nullptr;
+
+    xray::render::fg::NgxDLSS_Shutdown();
 
     m_nvrhiDevice = nullptr;
     if (m_nvrhiVulkanDevice)
@@ -396,6 +416,25 @@ bool VulkanBackend::CreateInstance(SDL_Window* window, bool enableValidation) {
     }
     if (m_swapchainColorSpaceEnabled && !ContainsExtension(extensions, VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME))
         extensions.push_back(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
+
+    {
+        xr_vector<const char*> ngxInstExts;
+        xray::render::fg::NgxDLSS_GetRequiredInstanceExtensions(ngxInstExts);
+        for (const char* req : ngxInstExts)
+        {
+            if (!req || ContainsExtension(extensions, req))
+                continue;
+            for (const VkExtensionProperties& available : availableExtensions)
+            {
+                if (strcmp(available.extensionName, req) == 0)
+                {
+                    extensions.push_back(req);
+                    break;
+                }
+            }
+        }
+    }
+    m_instanceExtensions = extensions;
 
     xr_vector<const char*> layers;
     if (enableValidation) {
@@ -549,9 +588,11 @@ bool VulkanBackend::CreateLogicalDevice() {
     };
 
     m_bufferDeviceAddressEnabled = false;
+    m_opacityMicromapEnabled = false;
     bool accelerationStructureExtension = false;
     bool rayQueryExtension = false;
     bool deferredHostOperationsExtension = false;
+    bool opacityMicromapExtension = false;
     m_capabilities.meshShaders = false;
     m_capabilities.meshShaderMaxGroups = 0;
     u32 meshShaderMaxGroups = 0;
@@ -561,6 +602,12 @@ bool VulkanBackend::CreateLogicalDevice() {
     if (VULKAN_HPP_DEFAULT_DISPATCHER.vkEnumerateDeviceExtensionProperties(m_physicalDevice, nullptr, &extensionCount, nullptr) == VK_SUCCESS) {
         xr_vector<VkExtensionProperties> extensions(extensionCount);
         if (VULKAN_HPP_DEFAULT_DISPATCHER.vkEnumerateDeviceExtensionProperties(m_physicalDevice, nullptr, &extensionCount, extensions.data()) == VK_SUCCESS) {
+            auto hasDevExt = [&](const char* name) -> bool {
+                for (const auto& extension : extensions)
+                    if (strcmp(extension.extensionName, name) == 0)
+                        return true;
+                return false;
+            };
             for (const auto& extension : extensions)
             {
                 if (strcmp(extension.extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME) == 0)
@@ -571,6 +618,19 @@ bool VulkanBackend::CreateLogicalDevice() {
                     rayQueryExtension = true;
                 if (strcmp(extension.extensionName, VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME) == 0)
                     deferredHostOperationsExtension = true;
+                if (strcmp(extension.extensionName, VK_EXT_OPACITY_MICROMAP_EXTENSION_NAME) == 0)
+                    opacityMicromapExtension = true;
+            }
+            {
+                xr_vector<const char*> ngxDevExts;
+                xray::render::fg::NgxDLSS_GetRequiredDeviceExtensions(m_instance, m_physicalDevice, ngxDevExts);
+                for (const char* req : ngxDevExts)
+                {
+                    if (!req || ContainsExtension(m_deviceExtensions, req))
+                        continue;
+                    if (hasDevExt(req))
+                        m_deviceExtensions.push_back(req);
+                }
             }
             for (u32 i = 0; i < extensionCount; ++i) {
                 if (strcmp(extensions[i].extensionName, VK_EXT_MESH_SHADER_EXTENSION_NAME) != 0)
@@ -656,6 +716,8 @@ bool VulkanBackend::CreateLogicalDevice() {
     accelerationStructureFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR;
     VkPhysicalDeviceRayQueryFeaturesKHR rayQueryFeatures = {};
     rayQueryFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR;
+    VkPhysicalDeviceOpacityMicromapFeaturesEXT opacityMicromapFeatures = {};
+    opacityMicromapFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_OPACITY_MICROMAP_FEATURES_EXT;
 
     VkPhysicalDeviceFeatures2 features2 = {};
     features2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
@@ -680,11 +742,15 @@ bool VulkanBackend::CreateLogicalDevice() {
         supportedAccelerationStructureFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR;
         VkPhysicalDeviceRayQueryFeaturesKHR supportedRayQueryFeatures = {};
         supportedRayQueryFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR;
+        VkPhysicalDeviceOpacityMicromapFeaturesEXT supportedOpacityMicromapFeatures = {};
+        supportedOpacityMicromapFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_OPACITY_MICROMAP_FEATURES_EXT;
         const bool rayTracingExtensions = accelerationStructureExtension && rayQueryExtension && deferredHostOperationsExtension;
         if (rayTracingExtensions)
         {
             sup11.pNext = &supportedAccelerationStructureFeatures;
             supportedAccelerationStructureFeatures.pNext = &supportedRayQueryFeatures;
+            if (opacityMicromapExtension)
+                supportedRayQueryFeatures.pNext = &supportedOpacityMicromapFeatures;
         }
         VkPhysicalDeviceFeatures2 sup2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
         sup2.pNext = &sup12;
@@ -735,9 +801,21 @@ bool VulkanBackend::CreateLogicalDevice() {
             rayQueryFeatures.pNext = vulkan11Features.pNext;
             accelerationStructureFeatures.pNext = &rayQueryFeatures;
             vulkan11Features.pNext = &accelerationStructureFeatures;
-            m_deviceExtensions.push_back(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
-            m_deviceExtensions.push_back(VK_KHR_RAY_QUERY_EXTENSION_NAME);
-            m_deviceExtensions.push_back(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
+            if (!ContainsExtension(m_deviceExtensions, VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME))
+                m_deviceExtensions.push_back(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
+            if (!ContainsExtension(m_deviceExtensions, VK_KHR_RAY_QUERY_EXTENSION_NAME))
+                m_deviceExtensions.push_back(VK_KHR_RAY_QUERY_EXTENSION_NAME);
+            if (!ContainsExtension(m_deviceExtensions, VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME))
+                m_deviceExtensions.push_back(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
+            if (opacityMicromapExtension && supportedOpacityMicromapFeatures.micromap)
+            {
+                opacityMicromapFeatures.micromap = VK_TRUE;
+                opacityMicromapFeatures.pNext = vulkan11Features.pNext;
+                vulkan11Features.pNext = &opacityMicromapFeatures;
+                if (!ContainsExtension(m_deviceExtensions, VK_EXT_OPACITY_MICROMAP_EXTENSION_NAME))
+                    m_deviceExtensions.push_back(VK_EXT_OPACITY_MICROMAP_EXTENSION_NAME);
+                m_opacityMicromapEnabled = true;
+            }
         }
         else if (!rayTracingExtensions)
         {
@@ -846,9 +924,7 @@ bool VulkanBackend::CreateSwapChain(u32 width, u32 height) {
     if (surfaceCaps.currentExtent.width != UINT32_MAX)
         extent = surfaceCaps.currentExtent;
 
-    u32 imageCount = BACK_BUFFER_COUNT;
-    if (imageCount < surfaceCaps.minImageCount)
-        imageCount = surfaceCaps.minImageCount;
+    u32 imageCount = std::max(BACK_BUFFER_COUNT, surfaceCaps.minImageCount + 1u);
     if (surfaceCaps.maxImageCount > 0 && imageCount > surfaceCaps.maxImageCount)
         imageCount = surfaceCaps.maxImageCount;
 
@@ -938,6 +1014,11 @@ void VulkanBackend::CreateSyncObjects() {
     m_renderFinished.resize(m_swapchainImages.size(), VK_NULL_HANDLE);
     for (auto& semaphore : m_renderFinished)
         VULKAN_HPP_DEFAULT_DISPATCHER.vkCreateSemaphore(m_device, &semInfo, nullptr, &semaphore);
+    for (u32 i = 0; i < 2; ++i) {
+        VULKAN_HPP_DEFAULT_DISPATCHER.vkCreateSemaphore(m_device, &semInfo, nullptr, &m_followupImageAvailable[i]);
+        m_followupSubmissionIDs[i] = 0;
+    }
+    m_followupSlot = 0;
     m_acquiredImageCount = 0;
 }
 
@@ -952,6 +1033,14 @@ void VulkanBackend::DestroySyncObjects() {
         m_frameSubmissionIDs[i] = 0;
         m_frameSubmissionPending[i] = false;
     }
+    for (u32 i = 0; i < 2; ++i) {
+        if (m_followupImageAvailable[i]) {
+            VULKAN_HPP_DEFAULT_DISPATCHER.vkDestroySemaphore(m_device, m_followupImageAvailable[i], nullptr);
+            m_followupImageAvailable[i] = VK_NULL_HANDLE;
+        }
+        m_followupSubmissionIDs[i] = 0;
+    }
+    m_followupSlot = 0;
     for (VkSemaphore semaphore : m_renderFinished) {
         if (semaphore)
             VULKAN_HPP_DEFAULT_DISPATCHER.vkDestroySemaphore(m_device, semaphore, nullptr);
@@ -976,7 +1065,9 @@ void VulkanBackend::QueryCapabilities() {
     m_capabilities.rayTracingUpdates = m_capabilities.rayTracing;
     m_capabilities.rayTracingCompaction = m_capabilities.rayTracing &&
         m_nvrhiDevice->queryFeatureSupport(nvrhi::Feature::RayTracingCompaction);
-    Msg("* [VulkanBackend] Ray tracing (path tracer / RTGI): %s", m_capabilities.rayTracing ? "ENABLED" : "DISABLED");
+    Msg("* [VulkanBackend] Ray tracing (path tracer / RTGI): %s (OpacityMicromap: %s)",
+        m_capabilities.rayTracing ? "ENABLED" : "DISABLED",
+        (m_capabilities.rayTracing && m_nvrhiDevice->queryFeatureSupport(nvrhi::Feature::RayTracingOpacityMicromap)) ? "ENABLED" : "DISABLED");
 
     VkPhysicalDeviceProperties props;
     VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPhysicalDeviceProperties(m_physicalDevice, &props);
@@ -1038,38 +1129,202 @@ nvrhi::ITexture* VulkanBackend::GetBackBuffer() {
     return m_backBuffers[m_currentImageIndex].Get();
 }
 
+void VulkanBackend::SetPresentFollowup(nvrhi::ITexture* texture) {
+    m_presentFollowup = texture;
+}
+
+void VulkanBackend::FollowupPacerMain() {
+    for (;;) {
+        nvrhi::TextureHandle tex;
+        {
+            std::unique_lock<std::mutex> lk(m_followupMutex);
+            m_followupCv.wait(lk, [&] { return m_followupQueued != nullptr || !m_followupRun; });
+            if (!m_followupRun && !m_followupQueued)
+                return;
+
+            while (m_followupQueued && !m_followupFlushNow && !m_followupDiscard && m_followupRun) {
+                if (m_followupCv.wait_until(lk, m_followupTargetTime) == std::cv_status::timeout)
+                    break;
+            }
+
+            const bool discard = m_followupDiscard || !m_followupRun;
+            tex = std::move(m_followupQueued);
+            m_followupFlushNow = false;
+            m_followupDiscard = false;
+            if (discard || !tex) {
+                m_followupDoneCv.notify_all();
+                continue;
+            }
+            m_followupBusy = true;
+        }
+
+        {
+            std::scoped_lock sc(m_swapchainMutex, m_queueMutex);
+            if (!m_swapchainNeedsReset.load(std::memory_order_acquire))
+                PresentFollowupLocked(tex.Get());
+        }
+
+        tex = nullptr;
+        {
+            std::lock_guard<std::mutex> lk(m_followupMutex);
+            m_followupBusy = false;
+        }
+        m_followupDoneCv.notify_all();
+    }
+}
+
+void VulkanBackend::ScheduleFollowupPresent(nvrhi::TextureHandle texture) {
+    if (!texture)
+        return;
+
+    // Fallback to immediate present if the swapchain cannot hold two acquired images concurrently.
+    if (m_maxAcquiredImageCount < 2) {
+        std::scoped_lock sc(m_swapchainMutex, m_queueMutex);
+        if (!m_swapchainNeedsReset.load(std::memory_order_acquire))
+            PresentFollowupLocked(texture.Get());
+        return;
+    }
+
+    using Clock = std::chrono::steady_clock;
+    const auto now = Clock::now();
+    if (m_hasLastPresentTime) {
+        const double dtMs = std::chrono::duration<double, std::milli>(now - m_lastPresentTime).count();
+        if (dtMs > 1.0 && dtMs < 100.0)
+            m_smoothedFrameMs = m_smoothedFrameMs * 0.8 + dtMs * 0.2;
+    }
+    m_lastPresentTime = now;
+    m_hasLastPresentTime = true;
+
+    const double delayMs = std::clamp(m_smoothedFrameMs * 0.48, 1.5, 22.0);
+    const auto targetTime = now + std::chrono::microseconds(static_cast<int64_t>(delayMs * 1000.0));
+
+    {
+        std::lock_guard<std::mutex> lk(m_followupMutex);
+        if (!m_followupThread.joinable()) {
+            m_followupRun = true;
+            m_followupThread = std::thread([this] { FollowupPacerMain(); });
+        }
+        m_followupQueued = std::move(texture);
+        m_followupTargetTime = targetTime;
+        m_followupFlushNow = false;
+        m_followupDiscard = false;
+    }
+    m_followupCv.notify_one();
+}
+
+void VulkanBackend::DrainFollowupPacer(bool presentNow) {
+    if (!m_followupThread.joinable())
+        return;
+    std::unique_lock<std::mutex> lk(m_followupMutex);
+    if (!m_followupQueued && !m_followupBusy)
+        return;
+    if (presentNow)
+        m_followupFlushNow = true;
+    else
+        m_followupDiscard = true;
+    m_followupCv.notify_one();
+    m_followupDoneCv.wait(lk, [&] { return !m_followupQueued && !m_followupBusy; });
+}
+
+void VulkanBackend::PresentFollowupLocked(nvrhi::ITexture* texture) {
+    const u32 slot = m_followupSlot;
+    VkSemaphore acqSem = m_followupImageAvailable[slot];
+    if (!texture || !m_followupCommandList || !acqSem || !m_swapchain || !m_nvrhiVulkanDevice)
+        return;
+
+    auto* vkDev = static_cast<nvrhi::vulkan::IDevice*>(m_nvrhiVulkanDevice.Get());
+    if (m_followupSubmissionIDs[slot] != 0) {
+        const VkSemaphore timelineSem = vkDev->getQueueSemaphore(nvrhi::CommandQueue::Graphics);
+        VkSemaphoreWaitInfo waitInfo = {};
+        waitInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
+        waitInfo.semaphoreCount = 1;
+        waitInfo.pSemaphores = &timelineSem;
+        waitInfo.pValues = &m_followupSubmissionIDs[slot];
+        VULKAN_HPP_DEFAULT_DISPATCHER.vkWaitSemaphores(m_device, &waitInfo, 20'000'000ULL);
+    }
+
+    u32 followupIndex = 0;
+    VkResult acq = VULKAN_HPP_DEFAULT_DISPATCHER.vkAcquireNextImageKHR(
+        m_device, m_swapchain, 20'000'000ULL, acqSem, VK_NULL_HANDLE, &followupIndex);
+    if (acq != VK_SUCCESS && acq != VK_SUBOPTIMAL_KHR) {
+        if (acq == VK_ERROR_OUT_OF_DATE_KHR)
+            m_swapchainNeedsReset.store(true, std::memory_order_release);
+        return;
+    }
+
+    auto* dst = m_backBuffers[followupIndex].Get();
+    m_followupCommandList->open();
+    m_followupCommandList->setTextureState(texture, nvrhi::AllSubresources, nvrhi::ResourceStates::CopySource);
+    m_followupCommandList->setTextureState(dst, nvrhi::AllSubresources, nvrhi::ResourceStates::CopyDest);
+    m_followupCommandList->commitBarriers();
+    m_followupCommandList->copyTexture(dst, nvrhi::TextureSlice(), texture, nvrhi::TextureSlice());
+    m_followupCommandList->setTextureState(dst, nvrhi::AllSubresources, nvrhi::ResourceStates::Present);
+    m_followupCommandList->commitBarriers();
+    m_followupCommandList->close();
+
+    vkDev->queueWaitForSemaphore(nvrhi::CommandQueue::Graphics, acqSem, 0);
+    vkDev->queueSignalSemaphore(nvrhi::CommandQueue::Graphics, m_renderFinished[followupIndex], 0);
+    nvrhi::ICommandList* cl = m_followupCommandList.Get();
+    const u64 instanceID = m_nvrhiDevice->executeCommandLists(&cl, 1, nvrhi::CommandQueue::Graphics);
+    m_followupSubmissionIDs[slot] = instanceID;
+    m_followupSlot ^= 1u;
+
+    VkPresentInfoKHR presentInfo = {};
+    presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+    presentInfo.waitSemaphoreCount = 1;
+    presentInfo.pWaitSemaphores = &m_renderFinished[followupIndex];
+    presentInfo.swapchainCount = 1;
+    presentInfo.pSwapchains = &m_swapchain;
+    presentInfo.pImageIndices = &followupIndex;
+    VkResult pres = VULKAN_HPP_DEFAULT_DISPATCHER.vkQueuePresentKHR(m_graphicsQueue, &presentInfo);
+    if (pres == VK_ERROR_OUT_OF_DATE_KHR || pres == VK_SUBOPTIMAL_KHR)
+        m_swapchainNeedsReset.store(true, std::memory_order_release);
+}
+
 void VulkanBackend::Present(bool vsync) {
     m_requestedVSync = vsync;
 
     if (m_asyncSubmit || !m_presentPending)
         return;
     m_presentPending = false;
+    nvrhi::TextureHandle followup = std::move(m_presentFollowup);
+    m_presentFollowup = nullptr;
 
     ZoneScopedN("VulkanBackend::Present");
 
-    std::scoped_lock sc(m_swapchainMutex, m_queueMutex);
+    // Ensure any previous frame's paced real-frame present finishes BEFORE presenting this frame.
+    DrainFollowupPacer(true);
 
-    VkPresentInfoKHR presentInfo = {};
-    presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
-    presentInfo.waitSemaphoreCount = 1;
-    presentInfo.pWaitSemaphores = &m_renderFinished[m_currentImageIndex];
-    presentInfo.swapchainCount = 1;
-    presentInfo.pSwapchains = &m_swapchain;
-    presentInfo.pImageIndices = &m_currentImageIndex;
+    VkResult result = VK_SUCCESS;
+    {
+        std::scoped_lock sc(m_swapchainMutex, m_queueMutex);
 
-    VkResult result = VULKAN_HPP_DEFAULT_DISPATCHER.vkQueuePresentKHR(m_graphicsQueue, &presentInfo);
-    if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR) {
-        m_swapchainNeedsReset.store(true, std::memory_order_release);
-        Msg("* [VulkanBackend] Swapchain out of date, resize needed");
+        VkPresentInfoKHR presentInfo = {};
+        presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+        presentInfo.waitSemaphoreCount = 1;
+        presentInfo.pWaitSemaphores = &m_renderFinished[m_currentImageIndex];
+        presentInfo.swapchainCount = 1;
+        presentInfo.pSwapchains = &m_swapchain;
+        presentInfo.pImageIndices = &m_currentImageIndex;
+
+        result = VULKAN_HPP_DEFAULT_DISPATCHER.vkQueuePresentKHR(m_graphicsQueue, &presentInfo);
+        if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR) {
+            m_swapchainNeedsReset.store(true, std::memory_order_release);
+            Msg("* [VulkanBackend] Swapchain out of date, resize needed");
+        }
+        R_ASSERT2(result == VK_SUCCESS || result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR,
+            "Vulkan presentation failed");
     }
-    R_ASSERT2(result == VK_SUCCESS || result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR,
-        "Vulkan presentation failed");
+
+    if (followup && (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR))
+        ScheduleFollowupPresent(std::move(followup));
 
     m_currentFrameIndex = (m_currentFrameIndex + 1) % BACK_BUFFER_COUNT;
 }
 
 void VulkanBackend::ResizeSwapChain(u32 width, u32 height) {
     WaitForIdle();
+    xray::render::fg::NgxDLSS_ReleaseFeatures();
     DestroySyncObjects();
 
     DestroySwapChain();
@@ -1234,6 +1489,10 @@ void VulkanBackend::EndFrame() {
     job.frameIndex = m_currentFrameIndex;
     job.imageIndex = m_currentImageIndex;
     job.slot = m_recordSlot;
+    if (m_asyncSubmit) {
+        job.followupTexture = m_presentFollowup;
+        m_presentFollowup = nullptr;
+    }
     m_graphicsWaits.Clear();
     m_frameGraphicsSubmitted = true;
 
@@ -1317,27 +1576,33 @@ void VulkanBackend::SubmitThreadMain() {
 
         {
             ZoneScopedN("VulkanBackend::Present");
+            DrainFollowupPacer(true);
             const auto tPre = Clock::now();
-            std::scoped_lock sc(m_swapchainMutex, m_queueMutex);
-            const auto tPresentLocked = Clock::now();
-            storeMax(m_stPresentLockUs, usBetween(tPre, tPresentLocked));
+            VkResult result = VK_SUCCESS;
+            {
+                std::scoped_lock sc(m_swapchainMutex, m_queueMutex);
+                const auto tPresentLocked = Clock::now();
+                storeMax(m_stPresentLockUs, usBetween(tPre, tPresentLocked));
 
-            VkPresentInfoKHR presentInfo = {};
-            presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
-            presentInfo.waitSemaphoreCount = 1;
-            presentInfo.pWaitSemaphores = &job.renderFinished;
-            presentInfo.swapchainCount = 1;
-            presentInfo.pSwapchains = &m_swapchain;
-            presentInfo.pImageIndices = &job.imageIndex;
+                VkPresentInfoKHR presentInfo = {};
+                presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+                presentInfo.waitSemaphoreCount = 1;
+                presentInfo.pWaitSemaphores = &job.renderFinished;
+                presentInfo.swapchainCount = 1;
+                presentInfo.pSwapchains = &m_swapchain;
+                presentInfo.pImageIndices = &job.imageIndex;
 
-            VkResult result = VULKAN_HPP_DEFAULT_DISPATCHER.vkQueuePresentKHR(m_graphicsQueue, &presentInfo);
-            if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR) {
-                m_swapchainNeedsReset.store(true, std::memory_order_release);
-                Msg("* [VulkanBackend] Swapchain out of date, resize needed");
+                result = VULKAN_HPP_DEFAULT_DISPATCHER.vkQueuePresentKHR(m_graphicsQueue, &presentInfo);
+                if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR) {
+                    m_swapchainNeedsReset.store(true, std::memory_order_release);
+                    Msg("* [VulkanBackend] Swapchain out of date, resize needed");
+                }
+                R_ASSERT2(result == VK_SUCCESS || result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR,
+                    "Vulkan presentation failed");
+                storeMax(m_stPresentUs, usBetween(tPresentLocked, Clock::now()));
             }
-            R_ASSERT2(result == VK_SUCCESS || result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR,
-                "Vulkan presentation failed");
-            storeMax(m_stPresentUs, usBetween(tPresentLocked, Clock::now()));
+            if (job.followupTexture && (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR))
+                ScheduleFollowupPresent(std::move(job.followupTexture));
         }
 
         {
@@ -1391,6 +1656,7 @@ void VulkanBackend::FlushSubmits() {
 
 void VulkanBackend::WaitForIdle() {
     FlushSubmits();
+    DrainFollowupPacer(false);
     if (m_gcTask) {
         TaskScheduler->Wait(m_gcTask);
         m_gcTask.Reset();

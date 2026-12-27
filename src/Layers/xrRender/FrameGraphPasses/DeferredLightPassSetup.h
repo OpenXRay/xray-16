@@ -83,11 +83,13 @@ public:
     xray::profiler::GPUProfiler* gpuProfiler = nullptr;
     u32 width = 0;
     u32 height = 0;
+    u32 hybridSkipMask = 0;
 };
 
 void ProcessDeferredLightStats(DeferredLightPassState& state, nvrhi::IDevice* device);
 
 framegraph::DefaultOutputLayout setupDeferredLightPass(framegraph::FrameGraph& fg, fg::RenderDevice* device, const framegraph::DefaultOutputLayout& inputs,
     u32 width, u32 height, framegraph::VirtualResourceHandle sunMask, const LocalShadowOutput& localShadow, const ClusterLightOutput& clusterLights,
-    const SkyEnvironmentFrame& sky, xray::profiler::GPUProfiler* gpuProfiler, DeferredLightPassState* state, LightingFrameState* lighting);
+    const SkyEnvironmentFrame& sky, xray::profiler::GPUProfiler* gpuProfiler, DeferredLightPassState* state, LightingFrameState* lighting,
+    u32 hybridSkipMask = 0);
 }

@@ -1010,8 +1010,8 @@ bool DDSLoader::LoadVideoTexture(const char* filePath, DDSData& outData) {
 
     u32 videoWidth = theoraSurface->Width(true);
     u32 videoHeight = theoraSurface->Height(true);
-    u32 texWidth = theoraSurface->Width(false);
-    u32 texHeight = theoraSurface->Height(false);
+    u32 texWidth = videoWidth;
+    u32 texHeight = videoHeight;
 
     outData.type = DDSData::TextureType::Video;
     outData.videoState = xr_new<DDSData::VideoState>();
@@ -1264,8 +1264,12 @@ bool DDSLoader::UpdateVideoFrame(DDSData& data, u32 currentTime) {
         return false;
     }
 
-    u32 texWidth = theora->Width(false);
-    u32 videoWidth = theora->Width(true);
+    const u32 texWidth = videoState->textureWidth;
+    const u32 videoWidth = videoState->frameWidth;
+    const size_t requiredPixels = size_t(texWidth) * videoState->textureHeight;
+    if (texWidth < videoWidth || videoState->frameBuffer.size() < requiredPixels) {
+        return false;
+    }
 
     int pos = 0;
     theora->DecompressFrame(

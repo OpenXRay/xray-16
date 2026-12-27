@@ -134,6 +134,36 @@ float vsmDepthD(uint slot, float2 pl)
     return g_AtlasDyn.SampleLevel(smp_nofilter, (base + pl) / kDimD, 0).r;
 }
 
+float vsmPcf2x2S(uint slot, float2 pl, float zRef)
+{
+    int2 pageOrigin = int2(int(slot % uint(VSM_ATLAS_W_S)), int(slot / uint(VSM_ATLAS_W_S))) * VSM_PAGE_SIZE;
+    float2 tc = pl * float(VSM_PAGE_SIZE) - 0.5;
+    int2 t0 = int2(floor(tc));
+    float2 f = tc - float2(t0);
+    int2 c0 = clamp(t0, int2(0, 0), int2(VSM_PAGE_SIZE - 1, VSM_PAGE_SIZE - 1));
+    int2 c1 = clamp(t0 + int2(1, 1), int2(0, 0), int2(VSM_PAGE_SIZE - 1, VSM_PAGE_SIZE - 1));
+    float l00 = (g_Atlas.Load(int3(pageOrigin + int2(c0.x, c0.y), 0)) > zRef) ? 0.0 : 1.0;
+    float l10 = (g_Atlas.Load(int3(pageOrigin + int2(c1.x, c0.y), 0)) > zRef) ? 0.0 : 1.0;
+    float l01 = (g_Atlas.Load(int3(pageOrigin + int2(c0.x, c1.y), 0)) > zRef) ? 0.0 : 1.0;
+    float l11 = (g_Atlas.Load(int3(pageOrigin + int2(c1.x, c1.y), 0)) > zRef) ? 0.0 : 1.0;
+    return lerp(lerp(l00, l10, f.x), lerp(l01, l11, f.x), f.y);
+}
+
+float vsmPcf2x2D(uint slot, float2 pl, float zRef)
+{
+    int2 pageOrigin = int2(int(slot % uint(VSM_ATLAS_W)), int(slot / uint(VSM_ATLAS_W))) * VSM_PAGE_SIZE;
+    float2 tc = pl * float(VSM_PAGE_SIZE) - 0.5;
+    int2 t0 = int2(floor(tc));
+    float2 f = tc - float2(t0);
+    int2 c0 = clamp(t0, int2(0, 0), int2(VSM_PAGE_SIZE - 1, VSM_PAGE_SIZE - 1));
+    int2 c1 = clamp(t0 + int2(1, 1), int2(0, 0), int2(VSM_PAGE_SIZE - 1, VSM_PAGE_SIZE - 1));
+    float l00 = (g_AtlasDyn.Load(int3(pageOrigin + int2(c0.x, c0.y), 0)) > zRef) ? 0.0 : 1.0;
+    float l10 = (g_AtlasDyn.Load(int3(pageOrigin + int2(c1.x, c0.y), 0)) > zRef) ? 0.0 : 1.0;
+    float l01 = (g_AtlasDyn.Load(int3(pageOrigin + int2(c0.x, c1.y), 0)) > zRef) ? 0.0 : 1.0;
+    float l11 = (g_AtlasDyn.Load(int3(pageOrigin + int2(c1.x, c1.y), 0)) > zRef) ? 0.0 : 1.0;
+    return lerp(lerp(l00, l10, f.x), lerp(l01, l11, f.x), f.y);
+}
+
 float sampleVSM(float3 wp, float3 nrm, float tanT, out float dynOcc, out float dynHit, out float statLit, out float thick, out bool noPage)
 {
     dynOcc = 0.0;
@@ -206,6 +236,8 @@ float sampleVSM(float3 wp, float3 nrm, float tanT, out float dynOcc, out float d
         float2 tap = float2(float(dx), float(dy)) * kTexel;
         float2 pl = clamp(pageLocal + tap, float2(kInset, kInset), float2(1.0 - kInset, 1.0 - kInset));
         float2 plG = clamp(pageLocalG + tap, float2(kInset, kInset), float2(1.0 - kInset, 1.0 - kInset));
+        float tapLitS = vsmPcf2x2S(slot, plG, zHere + bias);
+        float tapLit = tapLitS;
         float occS = vsmDepthS(slot, plG);
         bool shS = occS > zHere + bias;
         bool sh = shS;
@@ -213,11 +245,16 @@ float sampleVSM(float3 wp, float3 nrm, float tanT, out float dynOcc, out float d
         if (hasD || dbgD)
         {
             float d = vsmDepthD(slotD, pl);
-            if (hasD && d > zHereD + biasD)
+            if (hasD)
             {
-                sh = true;
-                dynHit += 1.0 / 9.0;
-                occDist = max(occDist, d - zHereD);
+                float tapLitD = vsmPcf2x2D(slotD, pl, zHereD + biasD);
+                tapLit = min(tapLit, tapLitD);
+                dynHit += (1.0 - tapLitD) * (1.0 / 9.0);
+                if (d > zHereD + biasD)
+                {
+                    sh = true;
+                    occDist = max(occDist, d - zHereD);
+                }
             }
             if (dbgD)
             {
@@ -235,8 +272,8 @@ float sampleVSM(float3 wp, float3 nrm, float tanT, out float dynOcc, out float d
             thickSum += occDist;
             thickCnt += 1.0;
         }
-        lit += sh ? 0.0 : 1.0;
-        litS += shS ? 0.0 : 1.0;
+        lit += tapLit;
+        litS += tapLitS;
     }
     if (thickCnt > 0.5)
         thick = thickSum / (thickCnt * vsm_zparams.y);
@@ -328,7 +365,7 @@ float sampleVSMSoft(float3 wp, float3 nrm, float tanT, float rot, float dist,
     float biasC = (g_Params2.w > 0.0) ? g_Params2.w : vsm_zparams.z;
     float biasD = vsm_zparams.w;
 
-    int ns = min(max(int(g_Params3.y), 1), dist > 60.0 ? 2 : (dist > 25.0 ? 3 : 32));
+    int ns = min(max(int(g_Params3.y), 1), dist > 80.0 ? 2 : (dist > 35.0 ? 3 : 32));
     float sumD = 0.0;
     float cntD = 0.0;
     for (int s = 0; s < ns; ++s)
@@ -363,17 +400,43 @@ float sampleVSMSoft(float3 wp, float3 nrm, float tanT, float rot, float dist,
         }
     }
 
+    float distB = 0.0;
     if (cntD < 0.5)
-        return 1.0;
-    float distB = max(sumD / cntD - zS, 0.0) / max(zScale, 1e-9);
+    {
+        if (L > 3)
+            return 1.0;
+        // Verify center 2x2 neighborhood before early-out so thin edges never snap to 1.0 between frames
+        float2 plCG = vsmFramePl(frC, lpSG.xy, pwL);
+        float centerLit = vsmPcf2x2S(slotSC, plCG, zS + biasC);
+        if (useD && slotDC < uint(VSM_MAX_PHYS))
+            centerLit = min(centerLit, vsmPcf2x2D(slotDC, plC, zSD + biasD));
+        if (centerLit > 0.999)
+            return 1.0;
+    }
+    else
+    {
+        distB = max(sumD / cntD - zS, 0.0) / max(zScale, 1e-9);
+        // Deep-umbra early-out: if the entire rMax blocker disk + center 2x2 are deeply occluded (e.g. indoors),
+        // skip the 10-tap PCF loop with bit-exact 0.0 shadow output
+        if (cntD >= float(ns) - 0.5 && ns >= 5 && distB > 0.15 && !dbgD && !useD)
+        {
+            float2 plCG = vsmFramePl(frC, lpSG.xy, pwL);
+            if (vsmPcf2x2S(slotSC, plCG, zS + biasC) <= 0.001)
+            {
+                thick = distB;
+                statLit = 0.0;
+                return 0.0;
+            }
+        }
+    }
     thick = distB;
-    float w = clamp(tanS * distB, 0.75 * texelW, rMax);
+    float w = clamp(tanS * distB, 1.5 * texelW, rMax);
 
     float3 wpF = haveN ? wp + nrm * min(max(w, 2.0 * texelW), kMaxNormalOffset) : wp;
     float3 lpF = mul(vsm_view, float4(wpF, 1.0)).xyz;
     float zFD = 1.0 - (lpF.z - vsm_zparams.x) * zScale;
 
-    int nf = min(max(int(g_Params3.x), 1), dist > 60.0 ? 2 : (dist > 25.0 ? 4 : 32));
+    int nf = min(max(int(g_Params3.x), 1), dist > 80.0 ? 3 : (dist > 35.0 ? 5 : 32));
     float lit = 0.0;
     float litS = 0.0;
     float taken = 0.0;
@@ -397,16 +460,16 @@ float sampleVSMSoft(float3 wp, float3 nrm, float tanT, float rot, float dist,
         float3 lpT = vsmFrameLp(frT, wpT);
         float2 plG = vsmFramePl(frT, lpT.xy, pwL);
         float zT = 1.0 - (lpT.z - vsm_zparams.x) * zScale;
-        float occS = vsmDepthS(sS, plG);
-        bool shS = occS > zT + bias;
-        bool sh = shS;
+        float tapLitS = (vsmDepthS(sS, plG) > zT + bias) ? 0.0 : 1.0;
+        float tapLit = tapLitS;
         if ((useD || dbgD) && sD < uint(VSM_MAX_PHYS))
         {
             float d = vsmDepthD(sD, pl);
-            if (useD && d > zFD + biasD)
+            if (useD)
             {
-                sh = true;
-                hitD += 1.0;
+                float tapLitD = (d > zFD + biasD) ? 0.0 : 1.0;
+                tapLit = min(tapLit, tapLitD);
+                hitD += 1.0 - tapLitD;
             }
             if (dbgD)
             {
@@ -415,12 +478,12 @@ float sampleVSMSoft(float3 wp, float3 nrm, float tanT, float rot, float dist,
                     if (d > 0.001)
                         occDbg += 1.0;
                 }
-                else if ((g_PrevCamPos.w > 1.5 || !shS) && (d > zFD + biasD))
+                else if ((g_PrevCamPos.w > 1.5 || tapLitS > 0.5) && (d > zFD + biasD))
                     occDbg += 1.0;
             }
         }
-        lit += sh ? 0.0 : 1.0;
-        litS += shS ? 0.0 : 1.0;
+        lit += tapLit;
+        litS += tapLitS;
     }
     if (taken < 0.5)
     {
@@ -432,6 +495,86 @@ float sampleVSMSoft(float3 wp, float3 nrm, float tanT, float rot, float dist,
     dynOcc = occDbg * inv;
     statLit = litS * inv;
     return lit * inv;
+}
+
+// Crisp foliage-only screen-space sun contact shadow raymarch (r2_sun_details):
+// ONLY grass/foliage pixels cast shadows here (solid geometry already casts exact 3D VSM shadows),
+// using exact world-space meter thickness so distant walls/props never produce blurry double-shadow halos.
+float sampleGrassContactShadow(float3 wp, float3 nrm, float dist, float rot, bool hud, bool isFoliageReceiver, float3 sunL)
+{
+    if (hud || foliage_params2.y < 0.5 || dist > 28.0 || sunL.y <= 0.05)
+        return 1.0;
+    if (!isFoliageReceiver && dot(nrm, sunL) <= 0.05)
+        return 1.0;
+
+    float distFade = smoothstep(28.0, 16.0, dist);
+    float rayLen = clamp(lerp(0.22, 0.38, saturate(dist / 16.0)), 0.20, 0.38);
+    float3 startPos = wp + nrm * (isFoliageReceiver ? 0.025 : 0.012) + sunL * 0.02;
+    float3 endPos = startPos + sunL * rayLen;
+
+    float4 clipStart = mul(m_VP, float4(startPos, 1.0));
+    float4 clipEnd = mul(m_VP, float4(endPos, 1.0));
+    if (clipStart.w <= 1e-4 || clipEnd.w <= 1e-4)
+        return 1.0;
+
+    float3 ndcStart = clipStart.xyz / clipStart.w;
+    float3 ndcEnd = clipEnd.xyz / clipEnd.w;
+    float2 uvStart = float2(ndcStart.x * 0.5 + 0.5, 0.5 - ndcStart.y * 0.5);
+    float2 uvEnd = float2(ndcEnd.x * 0.5 + 0.5, 0.5 - ndcEnd.y * 0.5);
+
+    float2 deltaPx = (uvEnd - uvStart) * g_Screen.xy;
+    float pxLen = length(deltaPx);
+    if (pxLen < 0.75)
+        return 1.0;
+
+    float maxPx = 22.0;
+    float scale = (pxLen > maxPx) ? (maxPx / pxLen) : 1.0;
+    float2 uvStep = (uvEnd - uvStart) * scale;
+
+    int2 maxCoord = int2(g_Screen.xy) - int2(1, 1);
+    float jitter = frac(rot * 0.15915494);
+    float maxOcc = 0.0;
+    const uint kSteps = 8u;
+    float invSteps = 1.0 / float(kSteps);
+
+    [unroll]
+    for (uint i = 0u; i < kSteps; ++i)
+    {
+        float t = (float(i) + 0.30 + 0.70 * jitter) * invSteps;
+        float2 sUV = uvStart + uvStep * t;
+        if (any(sUV <= 0.002) || any(sUV >= 0.998))
+            break;
+
+        int2 sPx = clamp(int2(sUV * g_Screen.xy), int2(0, 0), maxCoord);
+        float sceneZ = g_Depth.Load(int3(sPx, 0));
+        if (sceneZ <= 0.0)
+            continue;
+        // Only grass/foliage occluders cast detail shadows; solid geometry is already shadowed by VSM
+        if (GBufferShadingClass(g_Material.Load(int3(sPx, 0))) != SHADING_CLASS_FOLIAGE)
+            continue;
+
+        float3 rayWorld = lerp(startPos, endPos, t * scale);
+        float4 sceneClip = float4(sUV.x * 2.0 - 1.0, 1.0 - 2.0 * sUV.y, sceneZ, 1.0);
+        float3 sceneWorld = vsmReconstructPos(g_InvViewProj, sceneClip, false);
+
+        // Exact world-space distance along camera ray in meters (tight 2cm..24cm grass blade thickness)
+        float rayCamDist = length(rayWorld - g_CurCamPos.xyz);
+        float sceneCamDist = length(sceneWorld - g_CurCamPos.xyz);
+        float depthDelta = rayCamDist - sceneCamDist;
+
+        if (depthDelta > 0.02 && depthDelta < 0.24)
+        {
+            float edgeFade = smoothstep(0.0, 0.03, min(min(sUV.x, 1.0 - sUV.x), min(sUV.y, 1.0 - sUV.y)));
+            float thickFade = 1.0 - smoothstep(0.14, 0.24, depthDelta);
+            float stepFade = 1.0 - t * 0.30;
+            maxOcc = max(maxOcc, edgeFade * thickFade * stepFade);
+            if (maxOcc > 0.90)
+                break;
+        }
+    }
+
+    float strength = isFoliageReceiver ? 0.38 : 0.68;
+    return 1.0 - maxOcc * distFade * strength;
 }
 
 [numthreads(8, 8, 1)]
@@ -505,6 +648,19 @@ void main(uint3 dtID : SV_DispatchThreadID)
     float cur = softOn ? sampleVSMSoft(wp, nrm, tanT, rot, dist, dynOcc, dynHit, statLit, thick, noPage)
                        : sampleVSM(wp, nrm, tanT, dynOcc, dynHit, statLit, thick, noPage);
 
+    if (cur > 0.02 && !hud)
+    {
+        float3 sunL = dot(L_sun_dir_w, L_sun_dir_w) > 1e-6 ? normalize(-L_sun_dir_w) : -sunTravel;
+        bool isFoliageReceiver = GBufferShadingClass(matVal) == SHADING_CLASS_FOLIAGE;
+        float contact = sampleGrassContactShadow(wp, nrm, dist, rot, hud, isFoliageReceiver, sunL);
+        if (contact < cur)
+        {
+            cur = contact;
+            // Mark as sharp contact shadow so vsm_filter keeps grass shadow edges crisp (1px)
+            thick = 0.0;
+        }
+    }
+
     if (dynOcc > 0.0 && g_PrevCamPos.w < 1.5 && dot(nrm, nrm) > 0.5)
     {
         if (dot(nrm, -sunTravel) < 0.05)
@@ -525,10 +681,23 @@ void main(uint3 dtID : SV_DispatchThreadID)
             {
                 hist = g_History.SampleLevel(smp_rtlinear, puv, 0);
                 float expectPrev = length(wp - g_PrevCamPos.xyz);
-                if (abs(hist.r) <= 1.0001 && abs(hist.g - expectPrev) <= g_Params.y * expectPrev + 0.05)
+                float tol = g_Params.y * expectPrev + 0.05;
+                if (abs(hist.r) <= 1.0001 && abs(hist.g - expectPrev) <= tol)
                 {
                     histOK = true;
                     motionPx = length((puv - uv) * g_Screen.xy);
+                }
+                else
+                {
+                    // Fallback to nearest history texel on depth silhouettes so MetalFX jitter doesn't reject edges
+                    int2 ppx = clamp(int2(puv * g_Screen.xy), int2(0, 0), int2(g_Screen.xy) - int2(1, 1));
+                    float4 histN = g_History.Load(int3(ppx, 0));
+                    if (abs(histN.r) <= 1.0001 && abs(histN.g - expectPrev) <= tol)
+                    {
+                        hist = histN;
+                        histOK = true;
+                        motionPx = length((puv - uv) * g_Screen.xy);
+                    }
                 }
             }
         }
@@ -545,10 +714,14 @@ void main(uint3 dtID : SV_DispatchThreadID)
     }
     else if (histOK)
     {
-        a = (dynHit > 0.0 || hist.a > 0.0) ? min(g_Params.x, g_CurCamPos.w) : g_Params.x;
-        float mfade = saturate(motionPx / max(g_Params2.y, 1e-3));
+        bool isDyn = (dynHit > 0.0 || hist.a > 0.0);
+        a = isDyn ? min(g_Params.x, g_CurCamPos.w) : g_Params.x;
+        // Subtract exact upscaler sub-pixel jitter delta (g_Params.w == 0 when native / no upscaler)
+        float mfade = saturate(max(motionPx - g_Params.w, 0.0) / max(g_Params2.y, 1e-3));
         a = lerp(a, min(a, g_Params2.z), mfade);
-        float hClamped = clamp(hist.r, cur - g_Params2.x, cur + g_Params2.x);
+        // Only tightly clamp history on dynamic shadows or moving camera; static shadows need full convergence to kill Vogel noise
+        float clampW = isDyn ? g_Params2.x : lerp(0.95, g_Params2.x, mfade);
+        float hClamped = clamp(hist.r, cur - clampW, cur + clampW);
         outShadow = lerp(cur, hClamped, a);
     }
     if (hud && g_HudParams.x > 0.0)

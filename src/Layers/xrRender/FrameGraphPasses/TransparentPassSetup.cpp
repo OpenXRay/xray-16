@@ -321,10 +321,37 @@ framegraph::DefaultOutputLayout setupTransparentPass(
     const bool wantDistortion = RangesWantDistortion(config.ranges)
         || (config.skinned && config.gpuCulling && RangesWantDistortion(&config.gpuCulling->GetSkinnedForwardRanges()));
 
+    ResourceDesc sceneDepthDesc = fg.GetResourceDesc(inputs.depth);
+    sceneDepthDesc.debugName = "Transparent.SceneDepth";
+    sceneDepthDesc.isImported = false;
+    sceneDepthDesc.isTransient = true;
+    const VirtualResourceHandle sceneDepthCopy = fg.CreateTexture("Transparent.SceneDepth", sceneDepthDesc);
+    ResourceDesc sceneColorDesc = fg.GetResourceDesc(inputs.albedo);
+    sceneColorDesc.debugName = "Transparent.SceneColor";
+    sceneColorDesc.isImported = false;
+    sceneColorDesc.isTransient = true;
+    const VirtualResourceHandle sceneColorCopy = fg.CreateTexture("Transparent.SceneColor", sceneColorDesc);
+    struct SceneCopyData { VirtualResourceHandle srcDepth, dstDepth, srcColor, dstColor; };
+    const auto sceneCopy = fg.addCallbackPass<SceneCopyData>(
+        "Transparent.SceneCopy",
+        [inputs, sceneDepthCopy, sceneColorCopy](FrameGraph& builder, PassHandle handle, SceneCopyData& data) {
+            RenderPassBuilder pass(builder, handle);
+            data.srcDepth = pass.read(inputs.depth, ResourceState::CopySource);
+            data.dstDepth = pass.write(sceneDepthCopy, ResourceState::CopyDest);
+            data.srcColor = pass.read(inputs.albedo, ResourceState::CopySource);
+            data.dstColor = pass.write(sceneColorCopy, ResourceState::CopyDest);
+        },
+        [](const SceneCopyData& data, const FrameGraph& graph, fg::RenderContext* context) {
+            context->CopyTexture(graph.GetPhysicalTexture(data.dstDepth), graph.GetPhysicalTexture(data.srcDepth));
+            context->CopyTexture(graph.GetPhysicalTexture(data.dstColor), graph.GetPhysicalTexture(data.srcColor));
+        });
+    const VirtualResourceHandle sceneDepth = sceneCopy.dstDepth;
+    const VirtualResourceHandle sceneColor = sceneCopy.dstColor;
+
     auto& passData = fg.addCallbackPass<TransparentPassData>(
         "Transparent Pass",
 
-        [&, width, height, config, localShadow, clusterLights, sky, sunMask, skinnedOrder, wantDistortion](FrameGraph& builder, PassHandle passHandle, TransparentPassData& data) {
+        [&, width, height, config, localShadow, clusterLights, sky, sunMask, skinnedOrder, wantDistortion, sceneDepth, sceneColor](FrameGraph& builder, PassHandle passHandle, TransparentPassData& data) {
             data.width = width;
             data.height = height;
             data.device = device;
@@ -355,6 +382,8 @@ framegraph::DefaultOutputLayout setupTransparentPass(
             data.color = passBuilder.readWrite(inputs.albedo, ResourceState::RenderTarget);
             data.normal = passBuilder.readWrite(inputs.normal, ResourceState::RenderTarget);
             data.depth = passBuilder.readWrite(inputs.depth, ResourceState::DepthStencilWrite);
+            data.sceneDepth = passBuilder.read(sceneDepth, ResourceState::ShaderResource);
+            data.sceneColor = passBuilder.read(sceneColor, ResourceState::ShaderResource);
             if (inputs.baseColor.is_valid())
                 data.baseColor = passBuilder.readWrite(inputs.baseColor, ResourceState::RenderTarget);
             if (skinnedOrder.is_valid())
@@ -389,6 +418,8 @@ framegraph::DefaultOutputLayout setupTransparentPass(
                 data.skyIrradiance = passBuilder.read(sky.irradiance, ResourceState::ShaderResource);
             if (sky.specular.is_valid())
                 data.skySpecular = passBuilder.read(sky.specular, ResourceState::ShaderResource);
+            if (sky.cube.is_valid())
+                data.skyCube = passBuilder.read(sky.cube, ResourceState::ShaderResource);
             if (sky.dfg.is_valid())
                 data.skyDFG = passBuilder.read(sky.dfg, ResourceState::ShaderResource);
             if (sky.probes.is_valid())
@@ -458,6 +489,7 @@ framegraph::DefaultOutputLayout setupTransparentPass(
             nvrhi::ITexture* sunMaskTex = ResolveSunMask(fg, data.sunMask, nvDevice);
             nvrhi::IBuffer* skyIrradiance = data.skyIrradiance.is_valid() ? fg.GetPhysicalBuffer(data.skyIrradiance) : nullptr;
             nvrhi::ITexture* skySpecular = data.skySpecular.is_valid() ? fg.GetPhysicalTexture(data.skySpecular) : nullptr;
+            nvrhi::ITexture* skyCube = data.skyCube.is_valid() ? fg.GetPhysicalTexture(data.skyCube) : skySpecular;
             nvrhi::ITexture* skyDFG = data.skyDFG.is_valid() ? fg.GetPhysicalTexture(data.skyDFG) : nullptr;
             nvrhi::IBuffer* skyProbes = data.skyProbes.is_valid() ? fg.GetPhysicalBuffer(data.skyProbes) : nullptr;
 
@@ -466,6 +498,7 @@ framegraph::DefaultOutputLayout setupTransparentPass(
                 bsb.ConstantBuffer("static_globals", staticGlobalsCB);
                 bsb.BufferSRV("g_Materials", fg.GetPhysicalBuffer(cfg.geometry.materials));
                 bsb.BufferSRV("g_Variants", fg.GetPhysicalBuffer(cfg.geometry.variants));
+                bsb.BufferSRV("g_VariantTextures", fg.GetPhysicalBuffer(cfg.geometry.variantTextures));
                 bsb.BufferSRV("g_InstanceData", instanceBuffer);
                 bsb.BufferSRV("g_LightData", ClusteredLightManager::Instance().GetLightDataBuffer());
                 bsb.BufferSRV("g_ClusterGrid", ClusteredLightManager::Instance().GetClusterGridBuffer());
@@ -475,6 +508,9 @@ framegraph::DefaultOutputLayout setupTransparentPass(
                 bsb.Texture("g_LocalShadowDyn", localDyn);
                 bsb.Texture("g_LocalShadowHud", localHud);
                 bsb.Texture("g_SunShadowMask", sunMaskTex);
+                bsb.Texture("g_SceneDepth", fg.GetPhysicalTexture(data.sceneDepth));
+                bsb.Texture("g_SceneColor", fg.GetPhysicalTexture(data.sceneColor));
+                bsb.Texture("g_SkyCube", skyCube);
                 bsb.BufferSRV("g_SkyIrradiance", skyIrradiance);
                 bsb.Texture("g_SkySpecular", skySpecular);
                 bsb.Texture("g_SkyDFG", skyDFG);
@@ -490,6 +526,7 @@ framegraph::DefaultOutputLayout setupTransparentPass(
                 bsb.BufferSRV("g_Variants", fg.GetPhysicalBuffer(cfg.geometry.variants));
                 bsb.BufferSRV("g_VariantTextures", fg.GetPhysicalBuffer(cfg.geometry.variantTextures));
                 bsb.BufferSRV("g_InstanceData", instanceBuffer);
+                bsb.Texture("g_SceneDepth", fg.GetPhysicalTexture(data.sceneDepth));
                 auto set = cache.GetOrCreateBindingSet(bsb.Build(), data.passState->distortLayout, nvDevice);
                 R_ASSERT2(set, "Transparent distortion binding set creation failed");
                 return set;
@@ -578,7 +615,7 @@ framegraph::DefaultOutputLayout setupTransparentPass(
         }
     );
 
-    DefaultOutputLayout outputs;
+    DefaultOutputLayout outputs = inputs;
     outputs.albedo = passData.color;
     outputs.normal = passData.normal;
     outputs.baseColor = passData.baseColor;

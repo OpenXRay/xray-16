@@ -12,7 +12,9 @@
 #include <nvrhi/validation.h>
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_metal.h>
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <mutex>
 
 extern "C" void* objc_autoreleasePoolPush(void);
@@ -70,6 +72,9 @@ struct MetalBackend::Impl final : nvrhi::IMessageCallback {
     bool inFrame = false;
     bool readyToPresent = false;
     bool hdrOutput = false;
+    nvrhi::ITexture* presentFollowup = nullptr;
+    id<MTLCommandBuffer> followupCompletion = nil;
+    CFTimeInterval lastPresentTime = 0;
 
     MTLPixelFormat outputPixelFormat() const {
         return hdrOutput ? MTLPixelFormatRGBA16Float : MTLPixelFormatBGRA8Unorm;
@@ -217,6 +222,7 @@ struct MetalBackend::Impl final : nvrhi::IMessageCallback {
     void collect() {
         for (const Frame& frame : frames)
             checkCompletion(frame.completion, false);
+        checkCompletion(followupCompletion, false);
         checkCompletion(uploadCompletion, false);
         if (device)
             device->runGarbageCollection();
@@ -328,7 +334,7 @@ bool MetalBackend::Initialize(SDL_Window* window, u32 width, u32 height, bool en
         }
         impl.layer.device = impl.nativeDevice;
         impl.configureOutput();
-        impl.layer.framebufferOnly = YES;
+        impl.layer.framebufferOnly = NO;
         impl.layer.opaque = YES;
         impl.layer.maximumDrawableCount = GetBackBufferCount();
         impl.layer.allowsNextDrawableTimeout = YES;
@@ -504,6 +510,7 @@ void MetalBackend::WaitForIdle() {
             impl.fail("Waiting for the Metal device detected failed GPU work.");
         for (Impl::Frame& frame : impl.frames)
             impl.checkCompletion(frame.completion, true);
+        impl.checkCompletion(impl.followupCompletion, true);
         impl.checkCompletion(impl.uploadCompletion, true);
         impl.collect();
     }
@@ -643,25 +650,78 @@ void MetalBackend::EndFrame() {
     m_impl->drainFramePool();
 }
 
+void MetalBackend::SetPresentFollowup(nvrhi::ITexture* texture) {
+    m_impl->presentFollowup = texture;
+}
+
 void MetalBackend::Present(bool vsync) {
     @autoreleasepool {
         Impl& impl = *m_impl;
         if (!impl.initialized || !impl.readyToPresent || impl.state.load() == DeviceState::Lost)
             return;
-        std::lock_guard<std::mutex> lock(impl.queueMutex);
-        Impl::Frame& frame = impl.frames[impl.currentFrame];
-        impl.layer.displaySyncEnabled = vsync;
-        frame.completion = [impl.queue commandBuffer];
-        if (!frame.completion) {
-            impl.fail("Unable to allocate the native Metal presentation command buffer.");
-            return;
+        const NSInteger fps = NSScreen.mainScreen.maximumFramesPerSecond > 0 ? NSScreen.mainScreen.maximumFramesPerSecond : 60;
+        // Game cannot hold 60 fps with framegen here, so lock each displayed frame to two 120 Hz refreshes / one 60 Hz refresh.
+        const NSInteger holds = fps >= 90 ? 2 : 1;
+        CFTimeInterval interval = double(holds) / double(fps);
+        const CFTimeInterval now = CACurrentMediaTime();
+        const CFTimeInterval frameTime = impl.lastPresentTime > 0.0 ? now - impl.lastPresentTime : 0.0;
+        impl.lastPresentTime = now;
+        if (impl.presentFollowup && frameTime > interval * 2.2)
+        {
+            const NSInteger gameHolds = std::max<NSInteger>(holds * 2, NSInteger(llround(frameTime * double(fps))));
+            interval = double(std::max<NSInteger>(1, gameHolds / 2)) / double(fps);
         }
-        frame.completion.label = @"OpenXRay Metal present";
-        [frame.completion presentDrawable:frame.drawable];
-        [frame.completion commit];
-        impl.readyToPresent = false;
-        impl.currentFrame = (impl.currentFrame + 1) % GetBackBufferCount();
-        impl.collect();
+        nvrhi::ITexture* followup = nullptr;
+        id<CAMetalDrawable> followDrawable = nil;
+        {
+            std::lock_guard<std::mutex> lock(impl.queueMutex);
+            Impl::Frame& frame = impl.frames[impl.currentFrame];
+            // Framegen queues two presents per game frame; without vsync the second can replace the first.
+            impl.layer.displaySyncEnabled = vsync || impl.presentFollowup;
+            impl.layer.allowsNextDrawableTimeout = impl.presentFollowup ? NO : YES;
+            frame.completion = [impl.queue commandBuffer];
+            if (!frame.completion) {
+                impl.fail("Unable to allocate the native Metal presentation command buffer.");
+                return;
+            }
+            frame.completion.label = @"OpenXRay Metal present";
+            followup = impl.presentFollowup;
+            impl.presentFollowup = nullptr;
+            if (followup) {
+                followDrawable = [impl.layer nextDrawable];
+                [frame.completion presentDrawable:frame.drawable afterMinimumDuration:interval];
+            } else {
+                [frame.completion presentDrawable:frame.drawable];
+            }
+            [frame.completion commit];
+            impl.readyToPresent = false;
+            impl.currentFrame = (impl.currentFrame + 1) % GetBackBufferCount();
+        }
+
+        if (followup && impl.state.load() != DeviceState::Lost) {
+            // Apple's present helper delays the real frame by half a game frame so the two presents are not queued together.
+            [NSThread sleepForTimeInterval:interval * 0.5];
+            std::lock_guard<std::mutex> lock(impl.queueMutex);
+            // Extra present uses its own drawable; frame slots stay reserved for game frames.
+            id<CAMetalDrawable> drawable = followDrawable;
+            id<MTLTexture> source = (__bridge id<MTLTexture>)followup->getNativeObject(nvrhi::ObjectTypes::MTL3_Texture).pointer;
+            id<MTLTexture> dest = drawable.texture;
+            if (drawable && source && dest && source.width == dest.width && source.height == dest.height) {
+                impl.followupCompletion = [impl.queue commandBuffer];
+                if (impl.followupCompletion) {
+                    impl.followupCompletion.label = @"OpenXRay Metal framegen present";
+                    id<MTLBlitCommandEncoder> blit = [impl.followupCompletion blitCommandEncoder];
+                    [blit copyFromTexture:source toTexture:dest];
+                    [blit endEncoding];
+                    [impl.followupCompletion presentDrawable:drawable afterMinimumDuration:interval];
+                    [impl.followupCompletion commit];
+                }
+            }
+            impl.collect();
+        } else {
+            std::lock_guard<std::mutex> lock(impl.queueMutex);
+            impl.collect();
+        }
     }
 }
 
@@ -710,6 +770,10 @@ IRenderBackend::DisplayOutput MetalBackend::GetDisplayOutput() const {
         output.hdr = impl.hdrOutput;
         if (impl.hdrOutput)
             output.headroom = impl.headroom(false);
+        if (impl.window) {
+            output.sdrWhiteLevel = SDL_GetFloatProperty(
+                SDL_GetWindowProperties(impl.window), SDL_PROP_WINDOW_SDR_WHITE_LEVEL_FLOAT, 1.0f);
+        }
         return output;
     }
 }

@@ -42,11 +42,12 @@ RTGIVarianceSample RTGIVarianceLoad(int2 pixel)
     return result;
 }
 
-float RTGIVarianceGuide(int2 pixel)
+float RTGIVarianceGuideFast(int2 pixel)
 {
     if (pixel.x < 0 || pixel.y < 0 || pixel.x >= int(g_Width) || pixel.y >= int(g_Height))
         return 0.0;
-    return RTGIVarianceLoad(pixel).guide;
+    float4 surfaceData = t_SurfaceData.Load(int3(pixel, 0));
+    return all(isfinite(surfaceData)) ? RTGIReconDepthGuide(surfaceData, true) : 0.0;
 }
 
 [numthreads(8, 8, 1)]
@@ -76,29 +77,31 @@ void main(uint3 dispatchID : SV_DispatchThreadID)
         float3 N = normalize(center.normalRoughness.xyz);
         float roughness = center.normalRoughness.w;
         float depth = abs(center.guide);
-        float gradient = RTGIReconDepthGradient(center.guide, RTGIVarianceGuide(pixel + int2(-1, 0)),
-            RTGIVarianceGuide(pixel + int2(1, 0)), RTGIVarianceGuide(pixel + int2(0, -1)), RTGIVarianceGuide(pixel + int2(0, 1)));
+        float gradient = RTGIReconDepthGradient(center.guide, RTGIVarianceGuideFast(pixel + int2(-1, 0)),
+            RTGIVarianceGuideFast(pixel + int2(1, 0)), RTGIVarianceGuideFast(pixel + int2(0, -1)), RTGIVarianceGuideFast(pixel + int2(0, 1)));
         float phiDepth = max(gradient, 1e-8) * 3.0;
         float diffuseLum = RTGIReconSignalLuminance(center.diffuse.rgb);
         float specularLum = RTGIReconSignalLuminance(center.specular.rgb);
 
-        float3 sumDiffuse = 0.0;
-        float3 sumSpecular = 0.0;
-        float2 sumDiffuseMoments = 0.0;
-        float2 sumSpecularMoments = 0.0;
-        float sumWeightDiffuse = 0.0;
-        float sumWeightSpecular = 0.0;
-        for (int yy = -3; yy <= 3; ++yy)
+        float3 sumDiffuse = center.diffuse.rgb;
+        float3 sumSpecular = center.specular.rgb;
+        float2 sumDiffuseMoments = center.moments.xy;
+        float2 sumSpecularMoments = center.moments.zw;
+        float sumWeightDiffuse = 1.0;
+        float sumWeightSpecular = 1.0;
+        for (int yy = -2; yy <= 2; ++yy)
         {
-            for (int xx = -3; xx <= 3; ++xx)
+            for (int xx = -2; xx <= 2; ++xx)
             {
+                if (xx == 0 && yy == 0)
+                    continue;
                 int2 tap = pixel + int2(xx, yy);
                 if (tap.x < 0 || tap.y < 0 || tap.x >= int(g_Width) || tap.y >= int(g_Height))
                     continue;
                 RTGIVarianceSample neighbor = RTGIVarianceLoad(tap);
                 if (!neighbor.valid || !RTGIReconGuideCompatible(center.guide, neighbor.guide))
                     continue;
-                float weightNormal = pow(saturate(dot(N, normalize(neighbor.normalRoughness.xyz))), g_PhiNormal);
+                float weightNormal = RTGIReconNormalWeight(dot(N, normalize(neighbor.normalRoughness.xyz)), g_PhiNormal);
                 float weightDepth = abs(depth - abs(neighbor.guide)) / (phiDepth * length(float2(xx, yy)) + RTGI_RECON_WEIGHT_EPSILON);
                 float weightDiffuse = exp(-weightDepth - abs(diffuseLum - RTGIReconSignalLuminance(neighbor.diffuse.rgb)) / g_PhiColor) * weightNormal;
                 float weightSpecular = exp(-weightDepth - abs(specularLum - RTGIReconSignalLuminance(neighbor.specular.rgb)) / g_PhiColor) *

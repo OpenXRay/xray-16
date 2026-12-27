@@ -29,7 +29,7 @@ cbuffer MaterialResolveParams
     uint g_SkinnedEntryBase;
     uint g_MotionValid;
     uint g_EntryLimit;
-    uint g_ResolvePad;
+    float g_UvGradScale;
 };
 
 float4 ProjectEntry(float3 worldPos, bool hud)
@@ -84,6 +84,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
     float3 hemiCorners = float3(1.0, 1.0, 1.0);
     float2 lightmapCorners[3] = { float2(0.0, 0.0), float2(0.0, 0.0), float2(0.0, 0.0) };
     bool bakedHemi = false;
+    bool deriveUVBasis = false;
     uint lightmapTexture = INVALID_TEXTURE_INDEX;
     if (skinned)
     {
@@ -97,7 +98,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
         wp0 = v0.position;
         wp1 = v1.position;
         wp2 = v2.position;
-        if (rec.prevFirstVertex != 0xFFFFFFFFu)
+        if (g_MotionValid != 0u && rec.prevFirstVertex != 0xFFFFFFFFu)
         {
             pp0 = LoadMegaPosition(g_SkinnedPrevVB, rec.prevFirstVertex + i0);
             pp1 = LoadMegaPosition(g_SkinnedPrevVB, rec.prevFirstVertex + i1);
@@ -122,6 +123,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
         ClusterVertex c2 = ClusterLoadVertexSlot(geo, slots.z);
         hemiCorners = float3(c0.hemi, c1.hemi, c2.hemi);
         bakedHemi = geo.vertexFormat == CLUSTER_VERTEX_PACKED_BASIS;
+        deriveUVBasis = geo.vertexFormat == CLUSTER_VERTEX_FLOAT_NORMAL;
         if (view.lightmapTexture != INVALID_TEXTURE_INDEX && (geo.attributeMask & CLUSTER_PAGE_ATTR_UV1) != 0u)
         {
             lightmapTexture = view.lightmapTexture;
@@ -136,7 +138,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
         wp0 = mul(world, float4(v0.position, 1.0)).xyz;
         wp1 = mul(world, float4(v1.position, 1.0)).xyz;
         wp2 = mul(world, float4(v2.position, 1.0)).xyz;
-        if (dynamic && view.historyValid != 0u)
+        if (g_MotionValid != 0u && dynamic && view.historyValid != 0u)
         {
             float4x4 prevWorld = view.prevWorld;
             pp0 = mul(prevWorld, float4(v0.position, 1.0)).xyz;
@@ -151,6 +153,16 @@ void main(uint3 dtid : SV_DispatchThreadID)
         }
     }
     float3x3 world3 = (float3x3)world;
+    // Cofactor (adjugate-transpose) transforms normals accurately even under scaled/mirrored dynamic matrices
+    float3x3 normalMat = float3x3(
+        cross(world3[1], world3[2]),
+        cross(world3[2], world3[0]),
+        cross(world3[0], world3[1]));
+    float detW = dot(world3[0], normalMat[0]);
+    if (abs(detW) <= 1e-8)
+        normalMat = world3;
+    else if (detW < 0.0)
+        normalMat = -normalMat;
 
     float4 c0 = ProjectEntry(wp0, hud);
     float4 c1 = ProjectEntry(wp1, hud);
@@ -160,13 +172,61 @@ void main(uint3 dtid : SV_DispatchThreadID)
     float2 pixelNdc = float2(uvPix.x * 2.0 - 1.0, 1.0 - uvPix.y * 2.0);
     BarycentricDeriv bd = CalcFullBary(c0, c1, c2, pixelNdc, screen_res.xy);
 
+    float gradScale = g_UvGradScale > 0.01 ? g_UvGradScale : 1.0;
     float2 uv = InterpolateBary2(bd, v0.uv, v1.uv, v2.uv);
-    float2 uvDdx = InterpolateBaryDdx2(bd, v0.uv, v1.uv, v2.uv);
-    float2 uvDdy = InterpolateBaryDdy2(bd, v0.uv, v1.uv, v2.uv);
+    float2 uvDdx = InterpolateBaryDdx2(bd, v0.uv, v1.uv, v2.uv) * gradScale;
+    float2 uvDdy = InterpolateBaryDdy2(bd, v0.uv, v1.uv, v2.uv) * gradScale;
 
-    float3 n = InterpolateBary3(bd, normalize(mul(world3, v0.normal)), normalize(mul(world3, v1.normal)), normalize(mul(world3, v2.normal)));
-    float3 t = InterpolateBary3(bd, normalize(mul(world3, v0.tangent)), normalize(mul(world3, v1.tangent)), normalize(mul(world3, v2.tangent)));
-    float3 b = InterpolateBary3(bd, normalize(mul(world3, v0.binormal)), normalize(mul(world3, v1.binormal)), normalize(mul(world3, v2.binormal)));
+    float3 n0w = mul(normalMat, v0.normal);
+    float3 n1w = mul(normalMat, v1.normal);
+    float3 n2w = mul(normalMat, v2.normal);
+    n0w = dot(n0w, n0w) > 1e-8 ? normalize(n0w) : float3(0.0, 1.0, 0.0);
+    n1w = dot(n1w, n1w) > 1e-8 ? normalize(n1w) : float3(0.0, 1.0, 0.0);
+    n2w = dot(n2w, n2w) > 1e-8 ? normalize(n2w) : float3(0.0, 1.0, 0.0);
+    float3 n = InterpolateBary3(bd, n0w, n1w, n2w);
+
+    float3 t;
+    float3 b;
+    if (deriveUVBasis)
+    {
+        // Dynamic rigid meshes with float3 normals lack vertex tangents: derive exact UV-aligned T/B from triangle edges
+        float3 e1 = wp1 - wp0;
+        float3 e2 = wp2 - wp0;
+        float2 duv1 = v1.uv - v0.uv;
+        float2 duv2 = v2.uv - v0.uv;
+        float uvDet = duv1.x * duv2.y - duv2.x * duv1.y;
+        if (abs(uvDet) > 1e-8)
+        {
+            float invUvDet = 1.0 / uvDet;
+            t = (e1 * duv2.y - e2 * duv1.y) * invUvDet;
+            b = (e2 * duv1.x - e1 * duv2.x) * invUvDet;
+        }
+        else
+        {
+            t = mul(world3, v0.tangent);
+            b = mul(world3, v0.binormal);
+        }
+    }
+    else
+    {
+        float3 t0w = mul(world3, v0.tangent);
+        float3 t1w = mul(world3, v1.tangent);
+        float3 t2w = mul(world3, v2.tangent);
+        float3 b0w = mul(world3, v0.binormal);
+        float3 b1w = mul(world3, v1.binormal);
+        float3 b2w = mul(world3, v2.binormal);
+        t = InterpolateBary3(bd,
+            dot(t0w, t0w) > 1e-8 ? normalize(t0w) : float3(1.0, 0.0, 0.0),
+            dot(t1w, t1w) > 1e-8 ? normalize(t1w) : float3(1.0, 0.0, 0.0),
+            dot(t2w, t2w) > 1e-8 ? normalize(t2w) : float3(1.0, 0.0, 0.0));
+        b = InterpolateBary3(bd,
+            dot(b0w, b0w) > 1e-8 ? normalize(b0w) : float3(0.0, 0.0, 1.0),
+            dot(b1w, b1w) > 1e-8 ? normalize(b1w) : float3(0.0, 0.0, 1.0),
+            dot(b2w, b2w) > 1e-8 ? normalize(b2w) : float3(0.0, 0.0, 1.0));
+    }
+
+    float3 worldPos = InterpolateBary3(bd, wp0, wp1, wp2);
+    float3 toEye = eye_position - worldPos;
 
     MaterialSurface s;
     if (terrain)
@@ -176,16 +236,28 @@ void main(uint3 dtid : SV_DispatchThreadID)
     else
     {
         MaterialData mat = g_Materials[e.materialID];
-        float4 diffuse = SampleDiffuseGrad(mat, uv, uvDdx, uvDdy);
-        s = EvalStandardMaterial(mat, diffuse.rgb, uv, uvDdx, uvDdy, n, t, b);
+        bool needTBN = ((mat.flags & MAT_FLAG_HAS_NORMAL) != 0u && mat.normalIndex != INVALID_TEXTURE_INDEX)
+            || (foliage_params2.z > 0.5 && (mat.flags & MAT_FLAG_HAS_DETAIL_BUMP) != 0u && mat.detailBumpIndex != INVALID_TEXTURE_INDEX);
+        float3 T = float3(1.0, 0.0, 0.0);
+        float3 B = float3(0.0, 0.0, 1.0);
+        float3 N;
+        if (needTBN)
+            BuildSafeTBN(n, t, b, T, B, N);
+        else
+        {
+            float nLen2 = dot(n, n);
+            N = (nLen2 > 1e-8 && isfinite(nLen2)) ? (n * rsqrt(nLen2)) : float3(0.0, 1.0, 0.0);
+        }
+        float2 pomUV = (hud || !needTBN) ? uv : ApplyParallaxOcclusionTBN(mat, uv, uvDdx, uvDdy, toEye, T, B, N);
+        float4 diffuse = SampleDiffuseGrad(mat, pomUV, uvDdx, uvDdy);
+        s = EvalStandardMaterialTBN(mat, diffuse.rgb, pomUV, uvDdx, uvDdy, T, B, N, needTBN);
     }
     if (s.shadingClass == SHADING_CLASS_FOLIAGE)
-        s.N = FoliageViewerNormal(s.N, wp1 - wp0, wp2 - wp0, eye_position - InterpolateBary3(bd, wp0, wp1, wp2));
+        s.N = FoliageViewerNormal(s.N, wp1 - wp0, wp2 - wp0, toEye);
 
     float roughnessOut = s.roughness;
     if (skinned)
     {
-        float3 worldPos = InterpolateBary3(bd, wp0, wp1, wp2);
         s.albedo = mdi_apply_splat_color(rec, s.albedo, worldPos, uv);
         roughnessOut = -max(s.roughness, 0.004);
     }
@@ -202,10 +274,45 @@ void main(uint3 dtid : SV_DispatchThreadID)
     }
 
     g_OutNormal[p] = float4(s.N, roughnessOut);
-    g_OutBaseColor[p] = float4(s.albedo, s.metallic);
+    g_OutBaseColor[p] = float4(sqrt(saturate(s.albedo)), s.metallic);
     g_OutColor[p] = float4(s.emissive, s.ao);
-    float3 geometricNormal = FaceToward(normalize(cross(wp1 - wp0, wp2 - wp0)), eye_position - InterpolateBary3(bd, wp0, wp1, wp2));
-    if (!dynamic && !hud && sky_ibl.z < 0.5 && (lightmapTexture != INVALID_TEXTURE_INDEX || bakedHemi))
+    float3 geoCross = cross(wp1 - wp0, wp2 - wp0);
+    float3 geometricNormal = dot(geoCross, geoCross) > 1e-10
+        ? FaceToward(normalize(geoCross), toEye) : s.N;
+
+    bool hasRosSky = false;
+    uint rosPosPacked = 0u;
+    uint rosNegPacked = 0u;
+    if (skinned)
+    {
+        if ((e.page & 0x01000000u) != 0u)
+        {
+            hasRosSky = true;
+            rosPosPacked = e.page & 0xFFFFFFu;
+            rosNegPacked = e.geoPad & 0xFFFFFFu;
+        }
+    }
+    else if ((dynamic || hud) && view.hemiScale >= 0.0)
+    {
+        hasRosSky = true;
+        rosPosPacked = uint(view.hemiScale + 0.5);
+        rosNegPacked = uint(view.hemiBias + 0.5);
+    }
+
+    if (hasRosSky && sky_ibl.z < 0.5)
+    {
+        float3 hcPos = float3(rosPosPacked & 0xFFu, (rosPosPacked >> 8) & 0xFFu, (rosPosPacked >> 16) & 0xFFu) * (1.0 / 255.0);
+        float3 hcNeg = float3(rosNegPacked & 0xFFu, (rosNegPacked >> 8) & 0xFFu, (rosNegPacked >> 16) & 0xFFu) * (1.0 / 255.0);
+        float3 dirN = normalize(lerp(geometricNormal, s.N, 0.5));
+        float3 hcMixed = float3(
+            dirN.x < 0.0 ? hcNeg.x : hcPos.x,
+            dirN.y < 0.0 ? hcNeg.y : hcPos.y,
+            dirN.z < 0.0 ? hcNeg.z : hcPos.z);
+        float3 absN = abs(dirN);
+        float rosSkyVis = saturate(dot(hcMixed, absN) / max(absN.x + absN.y + absN.z, 1e-4));
+        g_OutMaterial[p] = PackGBufferMaterialBakedSky(s.shadingClass, s.transmission, rosSkyVis, hud);
+    }
+    else if (!dynamic && !hud && sky_ibl.z < 0.5 && (lightmapTexture != INVALID_TEXTURE_INDEX || bakedHemi))
     {
         float skyVisibility;
         if (lightmapTexture != INVALID_TEXTURE_INDEX)

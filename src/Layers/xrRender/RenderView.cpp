@@ -192,6 +192,12 @@ void RenderView::Shutdown()
     InvalidateHistory();
 }
 
+void RenderView::MarkSurfacesRecorded()
+{
+    if (m_recording)
+        m_recording->surfacesRecorded = true;
+}
+
 void RenderView::CaptureSurfaceHistory(framegraph::FrameGraph& graph,
     framegraph::VirtualResourceHandle depth, framegraph::VirtualResourceHandle normal,
     framegraph::VirtualResourceHandle historyDepth, framegraph::VirtualResourceHandle historyNormal)

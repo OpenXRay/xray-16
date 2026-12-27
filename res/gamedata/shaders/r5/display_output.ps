@@ -114,7 +114,7 @@ float3 ApplyEffects(float3 image, float2 position, float encodedPeak)
 
 float4 main(PS_INPUT input) : SV_TARGET
 {
-    int3 pixel = int3(input.position.xy, 0);
+    int3 pixel = int3(int2(input.position.xy), 0);
     float encodedPeak = g_OutputHdr != 0u ? LinearToSrgb(g_DisplayPeak.xxx).x : 1.0;
     float3 display = 0.0;
     if (g_SceneValid != 0u)

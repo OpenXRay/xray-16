@@ -384,9 +384,15 @@ struct GpuParticleManager::Impl {
                 params.pad = first;
                 Dispatch(commandList,compact,params,std::min(65535u,params.rootCapacity - first));
             }
+            commandList->setBufferState(draw.drawArgs,nvrhi::ResourceStates::UnorderedAccess);
+            commandList->commitBarriers();
             params.pad = 0;
             params.phase = 1;
             Dispatch(commandList,compact,params,1);
+            commandList->setBufferState(draw.drawArgs,nvrhi::ResourceStates::UnorderedAccess);
+            commandList->setBufferState(draw.bucketOffsets,nvrhi::ResourceStates::UnorderedAccess);
+            commandList->setBufferState(cursors,nvrhi::ResourceStates::UnorderedAccess);
+            commandList->commitBarriers();
             params.phase = 2;
             for (u32 first = 0; first < params.rootCapacity; first += 65535u) {
                 params.pad = first;

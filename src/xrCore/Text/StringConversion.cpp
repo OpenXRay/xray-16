@@ -162,8 +162,24 @@ xr_string StringFromUTF8(const char* in, const std::locale& locale)
 {
     using wcvt = std::wstring_convert<std::codecvt_utf8<wchar_t>, wchar_t>;
     auto wstr = wcvt{}.from_bytes(in);
+    const auto& facet = std::use_facet<std::ctype<wchar_t>>(locale);
     xr_string result(wstr.size(), '\0');
-    std::use_facet<std::ctype<wchar_t>>(locale).narrow(wstr.data(), wstr.data() + wstr.size(), '?', &result[0]);
+    for (size_t i = 0; i < wstr.size(); ++i)
+    {
+        const wchar_t wc = wstr[i];
+        if (wc >= 0 && wc < 0x80)
+            result[i] = static_cast<char>(wc);
+        else if (wc >= 0x0410 && wc <= 0x044F)
+            result[i] = static_cast<char>(0xC0 + (wc - 0x0410));
+        else if (wc == 0x0401)
+            result[i] = '\xA8';
+        else if (wc == 0x0451)
+            result[i] = '\xB8';
+        else if (wc == 0x2116)
+            result[i] = '\xB9';
+        else
+            result[i] = facet.narrow(wc, '?');
+    }
     return result;
 }
 

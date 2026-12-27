@@ -133,7 +133,6 @@ SkyProbeVisibility SkyProbeSample(float3 worldPos, float3 N, float3 V)
     result.valid = false;
     if (sky_probe_dims.w < 0.5)
         return result;
-    result.valid = true;
 
     float3 biased = SkyProbeBiasedPosition(worldPos, N, V);
     float weightSum = 0.0;
@@ -152,7 +151,16 @@ SkyProbeVisibility SkyProbeSample(float3 worldPos, float3 N, float3 V)
     {
         result.c0 /= weightSum;
         result.c1 /= weightSum;
-        result.confidence = saturate(bestVisibility * 4.0);
+        result.confidence = saturate(bestVisibility * 2.5);
+        result.valid = true;
+    }
+    else
+    {
+        // All 8 surrounding probes were invalid/stuck inside interior geometry: treat as occluded rather than full daylight sky
+        result.c0 = 0.0;
+        result.c1 = 0.0;
+        result.confidence = 0.0;
+        result.valid = true;
     }
     result.c0 *= result.confidence;
     result.c1 *= result.confidence;
@@ -190,8 +198,9 @@ float3 SkyAmbient(float3 albedo, float3 N, float3 V, float metallic, float rough
     float3 R = normalize(lerp(reflect(-V, N), N, roughness * roughness));
     float3 specular = g_SkySpecular.SampleLevel(smp_rtlinear, R, roughness * sky_ibl.y).rgb
         * specularWeight * SkySpecularOcclusion(NdotV, ao, roughness) * SkyProbeVisibilityToward(visibility, R);
-    float3 diffuse = saturate(1.0 - specularWeight) * (1.0 - metallic) * albedo * SkyIrradiance(N) * ao
-        * SkyProbeVisibilityToward(visibility, N);
+    float3 irradiance = SkyIrradiance(N);
+    float visN = SkyProbeVisibilityToward(visibility, N);
+    float3 diffuse = saturate(1.0 - specularWeight) * (1.0 - metallic) * albedo * irradiance * ao * visN;
     return diffuse + specular;
 }
 

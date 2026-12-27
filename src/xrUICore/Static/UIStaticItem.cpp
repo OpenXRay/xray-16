@@ -62,18 +62,9 @@ void CUIStaticItem::RenderInternal(const Fvector2& in_pos)
     if (EUIMirroring::Vertical == eMirrorMode || EUIMirroring::Both == eMirrorMode)
         std::swap(LTt.y, RBt.y);
 
-    float offset = -0.5f;
-    if (UI().m_currentPointType == IUIRender::pttLIT)
-        offset = 0.0f;
-
     // clip poly
     sPoly2D S;
     S.resize(4);
-
-    LTp.x += offset;
-    LTp.y += offset;
-    RBp.x += offset;
-    RBp.y += offset;
 
     S[0].set(LTp.x, LTp.y, LTt.x, LTt.y); // LT
     S[1].set(RBp.x, LTp.y, RBt.x, LTt.y); // RT

@@ -13,7 +13,7 @@ cbuffer TileParams : register(b5)
     uint maxTiles;
     uint listBase;
     uint forceMixed;
-    uint tilePad0;
+    uint hybridSkipMask; // bit 0: skipDirect (RT DI), bit 1: skipAmbient (RT GI), bit 2: skipSpecIBL (RT Refl)
     uint tilePad1;
     uint tilePad2;
 };

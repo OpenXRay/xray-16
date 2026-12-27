@@ -19,7 +19,9 @@ float4 main(PS_INPUT input) : SV_Target0
 {
     MaterialData mat = g_Materials[input.materialID];
     float4 color = SampleDiffuse(mat, input.texcoord);
-    if (g_Variants[mat.shaderVariant].flags & VARIANT_FLAG_MODULATE2X)
-        color.rgb *= 0.5 / SRGB_MID_GRAY_LINEAR;
+    if ((g_Variants[mat.shaderVariant].flags & VARIANT_FLAG_MODULATE2X) != 0u)
+        color.rgb = sqrt(saturate(color.rgb * (0.25 / SRGB_MID_GRAY_LINEAR)));
+    else
+        color.rgb = sqrt(saturate(color.rgb));
     return color;
 }

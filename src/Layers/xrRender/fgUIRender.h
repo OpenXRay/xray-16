@@ -27,6 +27,7 @@ public:
     void SetShader(IUIShader& shader) override;
     [[nodiscard]] IUIShader* GetCurrentUIShader() const { return m_currentUIShader; }
     void SetAlphaRef(int aref) override;
+    [[nodiscard]] int GetCurrentAlphaRef() const { return m_currentAlphaRef; }
     void SetScissor(Irect* rect = nullptr) override;
 
     void PushPoint(float x, float y, float z, u32 C, float u, float v) override;
@@ -67,7 +68,7 @@ private:
     ui::UIGeometryBatch* GetOrCreateBatch(ui::UIPrimitiveType primType, bool isWorldSpace, size_t incomingVertexCount);
 
     IUIShader* m_currentUIShader = nullptr;
-    int m_currentAlphaRef = 0;
+    int m_currentAlphaRef = -1;
     bool m_hasScissor = false;
     Irect m_scissorRect{};
     Fmatrix m_xformWorld;

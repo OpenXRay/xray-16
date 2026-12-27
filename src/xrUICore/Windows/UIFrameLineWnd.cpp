@@ -66,16 +66,12 @@ void CUIFrameLineWnd::Draw()
     inherited::Draw();
 }
 
-constexpr Fvector2 pt_offset = { -0.5f, -0.5f };
-
 void draw_rect(Fvector2 LTp, Fvector2 RBp, Fvector2 LTt, Fvector2 RBt, u32 clr, Fvector2 const& ts)
 {
     UI().AlignPixel(LTp.x);
     UI().AlignPixel(LTp.y);
-    LTp.add(pt_offset);
     UI().AlignPixel(RBp.x);
     UI().AlignPixel(RBp.y);
-    RBp.add(pt_offset);
     LTt.div(ts);
     RBt.div(ts);
 

@@ -107,7 +107,8 @@ void CUICursor::UpdateCursorPosition(Fvector2 pos)
     vPrevPos = vPos;
     if (pInput->IsExclusiveMode() || !m_bound_to_system_cursor)
     {
-        constexpr float sens = 1.0f;
+        const float density = Device.m_sdlWnd ? SDL_GetWindowPixelDensity(Device.m_sdlWnd) : 1.0f;
+        const float sens = density > 0.0f ? density : 1.0f;
         vPos.x += pos.x * sens * correction.x;
         vPos.y += pos.y * sens * correction.y;
     }

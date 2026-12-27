@@ -2,6 +2,7 @@
 #define SM_6_0
 #include "common.h"
 #include "bindless_common.h"
+#include "shared/water_common.h"
 
 struct VS_INPUT
 {
@@ -59,9 +60,12 @@ VS_OUTPUT main(VS_INPUT input)
     float3 binormalUnpacked = UnpackNormal(input.binormal);
 
     float4 worldPos = mul(worldMatrix, float4(input.position.xyz, 1.0));
+    uint matFlags = g_Materials[materialID].flags;
+    if ((matFlags & MAT_FLAG_WATER) != 0u)
+        worldPos = WaterMove(worldPos, timers.x);
     output.worldPos = worldPos.xyz;
     float3 clipPos = worldPos.xyz;
-    if (g_Materials[materialID].flags & MAT_FLAG_ALPHA_BLEND)
+    if ((matFlags & MAT_FLAG_ALPHA_BLEND) != 0u && (matFlags & MAT_FLAG_WATER) == 0u)
         clipPos += (eye_position - clipPos) * 0.002;
     output.position = mul(m_VP, float4(clipPos, 1.0));
 

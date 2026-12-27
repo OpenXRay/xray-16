@@ -212,7 +212,7 @@ void main(uint3 group_id : SV_GroupID, uint3 thread_id : SV_GroupThreadID)
         uint shift_x = pcg_randI(r_jitter, 16u);
         uint shift_z = pcg_randI(r_jitter, 16u);
 
-        int selected[4];
+        int selected[4] = { 0, 0, 0, 0 };
         int selected_count = 0;
 
         if (id0 != ID_Empty && InterpolateAndDither(alpha255[0], x, z, shift_x, shift_z, d_size))

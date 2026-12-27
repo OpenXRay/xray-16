@@ -16,6 +16,7 @@ class FrameGraph;
 
 namespace xray::render::fg::passes
 {
+class MetalFXPassState;
 class RTGIReconstructionState
 {
 public:
@@ -119,9 +120,9 @@ public:
     u32 detailPbrIndex;
     u32 detailBumpIndex;
     u32 lightRays;
-    u32 pad0;
-    u32 pad1;
-    u32 pad2;
+    u32 fullWidth;
+    u32 fullHeight;
+    u32 scale;
     Fmatrix hudUnwarp;
 };
 
@@ -133,10 +134,14 @@ public:
     u32 width;
     u32 height;
     u32 remodulate;
+    u32 scale;
+    u32 radiance;
+    u32 pad0;
     u32 pad1;
+    u32 pad2;
 };
 
-static_assert(sizeof(RTGICompositeParams) == 16);
+static_assert(sizeof(RTGICompositeParams) == 32);
 
 class RTGITemporalCB
 {
@@ -158,7 +163,7 @@ public:
     float normalTolerance;
     u32 frameIndex;
     float hudFov;
-    u32 pad1;
+    u32 scale;
     u32 pad2;
 };
 
@@ -290,6 +295,11 @@ public:
     framegraph::VirtualResourceHandle specular;
     framegraph::VirtualResourceHandle emission;
     framegraph::VirtualResourceHandle albedoMetallic;
+    framegraph::VirtualResourceHandle depth;
+    framegraph::VirtualResourceHandle normal;
+    framegraph::VirtualResourceHandle baseColor;
+    framegraph::VirtualResourceHandle rtNormalRoughness;
+    framegraph::VirtualResourceHandle rtSurfaceData;
     framegraph::VirtualResourceHandle sceneColor;
     RTGICompositeParams cbData;
     u32 bounces = 0;
@@ -300,14 +310,17 @@ public:
     u32 height = 0;
     bool spatial = false;
     bool reconstructed = false;
+    bool markRecorded = true;
 };
 
-LightingFallback EnsureReSTIRGIResources(RenderDevice* device, ReSTIRGIPassState& state, u32 width, u32 height, bool reuseRequested);
+LightingFallback EnsureReSTIRGIResources(RenderDevice* device, ReSTIRGIPassState& state, u32 width, u32 height,
+    bool reuseRequested, bool dlssRayReconstruction = false);
 ReSTIRGIOutput setupReSTIRGIPass(framegraph::FrameGraph& fg, RenderDevice* device, RTAccelStructManager* accelMgr,
     WorldRadianceCache* worldCache, const framegraph::DefaultOutputLayout& inputs,
     const ClusterLightOutput& clusterLights, const SkyEnvironmentFrame& sky, framegraph::VirtualResourceHandle prevNormals,
     framegraph::VirtualResourceHandle prevDepth, framegraph::VirtualResourceHandle motionVectors, const ViewFrame& viewFrame,
-    float giIntensity, ReSTIRGIPassState& state, LightingFrameState& lighting);
+    float giIntensity, ReSTIRGIPassState& state, LightingFrameState& lighting, MetalFXPassState* metalFX = nullptr,
+    bool dlssRayReconstruction = false, u32 rtFlags = 7u, bool additiveComposite = false);
 
 void ShutdownReSTIRGI(ReSTIRGIPassState& state);
 }

@@ -2169,7 +2169,11 @@ static LocalShadowPageFrame SetupLocalShadowPageBin(
     nvrhi::IDevice* nvDevice = device->GetNVRHIDevice();
     if (!nvDevice)
         return page;
-    R_ASSERT2(EnsureResources(nvDevice, *state), "Cannot allocate a complete local shadow page");
+    if (!EnsureResources(nvDevice, *state))
+    {
+        Msg("! [LocalShadow] Skipping shadow page (VRAM pressure / allocation failed)");
+        return page;
+    }
     ProcessLocalShadowStats(*state, nvDevice);
     if (state->pooledSpots == 0 && state->pooledPoints == 0)
         return page;

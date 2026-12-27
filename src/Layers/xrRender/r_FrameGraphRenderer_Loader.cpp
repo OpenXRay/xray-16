@@ -21,6 +21,7 @@
 #include "Layers/xrRender/FrameGraphPasses/VSMPassSetup.h"
 #include "Layers/xrRender/FrameGraphPasses/LocalShadowPassSetup.h"
 #include "Layers/xrRender/FrameGraphPasses/DistortionApplyPassSetup.h"
+#include "Layers/xrRender/FrameGraphPasses/FogApplyPassSetup.h"
 #include "Layers/xrRender/FrameGraphPasses/TransparentPassSetup.h"
 #include "Layers/xrRender/FrameGraphPasses/DecalPassSetup.h"
 #include "Layers/xrRender/FrameGraphPasses/GpuParticlePassSetup.h"
@@ -311,7 +312,10 @@ void FrameGraphRenderer::WarmParticles()
     {
         GetGpuParticleManager().WarmPipelines(device);
         if (m_blackboard)
+        {
             passes::InitializeDistortionApplyPass(device, m_blackboard->get_or_add<passes::DistortionApplyPassState>());
+            passes::InitializeFogApplyPass(device, m_blackboard->get_or_add<passes::FogApplyPassState>());
+        }
     }
 }
 

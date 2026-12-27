@@ -115,6 +115,18 @@ target_sources(xrRender PRIVATE
     FrameGraphPasses/DecalPassSetup.cpp
     FrameGraphPasses/DistortionApplyPassSetup.h
     FrameGraphPasses/DistortionApplyPassSetup.cpp
+    FrameGraphPasses/FogApplyPassSetup.h
+    FrameGraphPasses/FogApplyPassSetup.cpp
+    FrameGraphPasses/VolumetricPassSetup.h
+    FrameGraphPasses/VolumetricPassSetup.cpp
+    FrameGraphPasses/FxaaPassSetup.h
+    FrameGraphPasses/FxaaPassSetup.cpp
+    FrameGraphPasses/TaaPassSetup.h
+    FrameGraphPasses/TaaPassSetup.cpp
+    FrameGraphPasses/AoPassSetup.h
+    FrameGraphPasses/AoPassSetup.cpp
+    FrameGraphPasses/GlowPassSetup.h
+    FrameGraphPasses/GlowPassSetup.cpp
     FrameGraphPasses/BloomPassSetup.h
     FrameGraphPasses/BloomPassSetup.cpp
     FrameGraphPasses/DisplayPassSetup.h
@@ -141,13 +153,22 @@ target_sources(xrRender PRIVATE
     FrameGraphPasses/PathTracerPassSetup.cpp
     FrameGraphPasses/RTEnvironmentSamplingPassSetup.h
     FrameGraphPasses/RTEnvironmentSamplingPassSetup.cpp
+    FrameGraphPasses/RTWaterPassSetup.h
+    FrameGraphPasses/RTWaterPassSetup.cpp
     FrameGraphPasses/SkyEnvironmentPassSetup.h
     FrameGraphPasses/SkyEnvironmentPassSetup.cpp
     FrameGraphPasses/ViewFrame.h
     FrameGraphPasses/MotionVectorPassSetup.h
     FrameGraphPasses/MotionVectorPassSetup.cpp
+    FrameGraphPasses/DLSSPassSetup.h
+    FrameGraphPasses/DLSSPassSetup.cpp
+    Upscaling/UpscalerCommon.h
+    Upscaling/NgxDLSS.h
+    Upscaling/NgxDLSS.cpp
     FrameGraphPasses/ReSTIRGIPassSetup.h
     FrameGraphPasses/ReSTIRGIPassSetup.cpp
+    FrameGraphPasses/MetalFXPassSetup.h
+    FrameGraphPasses/MetalFXPassSetup.cpp
     FrameGraphPasses/WorldCachePassSetup.h
     FrameGraphPasses/WorldCachePassSetup.cpp
     FrameGraphPasses/SkyVisibilityPassSetup.h
@@ -380,10 +401,12 @@ if(APPLE AND NVRHI_WITH_METAL3)
     target_sources(xrRender PRIVATE
         Backend/MetalBackend.h
         Backend/MetalBackend.mm
+        Backend/MetalFXBridge.h
+        Backend/MetalFXBridge.mm
         Backend/MetalPresentation.h
         Backend/MetalPresentation.cpp
     )
-    set_source_files_properties(Backend/MetalBackend.mm PROPERTIES
+    set_source_files_properties(Backend/MetalBackend.mm Backend/MetalFXBridge.mm PROPERTIES
         COMPILE_OPTIONS "-fobjc-arc"
         SKIP_PRECOMPILE_HEADERS ON
         SKIP_UNITY_BUILD_INCLUSION ON
@@ -410,12 +433,14 @@ if(APPLE AND NVRHI_WITH_METAL3)
     find_library(XRAY_QUARTZCORE_FRAMEWORK QuartzCore REQUIRED)
     find_library(XRAY_COREGRAPHICS_FRAMEWORK CoreGraphics REQUIRED)
     find_library(XRAY_APPKIT_FRAMEWORK AppKit REQUIRED)
+    find_library(XRAY_METALFX_FRAMEWORK MetalFX REQUIRED)
     target_link_libraries(xrRender PRIVATE
         ${XRAY_METAL_FRAMEWORK}
         ${XRAY_FOUNDATION_FRAMEWORK}
         ${XRAY_QUARTZCORE_FRAMEWORK}
         ${XRAY_COREGRAPHICS_FRAMEWORK}
         ${XRAY_APPKIT_FRAMEWORK}
+        ${XRAY_METALFX_FRAMEWORK}
     )
     if(NOT NVRHI_BUILD_SHARED)
         target_link_libraries(xrRender PRIVATE nvrhi_metal3)
@@ -473,6 +498,38 @@ target_compile_definitions(xrRender
     USE_DX11
     USE_NVRHI_IMGUI
 )
+
+if(XRAY_USE_DLSS AND NOT APPLE)
+    set(XRAY_DLSS_ROOT "${XRAY_SOURCE_DIR}/Externals/DLSS")
+    if(EXISTS "${XRAY_DLSS_ROOT}/include/nvsdk_ngx.h")
+        if(UNIX)
+            set(XRAY_DLSS_LIB_DIR "${XRAY_DLSS_ROOT}/lib/Linux_x86_64")
+            set(XRAY_DLSS_STATIC_LIB "${XRAY_DLSS_LIB_DIR}/libnvsdk_ngx.a")
+            set(XRAY_DLSS_RUNTIME_PATH "${XRAY_DLSS_LIB_DIR}/rel")
+        elseif(WIN32)
+            set(XRAY_DLSS_LIB_DIR "${XRAY_DLSS_ROOT}/lib/Windows_x86_64")
+            set(XRAY_DLSS_STATIC_LIB "${XRAY_DLSS_LIB_DIR}/x64/nvsdk_ngx_s.lib")
+            set(XRAY_DLSS_RUNTIME_PATH "${XRAY_DLSS_LIB_DIR}/rel")
+        endif()
+        if(EXISTS "${XRAY_DLSS_STATIC_LIB}")
+            message(STATUS "NVIDIA DLSS / NGX: ON (${XRAY_DLSS_STATIC_LIB})")
+            target_include_directories(xrRender PRIVATE "${XRAY_DLSS_ROOT}/include")
+            target_link_libraries(xrRender PRIVATE "${XRAY_DLSS_STATIC_LIB}")
+            if(UNIX)
+                target_link_libraries(xrRender PRIVATE dl)
+            endif()
+            target_compile_definitions(xrRender PRIVATE
+                XRAY_USE_DLSS=1
+                "XRAY_DLSS_RUNTIME_DIR=\"${XRAY_DLSS_RUNTIME_PATH}\""
+            )
+            set_source_files_properties(Upscaling/NgxDLSS.cpp PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
+        else()
+            message(STATUS "NVIDIA DLSS / NGX: library not found at ${XRAY_DLSS_STATIC_LIB}, building without DLSS")
+        endif()
+    else()
+        message(STATUS "NVIDIA DLSS / NGX: SDK not found at ${XRAY_DLSS_ROOT}, building without DLSS")
+    endif()
+endif()
 
 if(XRAY_USE_AI_PBR)
     set(XRAY_ONNXRUNTIME_ROOT "${XRAY_SOURCE_DIR}/Externals/onnxruntime" CACHE PATH "ONNX Runtime root directory")

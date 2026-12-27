@@ -22,6 +22,10 @@ struct MaterialData
     float alphaRef;
     uint flags;
     uint shaderVariant;
+    uint heightIndex;
+    uint detailBumpIndex;
+    uint pad1;
+    uint pad2;
 };
 
 #define MAT_FLAG_ALPHA_TEST    (1 << 0)
@@ -34,6 +38,9 @@ struct MaterialData
 #define MAT_FLAG_ALPHA_BLEND   (1 << 8)
 #define MAT_FLAG_WATER         (1 << 9)
 #define MAT_FLAG_FOLIAGE       (1 << 10)
+#define MAT_FLAG_SOFT_WATER    (1 << 11)
+#define MAT_FLAG_HAS_HEIGHT    (1 << 12)
+#define MAT_FLAG_HAS_DETAIL_BUMP (1 << 13)
 
 struct TerrainMaterialData
 {
@@ -146,6 +153,18 @@ struct BumpSample
 BumpSample DecodeBump(float4 Nu)
 {
     float3 n = float3(Nu.a, Nu.b, Nu.g) * 2.0 - 1.0;
+    float len = length(n);
+    BumpSample result;
+    result.normal = (len > 1e-4) ? (n / len) : float3(0.0, 0.0, 1.0);
+    result.gloss = Nu.r * Nu.r;
+    result.variance = (1.0 - min(len, 1.0)) / max(len, 1e-4);
+    return result;
+}
+
+// Original X-Ray DXT5 bump + error-correction map (*_bump#.dds RGB) removes compression banding on smooth props/armor
+BumpSample DecodeBumpWithError(float4 Nu, float4 NuE)
+{
+    float3 n = (float3(Nu.a, Nu.b, Nu.g) + NuE.rgb - 1.0) * 2.0;
     float len = length(n);
     BumpSample result;
     result.normal = (len > 1e-4) ? (n / len) : float3(0.0, 0.0, 1.0);

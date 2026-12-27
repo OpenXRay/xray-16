@@ -175,7 +175,7 @@ GPULightData ClusteredLightManager::BuildGPULightData(const light* L, u32 shadow
     const float invRangeSq = 1.0f / (range * range + 0.0001f);
 
     gpu.positionAndInvRangeSq.set(L->position.x, L->position.y, L->position.z, invRangeSq);
-    const Fvector color = SrgbToLinear(Fvector().set(L->color.r, L->color.g, L->color.b));
+    const Fvector color = SrgbToLinear(Fvector().set(L->color.r, L->color.g, L->color.b)).mul(PI);
     const float lod = m_rayTracingLighting ? 1.0f : L->get_LOD();
     gpu.colorAndRange.set(color.x * lod, color.y * lod, color.z * lod, range);
 
@@ -268,6 +268,10 @@ GPULightData ClusteredLightManager::BuildGPULightData(const light* L, u32 shadow
         gpu.spotParamsAndType.set(0.0f, 0.0f, 0.0f, float(shadowSlot));
     }
 
+    // Player's own first-person HUD headlamp must not fill near-camera froxels with a blinding white fog wall
+    const bool volEnabled = L->flags.bVolumetric && !L->hud_spotlight;
+    gpu.areaLength.z = volEnabled ? std::max(L->m_volumetric_intensity, 0.0f) : 0.0f;
+    gpu.areaLength.w = volEnabled ? std::clamp(L->m_volumetric_distance, 0.0f, 1.0f) : 0.0f;
     return gpu;
 }
 

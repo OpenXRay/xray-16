@@ -53,6 +53,6 @@ PS_OUTPUT main(PS_INPUT input)
 
     output.color = result;
     output.normal = float4(normalize(input.normal), 1);
-    output.baseColor = float4(diffuseSample.rgb, 0);
+    output.baseColor = float4(sqrt(saturate(diffuseSample.rgb)), 0);
     return output;
 }

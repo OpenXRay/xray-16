@@ -188,7 +188,7 @@ void ProcessDeferredLightStats(DeferredLightPassState& state, nvrhi::IDevice* de
 
 DefaultOutputLayout setupDeferredLightPass(FrameGraph& fg, fg::RenderDevice* device, const DefaultOutputLayout& inputs, u32 width, u32 height,
     VirtualResourceHandle sunMask, const LocalShadowOutput& localShadow, const ClusterLightOutput& clusterLights, const SkyEnvironmentFrame& sky,
-    xray::profiler::GPUProfiler* gpuProfiler, DeferredLightPassState* state, LightingFrameState* lighting)
+    xray::profiler::GPUProfiler* gpuProfiler, DeferredLightPassState* state, LightingFrameState* lighting, u32 hybridSkipMask)
 {
     if (state)
     {
@@ -204,7 +204,7 @@ DefaultOutputLayout setupDeferredLightPass(FrameGraph& fg, fg::RenderDevice* dev
 
     auto& passData = fg.addCallbackPass<DeferredLightPassData>(
         "Deferred Light",
-        [&, width, height, sunMask, localShadow, clusterLights, sky, state, gpuProfiler, lighting](FrameGraph& builder,
+        [&, width, height, sunMask, localShadow, clusterLights, sky, state, gpuProfiler, lighting, hybridSkipMask](FrameGraph& builder,
             PassHandle passHandle, DeferredLightPassData& data)
         {
             RenderPassBuilder passBuilder(builder, passHandle);
@@ -213,6 +213,7 @@ DefaultOutputLayout setupDeferredLightPass(FrameGraph& fg, fg::RenderDevice* dev
             data.lighting = lighting;
             data.gpuProfiler = gpuProfiler;
             data.width = width;
+            data.hybridSkipMask = hybridSkipMask;
             data.height = height;
             data.depth = passBuilder.read(inputs.depth, ResourceState::ShaderResource);
             data.normal = passBuilder.read(inputs.normal, ResourceState::ShaderResource);
@@ -294,6 +295,7 @@ DefaultOutputLayout setupDeferredLightPass(FrameGraph& fg, fg::RenderDevice* dev
             tp.maxTiles = state.maxTiles;
             tp.listBase = 0;
             tp.forceMixed = ps_r_sun_shadow_debug != 0 ? 1u : 0u;
+            tp.pad[0] = data.hybridSkipMask;
             cmdList->writeBuffer(tileCB, &tp, sizeof(tp));
 
             auto& clm = ClusteredLightManager::Instance();
@@ -303,6 +305,7 @@ DefaultOutputLayout setupDeferredLightPass(FrameGraph& fg, fg::RenderDevice* dev
                 bsb.ConstantBuffer("TileParams", tileCB);
                 bsb.Texture("g_GBufferDepth", depthRT);
                 bsb.Texture("g_GBufferNormal", normalRT);
+                bsb.Texture("g_GBufferMaterial", materialRT);
                 bsb.Texture("g_SunShadowMask", sunMask);
                 bsb.BufferSRV("g_ClusterGrid", clm.GetClusterGridBuffer());
                 bsb.BufferUAV("g_TileLists", state.tileListBuffer);
