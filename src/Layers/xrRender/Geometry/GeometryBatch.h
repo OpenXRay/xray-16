@@ -56,6 +56,11 @@ struct GeometryBatch {
     float hemiBias = 1.0f;
     u32 lightmapTexture = UINT32_MAX;
 
+    u32 rosSkyPos = 0u;
+    u32 rosSkyNeg = 0u;
+    float rosSkyAvg = -1.0f;
+    bool rosSkyValid = false;
+
     float ssa = 0.0f;
 
     fg::MeshAllocation megaBufferAlloc;

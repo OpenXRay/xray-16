@@ -303,6 +303,7 @@ DefaultOutputLayout setupDeferredLightPass(FrameGraph& fg, fg::RenderDevice* dev
                 bsb.ConstantBuffer("TileParams", tileCB);
                 bsb.Texture("g_GBufferDepth", depthRT);
                 bsb.Texture("g_GBufferNormal", normalRT);
+                bsb.Texture("g_GBufferMaterial", materialRT);
                 bsb.Texture("g_SunShadowMask", sunMask);
                 bsb.BufferSRV("g_ClusterGrid", clm.GetClusterGridBuffer());
                 bsb.BufferUAV("g_TileLists", state.tileListBuffer);

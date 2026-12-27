@@ -26,6 +26,7 @@ CROS_impl::CROS_impl()
 {
     approximate.set(0, 0, 0);
     dwFrame = u32(-1);
+    dwFrameSmooth = u32(-1);
     shadow_recv_frame = u32(-1);
     shadow_recv_slot = -1;
 
@@ -35,8 +36,17 @@ CROS_impl::CROS_impl()
     result_sun = 0;
     hemi_value = 0.5f;
     hemi_smooth = 0.5f;
+    sky_hemi_value = 0.5f;
+    sky_hemi_smooth = 0.5f;
     sun_value = 0.2f;
     sun_smooth = 0.2f;
+    for (size_t i = 0; i < NUM_FACES; ++i)
+    {
+        hemi_cube[i] = 0.0f;
+        hemi_cube_smooth[i] = 0.0f;
+        sky_hemi_cube[i] = 0.5f;
+        sky_hemi_cube_smooth[i] = 0.5f;
+    }
 
 #if RENDER != R_R1
     last_position.set(0.0f, 0.0f, 0.0f);
@@ -181,8 +191,16 @@ void CROS_impl::update(IRenderable* O)
     // select sample, randomize position inside object
     vis_data& vis = O->GetRenderData().visual->getVisData();
     Fvector position;
-    O->GetRenderData().xform.transform_tiny(position, vis.sphere.P);
-    position.y += .3f * vis.sphere.R;
+    if (g_pGameLevel && _object && _object == g_pGameLevel->CurrentViewEntity())
+    {
+        // Use camera eye position for the player so HUD weapon/hands match the exact room/doorway the player sees
+        position = Device.vCameraPosition;
+    }
+    else
+    {
+        O->GetRenderData().xform.transform_tiny(position, vis.sphere.P);
+        position.y += .3f * vis.sphere.R;
+    }
     Fvector direction;
     direction.random_dir();
     //.			position.mad(direction,0.25f*radius);
@@ -192,6 +210,7 @@ void CROS_impl::update(IRenderable* O)
     for (size_t i = 0; i < NUM_FACES; ++i)
     {
         hemi_cube[i] = 0;
+        sky_hemi_cube[i] = 0;
     }
 
     bool bFirstTime = (0 == result_count);
@@ -278,7 +297,9 @@ void CROS_impl::update(IRenderable* O)
     if (bFirstTime)
     {
         hemi_smooth = hemi_value;
+        sky_hemi_smooth = sky_hemi_value;
         CopyMemory(hemi_cube_smooth, hemi_cube, NUM_FACES * sizeof(float));
+        CopyMemory(sky_hemi_cube_smooth, sky_hemi_cube, NUM_FACES * sizeof(float));
     }
 
     update_smooth();
@@ -361,16 +382,20 @@ void CROS_impl::update_smooth(IRenderable* O)
     clamp(l_f, 0.f, 1.f);
     float l_i = 1.f - l_f;
     hemi_smooth = hemi_value * l_f + hemi_smooth * l_i;
+    sky_hemi_smooth = sky_hemi_value * l_f + sky_hemi_smooth * l_i;
     sun_smooth = sun_value * l_f + sun_smooth * l_i;
     for (size_t i = 0; i < NUM_FACES; ++i)
     {
         hemi_cube_smooth[i] = hemi_cube[i] * l_f + hemi_cube_smooth[i] * l_i;
+        sky_hemi_cube_smooth[i] = sky_hemi_cube[i] * l_f + sky_hemi_cube_smooth[i] * l_i;
     }
 }
 
 void CROS_impl::calc_sun_value(Fvector& position, IGameObject* _object)
 {
     light* sun = (light*)Lights.sun._get();
+    if (!sun || !g_pGameLevel)
+        return;
 
     if (MODE & IRender_ObjectSpecific::TRACE_SUN)
     {
@@ -389,16 +414,22 @@ void CROS_impl::calc_sun_value(Fvector& position, IGameObject* _object)
 
 void CROS_impl::calc_sky_hemi_value(Fvector& position, IGameObject* _object)
 {
+    if (!g_pGameLevel)
+        return;
+
     // hemi-tracing
     if (MODE & IRender_ObjectSpecific::TRACE_HEMI)
     {
+        // On first evaluation, trace all hemisphere rays immediately so newly visible props/NPCs
+        // inside interiors (e.g. Skadovsk) do not flash with outdoor lighting for several frames.
+        const u32 samplesThisFrame = (result_count == 0) ? u32(lt_hemisamples) : u32(std::max(ps_r2_dhemi_count, 1));
 #if RENDER != R_R1
-        sky_rays_uptodate += ps_r2_dhemi_count;
+        sky_rays_uptodate += s32(samplesThisFrame);
         sky_rays_uptodate = _min(sky_rays_uptodate, lt_hemisamples);
 #endif //	RENDER!=R_R1
 
-        for (u32 it = 0; it < (u32)ps_r2_dhemi_count; it++)
-        { // five samples per one frame
+        for (u32 it = 0; it < samplesThisFrame; it++)
+        {
             u32 sample = 0;
             if (result_count < lt_hemisamples)
             {
@@ -414,34 +445,45 @@ void CROS_impl::calc_sky_hemi_value(Fvector& position, IGameObject* _object)
             // take sample
             Fvector direction;
             direction.set(hdir[sample][0], hdir[sample][1], hdir[sample][2]).normalize();
-            //.			result[sample]	=
-            //! g_pGameLevel->ObjectSpace.RayTest(position,direction,50.f,collide::rqtBoth,&cache[sample],_object);
             result[sample] = !g_pGameLevel->ObjectSpace.RayTest(
                 position, direction, 50.f, collide::rqtStatic, &cache[sample], _object);
-            //	Msg				("%d:-- %s",sample,result[sample]?"true":"false");
         }
     }
-    // hemi & sun: update and smooth
-    //	float	l_f				=	dt*lt_smooth;
-    //	float	l_i				=	1.f-l_f;
     int _pass = 0;
     for (int it = 0; it < result_count; it++)
         if (result[it])
             _pass++;
-    hemi_value = float(_pass) / float(result_count ? result_count : 1);
-    hemi_value *= ps_r2_dhemi_sky_scale;
+    const float rawSkyRatio = float(_pass) / float(result_count ? result_count : 1);
+    sky_hemi_value = rawSkyRatio;
+    hemi_value = rawSkyRatio * ps_r2_dhemi_sky_scale;
 
+    float skyFaceSum[NUM_FACES] = { 0, 0, 0, 0, 0, 0 };
+    float skyFaceWeight[NUM_FACES] = { 0, 0, 0, 0, 0, 0 };
     for (int it = 0; it < result_count; it++)
     {
+        Fvector3 dir;
+        dir.set(hdir[it][0], hdir[it][1], hdir[it][2]);
+        accum_hemi(skyFaceWeight, dir, 1.0f);
         if (result[it])
         {
-            accum_hemi(hemi_cube, Fvector3().set(hdir[it][0], hdir[it][1], hdir[it][2]), ps_r2_dhemi_sky_scale);
+            accum_hemi(hemi_cube, dir, ps_r2_dhemi_sky_scale);
+            accum_hemi(skyFaceSum, dir, 1.0f);
         }
+    }
+    for (size_t i = 0; i < NUM_FACES; ++i)
+    {
+        if (skyFaceWeight[i] > 1e-4f)
+            sky_hemi_cube[i] = clampr(skyFaceSum[i] / skyFaceWeight[i], 0.0f, 1.0f);
+        else
+            // SkyIrradiance(-Y) already integrates groundAlbedo (0.25); do not double-darken -Y here
+            sky_hemi_cube[i] = rawSkyRatio;
     }
 }
 
 void CROS_impl::prepare_lights(Fvector& position, IRenderable* O)
 {
+    if (!g_pGameLevel || !g_pGamePersistent)
+        return;
     IGameObject* _object = dynamic_cast<IGameObject*>(O);
     float dt = Device.fTimeDelta;
 

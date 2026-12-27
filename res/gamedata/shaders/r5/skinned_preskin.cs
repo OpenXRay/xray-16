@@ -83,7 +83,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
         N = n.xyz * 2.0 - 1.0;
         T = t.xyz * 2.0 - 1.0;
         B = b.xyz * 2.0 - 1.0;
-        uv = UnpackSnorm16x2(w1.y);
+        uv = UnpackSnorm16x2(w1.y) * 16.0;
         bone = mdi_get_bone(rec.boneOffset, BoneIndex(n.w));
     }
     else
@@ -140,11 +140,24 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     float3 skinnedT = skinning_dir(T, bone);
     float3 skinnedB = skinning_dir(B, bone);
     float3x3 worldRot = (float3x3)rec.world;
+    float3x3 normalMat = float3x3(
+        cross(worldRot[1], worldRot[2]),
+        cross(worldRot[2], worldRot[0]),
+        cross(worldRot[0], worldRot[1]));
+    float detW = dot(worldRot[0], normalMat[0]);
+    if (abs(detW) <= 1e-8)
+        normalMat = worldRot;
+    else if (detW < 0.0)
+        normalMat = -normalMat;
+
     float3 worldPos = mul(rec.world, skinnedPos).xyz;
-    float3 worldN = normalize(mul(worldRot, skinnedN));
+    float3 nRaw = mul(normalMat, skinnedN);
+    float3 worldN = (dot(nRaw, nRaw) > 1e-10) ? normalize(nRaw) : float3(0.0, 1.0, 0.0);
     worldPos += mdi_apply_splat_deform(rec, worldPos, worldN);
-    float3 worldT = normalize(mul(worldRot, skinnedT));
-    float3 worldB = normalize(mul(worldRot, skinnedB));
+    float3 tRaw = mul(worldRot, skinnedT);
+    float3 bRaw = mul(worldRot, skinnedB);
+    float3 worldT = (dot(tRaw, tRaw) > 1e-10) ? normalize(tRaw) : float3(1.0, 0.0, 0.0);
+    float3 worldB = (dot(bRaw, bRaw) > 1e-10) ? normalize(bRaw) : float3(0.0, 0.0, 1.0);
 
     uint dst = (chunk.z + v) * 48u;
     g_DstVB.Store4(dst, uint4(asuint(worldPos), PackDir(worldN)));

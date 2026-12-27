@@ -70,6 +70,9 @@ cbuffer	static_globals : register(b2)
 
 	float4x4	m_HudWarp;
 	float4x4	m_HudUnwarp;
+
+	float4		water_params;
+	float4		wet_params;
 };
 
 float 	calc_cyclic 	(float x)				

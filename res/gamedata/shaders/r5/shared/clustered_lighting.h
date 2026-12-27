@@ -306,9 +306,17 @@ float3 EvaluateClusteredLights(
             totalLight += PBRDirectLighting(albedo, lightN, lightV, L, lc * shadow.x, 0.0, roughness, 1u)
                 + FoliageTransmission(lightN, lightV, L, foliage_params2.x) * transmit * sssColor * lc;
         }
-        else if (shadow.x > 0.001f)
+        else
         {
-            totalLight += PBRDirectLighting(albedo, lightN, lightV, L, lc * shadow.x, metallic, roughness, diffuseMode);
+            if (shadow.x > 0.001f)
+                totalLight += PBRDirectLighting(albedo, lightN, lightV, L, lc * shadow.x, metallic, roughness, diffuseMode);
+            if (hudReceiver && !IsHudSpotLight(light))
+            {
+                // Subtle indoor room-bounce fill on camera-facing weapon/hand surfaces from nearby room lamps
+                float wrap = 0.35f + 0.65f * (0.5f + 0.5f * dot(lightN, L));
+                float3 bounceTint = lerp(albedo, max(albedo, 0.12f), metallic * 0.5f);
+                totalLight += bounceTint * lc * (0.14f * wrap * (0.35f + 0.65f * shadow.x)) * (1.0f / PI);
+            }
         }
     }
     return totalLight;

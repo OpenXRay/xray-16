@@ -4,6 +4,7 @@
 #include "Layers/xrRender/xrRender_console.h"
 #include "xrEngine/IRenderBackend.h"
 #include "xrEngine/device.h"
+#include "xrEngine/IGame_Level.h"
 #include <imgui.h>
 #include <cmath>
 #include <cstdarg>
@@ -62,8 +63,21 @@ void SkyVisibilityGrid::BeginLevel(const Fbox& bounds, u64 geometryStamp)
     m_geometryStamp = geometryStamp;
     m_levelActive = true;
     FS.update_path(m_cachePath, "$level$", "level.skyv");
-
     const SkyVisibilityLayout layout = BuildLayout();
+    if (layout.count && LoadCache(layout) && Allocate(layout))
+    {
+        m_state = SkyVisibilityState::Uploading;
+        Msg("* [SkyVisibility] cache hit: %u x %u x %u probes at %.2f m (%s)", layout.dims[0], layout.dims[1],
+            layout.dims[2], layout.spacing, m_cachePath);
+        return;
+    }
+
+    string_path levelName = "level";
+    if (g_pGameLevel && g_pGameLevel->name().size())
+        xr_strcpy(levelName, g_pGameLevel->name().c_str());
+    string_path rel;
+    xr_sprintf(rel, "sky_cache_fg%s%s_%016llx.skyv", DELIMITER, levelName, static_cast<unsigned long long>(geometryStamp));
+    FS.update_path(m_cachePath, "$app_data_root$", rel);
     if (layout.count && LoadCache(layout) && Allocate(layout))
     {
         m_state = SkyVisibilityState::Uploading;
@@ -319,6 +333,7 @@ bool SkyVisibilityGrid::LoadCache(const SkyVisibilityLayout& layout)
 
 void SkyVisibilityGrid::SaveCache(const void* data, u64 bytes) const
 {
+    VerifyPath(m_cachePath);
     IWriter* writer = FS.w_open(m_cachePath);
     if (!writer)
     {

@@ -65,9 +65,13 @@ public:
 private:
     float hemi_cube[NUM_FACES];
     float hemi_cube_smooth[NUM_FACES];
+    float sky_hemi_cube[NUM_FACES];
+    float sky_hemi_cube_smooth[NUM_FACES];
 
     float hemi_value;
     float hemi_smooth;
+    float sky_hemi_value;
+    float sky_hemi_smooth;
     float sun_value;
     float sun_smooth;
 
@@ -117,6 +121,22 @@ public:
             update_smooth();
         return hemi_cube_smooth;
     }
+
+    ICF float get_sky_hemi()
+    {
+        if (dwFrameSmooth != Device.dwFrame)
+            update_smooth();
+        return sky_hemi_smooth;
+    }
+
+    const float* get_sky_hemi_cube()
+    {
+        if (dwFrameSmooth != Device.dwFrame)
+            update_smooth();
+        return sky_hemi_cube_smooth;
+    }
+
+    bool has_sky_samples() const { return result_count > 0; }
 
     CROS_impl();
     virtual ~CROS_impl(){};
