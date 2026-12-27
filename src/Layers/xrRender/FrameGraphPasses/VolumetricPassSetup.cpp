@@ -9,6 +9,7 @@
 #include "Layers/xrRender/FrameGraph/ShaderLoader.h"
 #include "Layers/xrRender/RenderContext/RenderContext.h"
 #include "Layers/xrRender/RenderContext/RenderDevice.h"
+#include "Layers/xrRender/RayTracing/RTAccelStructManager.h"
 #include "Layers/xrRender/xrRender_console.h"
 #include "xrEngine/Environment.h"
 #include "xrEngine/IGame_Persistent.h"
@@ -47,6 +48,19 @@ struct alignas(16) VolumetricConstants
     Fmatrix invViewProj;
 };
 static_assert(sizeof(VolumetricConstants) == 256, "VolumetricParams layout");
+
+struct alignas(16) VolRTConstants
+{
+    u32 identityStaticCount = 0;
+    u32 terrainBatchCount = 0;
+    u32 skinnedBatchStart = UINT32_MAX;
+    u32 grassBatchStart = UINT32_MAX;
+    u32 detailAtlasIndex = 0;
+    u32 pad0 = 0;
+    u32 pad1 = 0;
+    u32 pad2 = 0;
+};
+static_assert(sizeof(VolRTConstants) == 32, "VolRTParams layout");
 
 nvrhi::TextureHandle CreateVol3D(nvrhi::IDevice* device, u32 x, u32 y, u32 z, const char* name)
 {
@@ -173,6 +187,22 @@ bool EnsurePipelines(fg::RenderDevice* device, VolumetricPassState& state)
     return true;
 }
 
+bool EnsureRtScatterPipeline(fg::RenderDevice* device, VolumetricPassState& state)
+{
+    if (state.scatterRtPipeline && state.scatterRtLayout)
+        return true;
+    if (state.scatterRtAttempted)
+        return false;
+    state.scatterRtAttempted = true;
+    if (!LoadCompute("vol_scatter_rt", device, state.scatterRtPipeline, state.scatterRtLayout, true))
+    {
+        Msg("! [Volumetric] Failed to load vol_scatter_rt.cs; falling back to VSM scatter");
+        return false;
+    }
+    Msg("* [Volumetric] RT scatter pipeline initialized");
+    return true;
+}
+
 void DispatchCompute(nvrhi::ICommandList* cmdList, nvrhi::IComputePipeline* pipeline, nvrhi::IBindingLayout* layout,
     BindingSetBuilder& bindings, u32 x, u32 y, u32 z, nvrhi::IBindingSet* bindlessTable = nullptr)
 {
@@ -210,6 +240,8 @@ struct VolPassData
     VirtualResourceHandle accum;
     VirtualResourceHandle history;
     VirtualResourceHandle output;
+    RTFrameResources rtScene;
+    VolRTConstants rtCB = {};
     VolumetricPassState* state = nullptr;
     VolumetricConstants constants;
     VsmParams vsmParams = {};
@@ -221,6 +253,7 @@ struct VolPassData
     bool hasVsmDyn = false;
     bool hasLights = false;
     bool hasLocalShadows = false;
+    bool useRT = false;
 };
 }
 
@@ -238,7 +271,8 @@ VirtualResourceHandle setupVolumetricPass(
     const LocalShadowOutput& localShadows,
     const ViewFrame& view,
     bool hasSunShafts,
-    VolumetricPassState& state)
+    VolumetricPassState& state,
+    fg::RTAccelStructManager* accelMgr)
 {
     const bool lightsOn = ps_r_volumetric_lights != 0 && ps_r2_ls_flags.test(R2FLAG_VOLUMETRIC_LIGHTS);
     const bool fogOn = ps_r_volumetric_fog != 0;
@@ -310,7 +344,8 @@ VirtualResourceHandle setupVolumetricPass(
         state.modifierBuffer = nvDevice->createBuffer(modDesc);
     }
 
-    const bool canSampleVsm = fogOn && vsmActive && vsmState && vsmState->active
+    const bool useRT = ps_r_rt_volumetrics != 0 && accelMgr && accelMgr->IsReady() && EnsureRtScatterPipeline(device, state);
+    const bool canSampleVsm = !useRT && fogOn && vsmActive && vsmState && vsmState->active
         && vsmFrame.atlas.is_valid() && vsmFrame.cache.pageTable.is_valid()
         && vsmFrame.cache.slotPivot.is_valid() && vsmFrame.cache.slotSun.is_valid();
     const bool canSampleVsmDyn = canSampleVsm && vsmState->dynActive
@@ -431,13 +466,30 @@ VirtualResourceHandle setupVolumetricPass(
                 passBuilder.read(clusterLights.clusterGrid, ResourceState::ShaderResource);
                 passBuilder.read(clusterLights.lightIndexList, ResourceState::ShaderResource);
             }
-            data.hasLocalShadows = lightsOn && localShadows.active && localShadows.tiles.is_valid() && localShadows.staticAtlas.is_valid()
+            data.hasLocalShadows = !useRT && lightsOn && localShadows.active && localShadows.tiles.is_valid() && localShadows.staticAtlas.is_valid()
                 && localShadows.dynAtlas.is_valid();
             if (data.hasLocalShadows)
             {
                 data.localTiles = passBuilder.read(localShadows.tiles, ResourceState::ShaderResource);
                 data.localStatic = passBuilder.read(localShadows.staticAtlas, ResourceState::ShaderResource);
                 data.localDyn = passBuilder.read(localShadows.dynAtlas, ResourceState::ShaderResource);
+            }
+            data.useRT = useRT;
+            if (useRT)
+            {
+                data.rtScene = accelMgr->UseScene(builder, passBuilder);
+                const auto scenePtr = accelMgr->GetScene();
+                if (scenePtr)
+                {
+                    const auto& c = scenePtr->counts;
+                    data.rtCB.identityStaticCount = c.identityStatic;
+                    data.rtCB.terrainBatchCount = c.terrain;
+                    data.rtCB.skinnedBatchStart = c.skinned > 0
+                        ? c.identityStatic + c.terrain + c.transparent + c.instancedTotal : UINT32_MAX;
+                    data.rtCB.grassBatchStart = c.grass > 0
+                        ? c.identityStatic + c.terrain + c.transparent + c.instancedTotal + c.skinned : UINT32_MAX;
+                    data.rtCB.detailAtlasIndex = scenePtr->detailAtlasIndex;
+                }
             }
             data.density = passBuilder.write(importVol("VolDensity", state.density), ResourceState::UnorderedAccess);
             data.scatter = passBuilder.write(importVol("VolScatter", state.scatter), ResourceState::UnorderedAccess);
@@ -514,7 +566,33 @@ VirtualResourceHandle setupVolumetricPass(
                     .Texture("g_Depth", depth);
                 DispatchCompute(cmdList, data.state->injectPipeline, data.state->injectLayout, bsb, gx, gy, gz);
             }
-            if (auto* refl = loader->GetCachedReflection("vol_scatter", ".cs"))
+            if (data.useRT && data.state->scatterRtPipeline && data.state->scatterRtLayout)
+            {
+                const auto rtBuf = RTAccelStructManager::ResolveScene(fg, data.rtScene);
+                auto* rtCB = cache.GetOrCreateVolatileCB("Volumetric", "VolRTParams", sizeof(VolRTConstants), ctx->GetDevice(), kVolConstantVersions);
+                if (auto* refl = loader->GetCachedReflection("vol_scatter_rt", ".cs");
+                    refl && rtCB && rtBuf.tlas && rtBuf.batchInfo && rtBuf.vertices && rtBuf.indices && rtBuf.materials && rtBuf.textures)
+                {
+                    cmdList->writeBuffer(rtCB, &data.rtCB, sizeof(data.rtCB));
+                    BindingSetBuilder bsb(*refl, cmdList->getDevice(), "VolScatterRT");
+                    bsb.ConstantBuffer("static_globals", globals)
+                        .ConstantBuffer("VolumetricParams", cb)
+                        .ConstantBuffer("VolRTParams", rtCB)
+                        .Texture("g_Density", density)
+                        .Texture("g_Depth", depth)
+                        .AccelStruct("g_SceneTLAS", rtBuf.tlas)
+                        .BufferSRV("g_BatchInfo", rtBuf.batchInfo)
+                        .BufferSRV("g_MegaVB", rtBuf.vertices)
+                        .BufferSRV("g_MegaIB", rtBuf.indices)
+                        .BufferSRV("g_Materials", rtBuf.materials)
+                        .TextureUAV("g_Scatter", scatter);
+                    bsb.BufferSRV("g_LightData", data.hasLights ? clm.GetLightDataBuffer() : nullptr);
+                    bsb.BufferSRV("g_ClusterGrid", data.hasLights ? clm.GetClusterGridBuffer() : nullptr);
+                    bsb.BufferSRV("g_LightIndexList", data.hasLights ? clm.GetLightIndexListBuffer() : nullptr);
+                    DispatchCompute(cmdList, data.state->scatterRtPipeline, data.state->scatterRtLayout, bsb, gx, gy, gz, rtBuf.textures);
+                }
+            }
+            else if (auto* refl = loader->GetCachedReflection("vol_scatter", ".cs"))
             {
                 BindingSetBuilder bsb(*refl, cmdList->getDevice(), "VolScatter");
                 bsb.ConstantBuffer("static_globals", globals)

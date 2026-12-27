@@ -203,9 +203,14 @@ PS_OUTPUT ShadeWater(PS_INPUT input, MaterialData mat, float4 baseSample)
         ? g_SkyCube.SampleLevel(smp_rtlinear, skyReflDir, 0).rgb * skyOcc
         : (L_hemi_color.rgb * L_hemi_color.w + L_ambient.rgb);
 
-    // Screen-space reflections (OGL ssr.h port)
-    float4 ssr = ComputeWaterSSR(input.worldPos, Nw, input.position.xy, skyEnv);
-    float3 env = lerp(skyEnv, ssr.rgb, ssr.a);
+    // Screen-space reflections (disabled when RT water reflections are active: water_params.y < -0.5)
+    bool rtWaterReflections = (water_params.y < -0.5);
+    float3 env = 0.0;
+    if (!rtWaterReflections)
+    {
+        float4 ssr = ComputeWaterSSR(input.worldPos, Nw, input.position.xy, skyEnv);
+        env = lerp(skyEnv, ssr.rgb, ssr.a);
+    }
 
     // Sun & local lights lighting + crisp water specular
     float3 Lsun = normalize(-L_sun_dir_w);
@@ -227,10 +232,12 @@ PS_OUTPUT ShadeWater(PS_INPUT input, MaterialData mat, float4 baseSample)
     float NdotV = saturate(dot(Nw, V));
     float schlick = 0.02 + 0.98 * pow(1.0 - NdotV, 5.0);
     float reflAmount = lerp(0.20, 0.94, schlick);
+    float baseMix = baseSample.a * (1.0 - 0.55 * schlick);
 
     float3 baseLit = baseSample.rgb * (ambientLight + sunDiffuse);
     float3 c_reflection = env * reflAmount;
-    float3 finalColor = lerp(c_reflection, baseLit, baseSample.a * (1.0 - 0.55 * schlick)) + sunSpec + localLight;
+    float3 finalColor = lerp(c_reflection, baseLit, baseMix) + sunSpec + localLight;
+    float rtReflWeight = reflAmount * (1.0 - baseMix);
 
     bool needSoftWater = (mat.flags & MAT_FLAG_SOFT_WATER) != 0u;
     bool useSoftWater = needSoftWater && (water_params.z > 0.5);
@@ -252,6 +259,7 @@ PS_OUTPUT ShadeWater(PS_INPUT input, MaterialData mat, float4 baseSample)
         float fog = 1.0 - exp(-4.0 * waterDepth);
         float3 Fc = float3(0.018, 0.028, 0.026) * max(water_params.x, 0.05) * max(ambientLight + sunDiffuse * 0.35, 0.02);
         finalColor = lerp(Fc, finalColor, alpha);
+        rtReflWeight *= alpha;
 
         alpha = min(alpha, saturate(waterDepth));
         alpha = max(fog, alpha);
@@ -266,13 +274,25 @@ PS_OUTPUT ShadeWater(PS_INPUT input, MaterialData mat, float4 baseSample)
             float fLeavesFactor = smoothstep(0.025, 0.05, calc_depth) * smoothstep(0.1, 0.075, calc_depth);
             float3 leavesLit = leaves.rgb * max(water_params.x, 0.1) * (ambientLight + sunDiffuse * 0.75);
             finalColor = lerp(finalColor, leavesLit, leaves.a * fLeavesFactor);
+            rtReflWeight *= (1.0 - leaves.a * fLeavesFactor);
             alpha = lerp(alpha, leaves.a, leaves.a * fLeavesFactor);
         }
     }
 
-    output.color = float4(finalColor, saturate(alpha));
-    output.normal = float4(Nw, 0.05);
-    output.baseColor = float4(sqrt(saturate(baseSample.rgb)), 0.0);
+    float finalAlpha = saturate(alpha);
+    output.color = float4(finalColor, finalAlpha);
+    if (rtWaterReflections)
+    {
+        // Tag water pixels with negative eye-to-surface distance in normal.w and final Fresnel reflection weight in baseColor.a
+        float waterDist = max(length(input.worldPos - eye_position), 0.05);
+        output.normal = float4(Nw, -waterDist);
+        output.baseColor = float4(sqrt(saturate(baseSample.rgb)), saturate(rtReflWeight * finalAlpha));
+    }
+    else
+    {
+        output.normal = float4(Nw, 0.05);
+        output.baseColor = float4(sqrt(saturate(baseSample.rgb)), 0.0);
+    }
 
     if (dev_param_3.y > 0.5)
         output.color.rgb = SunShadowDebugColor(output.color.rgb, input.worldPos);

@@ -8,6 +8,7 @@
 #include "Layers/xrRender/FrameGraph/ShaderLoader.h"
 #include "Layers/xrRender/RenderContext/RenderContext.h"
 #include "Layers/xrRender/RenderContext/RenderDevice.h"
+#include "Layers/xrRender/RayTracing/RTAccelStructManager.h"
 #include "Layers/xrRender/xrRender_console.h"
 #include "xrEngine/Environment.h"
 #include "xrEngine/IGame_Persistent.h"
@@ -129,6 +130,58 @@ bool EnsureSunShaftPipelines(nvrhi::IDevice* device, SunShaftPassState& state)
     return true;
 }
 
+struct alignas(16) RTSunShaftConstants
+{
+    float intensity;
+    float maxRayDist;
+    u32 sampleCount;
+    u32 flags;
+    u32 frameIndex;
+    u32 historyValid;
+    Fvector2 halfInvSize;
+    Fmatrix invViewProj;
+    Fmatrix prevViewProj;
+    u32 halfW;
+    u32 halfH;
+    u32 identityStaticCount;
+    u32 terrainBatchCount;
+    u32 skinnedBatchStart;
+    u32 grassBatchStart;
+    u32 detailAtlasIndex;
+    u32 pad0;
+};
+
+bool EnsureRtSunShaftPipeline(fg::RenderDevice* device, SunShaftPassState& state)
+{
+    if (state.rtRaymarchPipeline && state.rtRaymarchLayout)
+        return true;
+    if (state.rtAttempted)
+        return false;
+    state.rtAttempted = true;
+    auto* nvDevice = device ? device->GetNVRHIDevice() : nullptr;
+    auto* backend = device ? device->GetBackend() : nullptr;
+    auto* loader = GEnv.Render ? GEnv.Render->GetShaderLoader() : nullptr;
+    if (!nvDevice || !backend || !backend->GetBindlessLayout() || !loader)
+        return false;
+    auto cs = loader->LoadComputeShader("rt_sunshafts");
+    if (!cs.handle || !cs.reflection)
+    {
+        Msg("! [SunShafts] Failed to load rt_sunshafts.cs; falling back to VSM");
+        return false;
+    }
+    auto& cache = GetPassResourceCache();
+    state.rtRaymarchLayout = cache.GetOrCreateBindingLayoutFromReflection(*cs.reflection, nvDevice);
+    if (!state.rtRaymarchLayout)
+        return false;
+    nvrhi::ComputePipelineDesc desc;
+    desc.CS = cs.handle;
+    desc.bindingLayouts = { state.rtRaymarchLayout, backend->GetBindlessLayout() };
+    state.rtRaymarchPipeline = cache.GetOrCreateComputePipeline("RTSunShafts", desc, nvDevice);
+    if (state.rtRaymarchPipeline)
+        Msg("* [SunShafts] RT compute pipeline initialized");
+    return state.rtRaymarchPipeline != nullptr;
+}
+
 VirtualResourceHandle MakeTarget(FrameGraph& fg, const char* name, u32 width, u32 height)
 {
     ResourceDesc desc;
@@ -190,7 +243,7 @@ VirtualResourceHandle setupFxaaPass(FrameGraph& fg, fg::RenderDevice* device, Vi
 
 VirtualResourceHandle setupSunShaftPass(FrameGraph& fg, fg::RenderDevice* device, VirtualResourceHandle sceneColor,
     VirtualResourceHandle depth, VirtualResourceHandle material, const VSMFrame& vsmFrame, const VSMState* vsmState,
-    bool vsmActive, const ViewFrame& view, SunShaftPassState& state)
+    bool vsmActive, const ViewFrame& view, SunShaftPassState& state, fg::RTAccelStructManager* accelMgr)
 {
     if (ps_r_sun_shafts == 0 || !g_pGamePersistent)
     {
@@ -205,10 +258,11 @@ VirtualResourceHandle setupSunShaftPass(FrameGraph& fg, fg::RenderDevice* device
         return sceneColor;
     }
 
-    const bool canSampleVsm = vsmActive && vsmState && vsmState->active
+    const bool useRT = ps_r_rt_volumetrics != 0 && accelMgr && accelMgr->IsReady() && EnsureRtSunShaftPipeline(device, state);
+    const bool canSampleVsm = !useRT && vsmActive && vsmState && vsmState->active
         && vsmFrame.atlas.is_valid() && vsmFrame.cache.pageTable.is_valid()
         && vsmFrame.cache.slotPivot.is_valid() && vsmFrame.cache.slotSun.is_valid();
-    if (!canSampleVsm)
+    if (!useRT && !canSampleVsm)
     {
         state.historyValid = false;
         return sceneColor;
@@ -223,11 +277,13 @@ VirtualResourceHandle setupSunShaftPass(FrameGraph& fg, fg::RenderDevice* device
 
     const u32 width = view.width;
     const u32 height = view.height;
-    const bool canSampleVsmDyn = vsmState->dynActive && vsmFrame.dynAtlas.is_valid() && vsmFrame.dynTable.is_valid();
+    const bool canSampleVsmDyn = canSampleVsm && vsmState->dynActive && vsmFrame.dynAtlas.is_valid() && vsmFrame.dynTable.is_valid();
     const u32 halfW = std::max(1u, (width + 1u) / 2u);
     const u32 halfH = std::max(1u, (height + 1u) / 2u);
     const float maxRayDist = std::min(std::max(env.far_plane, 48.0f), 140.0f);
-    const u32 sampleCount = (ps_r_sun_shafts >= 3u) ? 32u : ((ps_r_sun_shafts == 2u) ? 24u : 16u);
+    const u32 sampleCount = useRT
+        ? ((ps_r_sun_shafts >= 3u) ? 20u : ((ps_r_sun_shafts == 2u) ? 16u : 12u))
+        : ((ps_r_sun_shafts >= 3u) ? 32u : ((ps_r_sun_shafts == 2u) ? 24u : 16u));
 
     if (!state.halfHistory[0] || !state.halfHistory[1] || state.historyW != halfW || state.historyH != halfH)
     {
@@ -236,6 +292,7 @@ VirtualResourceHandle setupSunShaftPass(FrameGraph& fg, fg::RenderDevice* device
         hd.height = halfH;
         hd.format = nvrhi::Format::RGBA16_FLOAT;
         hd.isRenderTarget = true;
+        hd.isUAV = true;
         hd.initialState = nvrhi::ResourceStates::ShaderResource;
         hd.keepInitialState = true;
         hd.debugName = "rt_SunShaftsHalf0";
@@ -262,6 +319,7 @@ VirtualResourceHandle setupSunShaftPass(FrameGraph& fg, fg::RenderDevice* device
         d.height = halfH;
         d.format = nvrhi::Format::RGBA16_FLOAT;
         d.isRenderTarget = true;
+        d.isUAV = true;
         d.isImported = true;
         d.isTransient = false;
         d.debugName = name;
@@ -271,108 +329,202 @@ VirtualResourceHandle setupSunShaftPass(FrameGraph& fg, fg::RenderDevice* device
     const VirtualResourceHandle halfTarget = importHalf("rt_SunShaftsHalf", state.halfHistory[curSlot]);
     const VirtualResourceHandle output = MakeTarget(fg, "rt_SunShafts", width, height);
 
-    struct RaymarchData
+    VirtualResourceHandle shaftsHalfOut;
+    if (useRT)
     {
-        VirtualResourceHandle depth;
-        VirtualResourceHandle history;
-        VirtualResourceHandle vsmAtlas;
-        VirtualResourceHandle vsmPageTable;
-        VirtualResourceHandle vsmSlotPivot;
-        VirtualResourceHandle vsmSlotSun;
-        VirtualResourceHandle vsmDynAtlas;
-        VirtualResourceHandle vsmDynTable;
-        VirtualResourceHandle halfOut;
-        VsmParams vsmParams = {};
-        SunShaftRaymarchConstants constants;
-        u32 halfW = 0;
-        u32 halfH = 0;
-        bool hasDyn = false;
-        SunShaftPassState* state = nullptr;
-    };
+        struct RTRaymarchData
+        {
+            VirtualResourceHandle depth;
+            VirtualResourceHandle history;
+            VirtualResourceHandle halfOut;
+            RTFrameResources rtScene;
+            RTSunShaftConstants constants;
+            SunShaftPassState* state = nullptr;
+        };
 
-    auto& rayPass = fg.addCallbackPass<RaymarchData>("SunShafts.Raymarch",
-        [&](FrameGraph& builder, PassHandle ph, RaymarchData& data) {
-            RenderPassBuilder b(builder, ph);
-            data.depth = b.read(depth, ResourceState::ShaderResource);
-            data.history = b.read(halfPrev, ResourceState::ShaderResource);
-            data.vsmAtlas = b.read(vsmFrame.atlas, ResourceState::ShaderResource);
-            data.vsmPageTable = b.read(vsmFrame.cache.pageTable, ResourceState::ShaderResource);
-            data.vsmSlotPivot = b.read(vsmFrame.cache.slotPivot, ResourceState::ShaderResource);
-            data.vsmSlotSun = b.read(vsmFrame.cache.slotSun, ResourceState::ShaderResource);
-            data.hasDyn = canSampleVsmDyn;
-            if (canSampleVsmDyn)
-            {
-                data.vsmDynAtlas = b.read(vsmFrame.dynAtlas, ResourceState::ShaderResource);
-                data.vsmDynTable = b.read(vsmFrame.dynTable, ResourceState::ShaderResource);
-            }
-            data.halfOut = b.write(halfTarget, ResourceState::RenderTarget);
-            data.vsmParams = vsmState->params;
-            data.constants.intensity = envIntensity;
-            data.constants.maxRayDist = maxRayDist;
-            data.constants.sampleCount = sampleCount;
-            data.constants.flags = 1u | (canSampleVsmDyn ? 2u : 0u);
-            data.constants.frameIndex = view.frameIndex;
-            data.constants.historyValid = histValidNow ? 1u : 0u;
-            data.constants.halfInvSize.set(1.0f / float(halfW), 1.0f / float(halfH));
-            // Canonical unjittered matrices from ViewFrame (native-identical; jitter-free under MetalFX/FSR/DLSS)
-            data.constants.invViewProj = view.unjitteredInvViewProj;
-            data.constants.prevViewProj = view.prevUnjitteredViewProj;
-            data.halfW = halfW;
-            data.halfH = halfH;
-            data.state = &state;
-        },
-        [](const RaymarchData& data, const FrameGraph& fg, fg::RenderContext* ctx) {
-            auto* cmd = ctx->GetCommandList();
-            auto* depthTex = fg.GetPhysicalTexture(data.depth);
-            auto* histTex = fg.GetPhysicalTexture(data.history);
-            auto* halfOut = fg.GetPhysicalTexture(data.halfOut);
-            auto* loader = GEnv.Render->GetShaderLoader();
-            if (!cmd || !depthTex || !histTex || !halfOut || !loader)
-                return;
-            auto* vs = loader->GetCachedReflection("fullscreen", ".vs");
-            auto* ps = loader->GetCachedReflection("sunshafts", ".ps");
-            if (!vs || !ps)
-                return;
+        auto& rtPass = fg.addCallbackPass<RTRaymarchData>("SunShafts.RTRaymarch",
+            [&](FrameGraph& builder, PassHandle ph, RTRaymarchData& data) {
+                RenderPassBuilder b(builder, ph);
+                data.depth = b.read(depth, ResourceState::ShaderResource);
+                data.history = b.read(halfPrev, ResourceState::ShaderResource);
+                data.rtScene = accelMgr->UseScene(builder, b);
+                data.halfOut = b.write(halfTarget, ResourceState::UnorderedAccess);
+                data.constants = {};
+                data.constants.intensity = envIntensity;
+                data.constants.maxRayDist = maxRayDist;
+                data.constants.sampleCount = sampleCount;
+                data.constants.flags = 1u;
+                data.constants.frameIndex = view.frameIndex;
+                data.constants.historyValid = histValidNow ? 1u : 0u;
+                data.constants.halfInvSize.set(1.0f / float(halfW), 1.0f / float(halfH));
+                data.constants.invViewProj = view.unjitteredInvViewProj;
+                data.constants.prevViewProj = view.prevUnjitteredViewProj;
+                data.constants.halfW = halfW;
+                data.constants.halfH = halfH;
+                const auto scenePtr = accelMgr->GetScene();
+                if (scenePtr)
+                {
+                    const auto& c = scenePtr->counts;
+                    data.constants.identityStaticCount = c.identityStatic;
+                    data.constants.terrainBatchCount = c.terrain;
+                    data.constants.skinnedBatchStart = c.skinned > 0
+                        ? c.identityStatic + c.terrain + c.transparent + c.instancedTotal : UINT32_MAX;
+                    data.constants.grassBatchStart = c.grass > 0
+                        ? c.identityStatic + c.terrain + c.transparent + c.instancedTotal + c.skinned : UINT32_MAX;
+                    data.constants.detailAtlasIndex = scenePtr->detailAtlasIndex;
+                }
+                data.state = &state;
+            },
+            [](const RTRaymarchData& data, const FrameGraph& fg, fg::RenderContext* ctx) {
+                auto* cmd = ctx->GetCommandList();
+                auto* depthTex = fg.GetPhysicalTexture(data.depth);
+                auto* histTex = fg.GetPhysicalTexture(data.history);
+                auto* halfOut = fg.GetPhysicalTexture(data.halfOut);
+                auto* loader = GEnv.Render->GetShaderLoader();
+                const auto rtBuf = RTAccelStructManager::ResolveScene(fg, data.rtScene);
+                if (!cmd || !depthTex || !histTex || !halfOut || !loader ||
+                    !rtBuf.tlas || !rtBuf.batchInfo || !rtBuf.vertices || !rtBuf.indices || !rtBuf.materials || !rtBuf.textures)
+                    return;
+                auto* csRefl = loader->GetCachedReflection("rt_sunshafts", ".cs");
+                if (!csRefl)
+                    return;
 
-            auto& cache = GetPassResourceCache();
-            auto* globals = cache.GetOrCreateVolatileCB("Frame", "StaticGlobals", sizeof(StaticGlobals), ctx->GetDevice());
-            auto* cb = cache.GetOrCreateVolatileCB("SunShafts", "SunShaftParams", sizeof(data.constants), ctx->GetDevice());
-            auto* vsmCB = cache.GetOrCreateVolatileCB("SunShafts", "VsmParams", sizeof(VsmParams), ctx->GetDevice());
-            if (!globals || !cb || !vsmCB)
-                return;
-            cmd->writeBuffer(cb, &data.constants, sizeof(data.constants));
-            cmd->writeBuffer(vsmCB, &data.vsmParams, sizeof(data.vsmParams));
+                auto& cache = GetPassResourceCache();
+                auto* globals = cache.GetOrCreateVolatileCB("Frame", "StaticGlobals", sizeof(StaticGlobals), ctx->GetDevice());
+                auto* cb = cache.GetOrCreateVolatileCB("SunShaftsRT", "RTSunShaftParams", sizeof(data.constants), ctx->GetDevice());
+                if (!globals || !cb)
+                    return;
+                cmd->writeBuffer(cb, &data.constants, sizeof(data.constants));
 
-            nvrhi::ITexture* dynAtlas = data.hasDyn ? fg.GetPhysicalTexture(data.vsmDynAtlas) : data.state->dummyShadow2D.Get();
-            nvrhi::IBuffer* dynTable = data.hasDyn ? fg.GetPhysicalBuffer(data.vsmDynTable) : data.state->dummyUintBuffer.Get();
+                BindingSetBuilder bsb(*csRefl, cmd->getDevice(), "SunShaftsRTRaymarch");
+                bsb.ConstantBuffer("static_globals", globals)
+                    .ConstantBuffer("RTSunShaftParams", cb)
+                    .Texture("g_Depth", depthTex)
+                    .Texture("g_History", histTex)
+                    .AccelStruct("g_SceneTLAS", rtBuf.tlas)
+                    .BufferSRV("g_BatchInfo", rtBuf.batchInfo)
+                    .BufferSRV("g_MegaVB", rtBuf.vertices)
+                    .BufferSRV("g_MegaIB", rtBuf.indices)
+                    .BufferSRV("g_Materials", rtBuf.materials)
+                    .TextureUAV("u_ShaftsOut", halfOut);
 
-            BindingSetBuilder bsb(*vs, *ps, cmd->getDevice(), "SunShaftsRaymarch");
-            bsb.ConstantBuffer("static_globals", globals)
-                .ConstantBuffer("SunShaftParams", cb)
-                .ConstantBuffer("VsmParams", vsmCB)
-                .Texture("g_Depth", depthTex)
-                .Texture("g_History", histTex)
-                .Texture("g_VsmAtlas", fg.GetPhysicalTexture(data.vsmAtlas))
-                .BufferSRV("g_VsmPageTable", fg.GetPhysicalBuffer(data.vsmPageTable))
-                .BufferSRV("g_VsmSlotPivot", fg.GetPhysicalBuffer(data.vsmSlotPivot))
-                .BufferSRV("g_VsmSlotSun", fg.GetPhysicalBuffer(data.vsmSlotSun))
-                .Texture("g_VsmAtlasDyn", dynAtlas)
-                .BufferSRV("g_VsmDynPageTable", dynTable);
+                auto binding = cache.GetOrCreateBindingSet(bsb.Build(), data.state->rtRaymarchLayout, cmd->getDevice());
+                if (!binding)
+                    return;
 
-            auto binding = cache.GetOrCreateBindingSet(bsb.Build(), data.state->raymarchLayout, cmd->getDevice());
-            if (!binding)
-                return;
+                nvrhi::ComputeState cs;
+                cs.pipeline = data.state->rtRaymarchPipeline;
+                cs.bindings = { binding, rtBuf.textures };
+                cmd->setComputeState(cs);
+                cmd->dispatch((data.constants.halfW + 7u) / 8u, (data.constants.halfH + 7u) / 8u, 1u);
+            });
+        shaftsHalfOut = rtPass.halfOut;
+    }
+    else
+    {
+        struct RaymarchData
+        {
+            VirtualResourceHandle depth;
+            VirtualResourceHandle history;
+            VirtualResourceHandle vsmAtlas;
+            VirtualResourceHandle vsmPageTable;
+            VirtualResourceHandle vsmSlotPivot;
+            VirtualResourceHandle vsmSlotSun;
+            VirtualResourceHandle vsmDynAtlas;
+            VirtualResourceHandle vsmDynTable;
+            VirtualResourceHandle halfOut;
+            VsmParams vsmParams = {};
+            SunShaftRaymarchConstants constants;
+            u32 halfW = 0;
+            u32 halfH = 0;
+            bool hasDyn = false;
+            SunShaftPassState* state = nullptr;
+        };
 
-            nvrhi::FramebufferDesc fb;
-            fb.addColorAttachment(halfOut);
-            nvrhi::GraphicsState gs;
-            gs.pipeline = data.state->raymarchPipeline;
-            gs.framebuffer = cache.GetOrCreateFramebuffer(fb, cmd->getDevice());
-            gs.viewport.addViewportAndScissorRect(nvrhi::Viewport(float(data.halfW), float(data.halfH)));
-            gs.addBindingSet(binding);
-            cmd->setGraphicsState(gs);
-            cmd->draw(nvrhi::DrawArguments().setVertexCount(3));
-        });
+        auto& rayPass = fg.addCallbackPass<RaymarchData>("SunShafts.Raymarch",
+            [&](FrameGraph& builder, PassHandle ph, RaymarchData& data) {
+                RenderPassBuilder b(builder, ph);
+                data.depth = b.read(depth, ResourceState::ShaderResource);
+                data.history = b.read(halfPrev, ResourceState::ShaderResource);
+                data.vsmAtlas = b.read(vsmFrame.atlas, ResourceState::ShaderResource);
+                data.vsmPageTable = b.read(vsmFrame.cache.pageTable, ResourceState::ShaderResource);
+                data.vsmSlotPivot = b.read(vsmFrame.cache.slotPivot, ResourceState::ShaderResource);
+                data.vsmSlotSun = b.read(vsmFrame.cache.slotSun, ResourceState::ShaderResource);
+                data.hasDyn = canSampleVsmDyn;
+                if (canSampleVsmDyn)
+                {
+                    data.vsmDynAtlas = b.read(vsmFrame.dynAtlas, ResourceState::ShaderResource);
+                    data.vsmDynTable = b.read(vsmFrame.dynTable, ResourceState::ShaderResource);
+                }
+                data.halfOut = b.write(halfTarget, ResourceState::RenderTarget);
+                data.vsmParams = vsmState->params;
+                data.constants.intensity = envIntensity;
+                data.constants.maxRayDist = maxRayDist;
+                data.constants.sampleCount = sampleCount;
+                data.constants.flags = 1u | (canSampleVsmDyn ? 2u : 0u);
+                data.constants.frameIndex = view.frameIndex;
+                data.constants.historyValid = histValidNow ? 1u : 0u;
+                data.constants.halfInvSize.set(1.0f / float(halfW), 1.0f / float(halfH));
+                data.constants.invViewProj = view.unjitteredInvViewProj;
+                data.constants.prevViewProj = view.prevUnjitteredViewProj;
+                data.halfW = halfW;
+                data.halfH = halfH;
+                data.state = &state;
+            },
+            [](const RaymarchData& data, const FrameGraph& fg, fg::RenderContext* ctx) {
+                auto* cmd = ctx->GetCommandList();
+                auto* depthTex = fg.GetPhysicalTexture(data.depth);
+                auto* histTex = fg.GetPhysicalTexture(data.history);
+                auto* halfOut = fg.GetPhysicalTexture(data.halfOut);
+                auto* loader = GEnv.Render->GetShaderLoader();
+                if (!cmd || !depthTex || !histTex || !halfOut || !loader)
+                    return;
+                auto* vs = loader->GetCachedReflection("fullscreen", ".vs");
+                auto* ps = loader->GetCachedReflection("sunshafts", ".ps");
+                if (!vs || !ps)
+                    return;
+
+                auto& cache = GetPassResourceCache();
+                auto* globals = cache.GetOrCreateVolatileCB("Frame", "StaticGlobals", sizeof(StaticGlobals), ctx->GetDevice());
+                auto* cb = cache.GetOrCreateVolatileCB("SunShafts", "SunShaftParams", sizeof(data.constants), ctx->GetDevice());
+                auto* vsmCB = cache.GetOrCreateVolatileCB("SunShafts", "VsmParams", sizeof(VsmParams), ctx->GetDevice());
+                if (!globals || !cb || !vsmCB)
+                    return;
+                cmd->writeBuffer(cb, &data.constants, sizeof(data.constants));
+                cmd->writeBuffer(vsmCB, &data.vsmParams, sizeof(data.vsmParams));
+
+                nvrhi::ITexture* dynAtlas = data.hasDyn ? fg.GetPhysicalTexture(data.vsmDynAtlas) : data.state->dummyShadow2D.Get();
+                nvrhi::IBuffer* dynTable = data.hasDyn ? fg.GetPhysicalBuffer(data.vsmDynTable) : data.state->dummyUintBuffer.Get();
+
+                BindingSetBuilder bsb(*vs, *ps, cmd->getDevice(), "SunShaftsRaymarch");
+                bsb.ConstantBuffer("static_globals", globals)
+                    .ConstantBuffer("SunShaftParams", cb)
+                    .ConstantBuffer("VsmParams", vsmCB)
+                    .Texture("g_Depth", depthTex)
+                    .Texture("g_History", histTex)
+                    .Texture("g_VsmAtlas", fg.GetPhysicalTexture(data.vsmAtlas))
+                    .BufferSRV("g_VsmPageTable", fg.GetPhysicalBuffer(data.vsmPageTable))
+                    .BufferSRV("g_VsmSlotPivot", fg.GetPhysicalBuffer(data.vsmSlotPivot))
+                    .BufferSRV("g_VsmSlotSun", fg.GetPhysicalBuffer(data.vsmSlotSun))
+                    .Texture("g_VsmAtlasDyn", dynAtlas)
+                    .BufferSRV("g_VsmDynPageTable", dynTable);
+
+                auto binding = cache.GetOrCreateBindingSet(bsb.Build(), data.state->raymarchLayout, cmd->getDevice());
+                if (!binding)
+                    return;
+
+                nvrhi::FramebufferDesc fb;
+                fb.addColorAttachment(halfOut);
+                nvrhi::GraphicsState gs;
+                gs.pipeline = data.state->raymarchPipeline;
+                gs.framebuffer = cache.GetOrCreateFramebuffer(fb, cmd->getDevice());
+                gs.viewport.addViewportAndScissorRect(nvrhi::Viewport(float(data.halfW), float(data.halfH)));
+                gs.addBindingSet(binding);
+                cmd->setGraphicsState(gs);
+                cmd->draw(nvrhi::DrawArguments().setVertexCount(3));
+            });
+        shaftsHalfOut = rayPass.halfOut;
+    }
 
     state.historyValid = true;
 
@@ -395,7 +547,7 @@ VirtualResourceHandle setupSunShaftPass(FrameGraph& fg, fg::RenderDevice* device
             data.scene = b.read(sceneColor, ResourceState::ShaderResource);
             data.depth = b.read(depth, ResourceState::ShaderResource);
             data.material = b.read(material, ResourceState::ShaderResource);
-            data.shaftsHalf = b.read(rayPass.halfOut, ResourceState::ShaderResource);
+            data.shaftsHalf = b.read(shaftsHalfOut, ResourceState::ShaderResource);
             data.output = b.write(output, ResourceState::RenderTarget);
             data.constants.halfInvSize.set(1.0f / float(halfW), 1.0f / float(halfH));
             data.constants.maxRayDist = maxRayDist;

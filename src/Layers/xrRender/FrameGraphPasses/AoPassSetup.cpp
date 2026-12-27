@@ -8,6 +8,7 @@
 #include "Layers/xrRender/FrameGraph/ShaderLoader.h"
 #include "Layers/xrRender/RenderContext/RenderContext.h"
 #include "Layers/xrRender/RenderContext/RenderDevice.h"
+#include "Layers/xrRender/RayTracing/RTAccelStructManager.h"
 #include "Layers/xrRender/xrRender_console.h"
 
 namespace xray::render::fg::passes
@@ -36,6 +37,46 @@ struct alignas(16) AoDenoiseConstants
     u32 pad1 = 0;
 };
 static_assert(sizeof(AoDenoiseConstants) == 32, "AoDenoiseParams layout");
+
+struct alignas(16) RTAoConstants
+{
+    Fvector4 screen;
+    Fvector4 projParams;
+    Fmatrix invViewProj;
+    Fvector4 cameraPos;
+    u32 sampleCount = 2;
+    u32 frameIndex = 0;
+    u32 rayMask = 0x01u;
+    u32 pad = 0;
+};
+
+bool EnsureRTAoPipeline(nvrhi::IDevice* device, AoPassState& state)
+{
+    if (state.rtComputePipeline && state.rtComputeLayout)
+        return true;
+    if (state.rtAttempted)
+        return false;
+    state.rtAttempted = true;
+
+    auto* loader = GEnv.Render ? GEnv.Render->GetShaderLoader() : nullptr;
+    if (!device || !loader)
+        return false;
+    auto rtCS = loader->LoadComputeShader("rt_ao");
+    if (!rtCS.handle || !rtCS.reflection)
+    {
+        Msg("! [AO] Failed to load rt_ao compute shader");
+        return false;
+    }
+    auto& cache = GetPassResourceCache();
+    state.rtComputeLayout = cache.GetOrCreateBindingLayoutFromReflection(*rtCS.reflection, device);
+    if (!state.rtComputeLayout)
+        return false;
+    nvrhi::ComputePipelineDesc desc;
+    desc.CS = rtCS.handle;
+    desc.bindingLayouts = { state.rtComputeLayout };
+    state.rtComputePipeline = cache.GetOrCreateComputePipeline("RTAOCompute", desc, device);
+    return state.rtComputePipeline != nullptr;
+}
 
 bool EnsureAoPipelines(nvrhi::IDevice* device, AoPassState& state)
 {
@@ -132,9 +173,11 @@ VirtualResourceHandle setupAoPass(
     VirtualResourceHandle material,
     VirtualResourceHandle motionVectors,
     const ViewFrame& view,
-    AoPassState& state)
+    AoPassState& state,
+    fg::RTAccelStructManager* accelMgr)
 {
-    const u32 mode = ResolveAoMode();
+    const bool useRTAO = ps_r_rt_ao != 0 && accelMgr && accelMgr->IsReady();
+    const u32 mode = useRTAO ? 4u : ResolveAoMode();
     if (mode == 0u)
     {
         state.historyValid = false;
@@ -151,6 +194,7 @@ VirtualResourceHandle setupAoPass(
         state.historyValid = false;
         return sceneColor;
     }
+    const bool rtAoActive = useRTAO && EnsureRTAoPipeline(nvDevice, state);
 
     const u32 prevSlot = state.slot;
     const u32 curSlot = (state.slot + 1u) & 1u;
@@ -188,6 +232,80 @@ VirtualResourceHandle setupAoPass(
     const VirtualResourceHandle prevHist = importHist("rt_AOPrev", state.history[prevSlot]);
     const VirtualResourceHandle curHist = importHist("rt_AOHistory", state.history[curSlot]);
 
+    VirtualResourceHandle aoRawOut;
+    if (rtAoActive)
+    {
+        struct RTComputeData {
+            VirtualResourceHandle depth;
+            VirtualResourceHandle normal;
+            VirtualResourceHandle material;
+            VirtualResourceHandle aoRaw;
+            RTFrameResources rtScene;
+            RTAoConstants constants;
+            u32 width = 0;
+            u32 height = 0;
+            AoPassState* state = nullptr;
+        };
+
+        auto& rtPass = fg.addCallbackPass<RTComputeData>(
+            "AO.RayTraced",
+            [&](FrameGraph& builder, PassHandle ph, RTComputeData& data) {
+                RenderPassBuilder b(builder, ph);
+                data.depth = b.read(depth, ResourceState::ShaderResource);
+                data.normal = b.read(normal, ResourceState::ShaderResource);
+                data.material = b.read(material, ResourceState::ShaderResource);
+                data.aoRaw = b.write(aoRaw, ResourceState::UnorderedAccess);
+                data.rtScene = accelMgr->UseScene(builder, b);
+                data.constants.screen.set(float(halfW), float(halfH), 1.0f / float(halfW), 1.0f / float(halfH));
+                data.constants.projParams.set(float(view.width), float(view.height),
+                    std::clamp(ps_r_ao_radius, 0.2f, 5.0f),
+                    std::clamp(ps_r_ao_intensity, 0.0f, 2.0f));
+                data.constants.invViewProj = view.invViewProj;
+                data.constants.cameraPos.set(view.cameraPos.x, view.cameraPos.y, view.cameraPos.z, 1.0f);
+                data.constants.sampleCount = std::clamp<u32>(ps_r_ssao > 0 ? u32(ps_r_ssao) : 2u, 1u, 4u);
+                data.constants.frameIndex = view.frameIndex;
+                data.constants.rayMask = 0x01u;
+                data.width = halfW;
+                data.height = halfH;
+                data.state = &state;
+            },
+            [](const RTComputeData& data, const FrameGraph& fg, fg::RenderContext* ctx) {
+                auto* cmd = ctx->GetCommandList();
+                auto* loader = GEnv.Render ? GEnv.Render->GetShaderLoader() : nullptr;
+                if (!cmd || !loader)
+                    return;
+                auto* refl = loader->GetCachedReflection("rt_ao", ".cs");
+                if (!refl)
+                    return;
+                const auto scene = RTAccelStructManager::ResolveScene(fg, data.rtScene);
+                if (!scene.tlas)
+                    return;
+                auto& cache = GetPassResourceCache();
+                auto* cb = cache.GetOrCreateVolatileCB("AO", "RTAoParams", sizeof(data.constants), ctx->GetDevice());
+                if (!cb)
+                    return;
+                cmd->writeBuffer(cb, &data.constants, sizeof(data.constants));
+
+                BindingSetBuilder bsb(*refl, cmd->getDevice(), "RTAOCompute");
+                bsb.ConstantBuffer("RTAoParams", cb)
+                    .AccelStruct("g_SceneTLAS", scene.tlas)
+                    .Texture("g_Depth", fg.GetPhysicalTexture(data.depth))
+                    .Texture("g_Normal", fg.GetPhysicalTexture(data.normal))
+                    .Texture("g_Material", fg.GetPhysicalTexture(data.material))
+                    .TextureUAV("g_AoOut", fg.GetPhysicalTexture(data.aoRaw));
+                auto binding = cache.GetOrCreateBindingSet(bsb.Build(), data.state->rtComputeLayout, cmd->getDevice());
+                if (!binding)
+                    return;
+                nvrhi::ComputeState cs;
+                cs.pipeline = data.state->rtComputePipeline;
+                cs.bindings = { binding };
+                cmd->setComputeState(cs);
+                cmd->dispatch((data.width + 7u) / 8u, (data.height + 7u) / 8u, 1u);
+            });
+        aoRawOut = rtPass.aoRaw;
+    }
+    else
+    {
     struct ComputeData {
         VirtualResourceHandle depth;
         VirtualResourceHandle normal;
@@ -254,6 +372,8 @@ VirtualResourceHandle setupAoPass(
             cmd->setComputeState(cs);
             cmd->dispatch((data.width + 7u) / 8u, (data.height + 7u) / 8u, 1u);
         });
+        aoRawOut = compPass.aoRaw;
+    }
 
     struct DenoiseData {
         VirtualResourceHandle aoRaw;
@@ -275,7 +395,7 @@ VirtualResourceHandle setupAoPass(
         "AO.DenoiseApply",
         [&](FrameGraph& builder, PassHandle ph, DenoiseData& data) {
             RenderPassBuilder b(builder, ph);
-            data.aoRaw = b.read(compPass.aoRaw, ResourceState::ShaderResource);
+            data.aoRaw = b.read(aoRawOut, ResourceState::ShaderResource);
             data.depth = b.read(depth, ResourceState::ShaderResource);
             data.normal = b.read(normal, ResourceState::ShaderResource);
             data.baseColor = b.read(baseColor, ResourceState::ShaderResource);

@@ -14,6 +14,7 @@ namespace xray::render::framegraph {
 
 namespace xray::render::fg {
     class RenderDevice;
+    class RTAccelStructManager;
 }
 
 namespace xray::render::fg::passes {
@@ -26,11 +27,13 @@ struct VolumetricPassState {
     nvrhi::TextureHandle history;
     nvrhi::ComputePipelineHandle injectPipeline;
     nvrhi::ComputePipelineHandle scatterPipeline;
+    nvrhi::ComputePipelineHandle scatterRtPipeline;
     nvrhi::ComputePipelineHandle temporalPipeline;
     nvrhi::ComputePipelineHandle accumPipeline;
     nvrhi::GraphicsPipelineHandle compositePipeline;
     nvrhi::BindingLayoutHandle injectLayout;
     nvrhi::BindingLayoutHandle scatterLayout;
+    nvrhi::BindingLayoutHandle scatterRtLayout;
     nvrhi::BindingLayoutHandle temporalLayout;
     nvrhi::BindingLayoutHandle accumLayout;
     nvrhi::BindingLayoutHandle compositeLayout;
@@ -46,6 +49,7 @@ struct VolumetricPassState {
     nvrhi::BufferHandle modifierBuffer;
     bool historyValid = false;
     bool pipelinesFailed = false;
+    bool scatterRtAttempted = false;
 };
 
 framegraph::VirtualResourceHandle setupVolumetricPass(
@@ -62,7 +66,8 @@ framegraph::VirtualResourceHandle setupVolumetricPass(
     const LocalShadowOutput& localShadows,
     const ViewFrame& view,
     bool hasSunShafts,
-    VolumetricPassState& state
+    VolumetricPassState& state,
+    fg::RTAccelStructManager* accelMgr = nullptr
 );
 
 }

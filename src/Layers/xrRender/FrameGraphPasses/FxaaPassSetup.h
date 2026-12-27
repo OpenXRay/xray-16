@@ -7,7 +7,10 @@
 #include <nvrhi/nvrhi.h>
 
 namespace xray::render::framegraph { class FrameGraph; }
-namespace xray::render::fg { class RenderDevice; }
+namespace xray::render::fg {
+    class RenderDevice;
+    class RTAccelStructManager;
+}
 
 namespace xray::render::fg::passes {
 
@@ -28,6 +31,8 @@ framegraph::VirtualResourceHandle setupFxaaPass(
 struct SunShaftPassState {
     nvrhi::GraphicsPipelineHandle raymarchPipeline;
     nvrhi::BindingLayoutHandle raymarchLayout;
+    nvrhi::ComputePipelineHandle rtRaymarchPipeline;
+    nvrhi::BindingLayoutHandle rtRaymarchLayout;
     nvrhi::GraphicsPipelineHandle compositePipeline;
     nvrhi::BindingLayoutHandle compositeLayout;
     nvrhi::TextureHandle halfHistory[2];
@@ -39,6 +44,7 @@ struct SunShaftPassState {
     nvrhi::BufferHandle dummyUintBuffer;
     nvrhi::BufferHandle dummyFloat4Buffer;
     bool initialized = false;
+    bool rtAttempted = false;
 };
 
 framegraph::VirtualResourceHandle setupSunShaftPass(
@@ -51,7 +57,8 @@ framegraph::VirtualResourceHandle setupSunShaftPass(
     const VSMState* vsmState,
     bool vsmActive,
     const ViewFrame& view,
-    SunShaftPassState& state);
+    SunShaftPassState& state,
+    fg::RTAccelStructManager* accelMgr = nullptr);
 
 struct PostDofMblurState {
     nvrhi::ComputePipelineHandle pipeline;
