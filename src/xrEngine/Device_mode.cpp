@@ -247,12 +247,11 @@ void CRenderDevice::UpdateWindowState()
         static_cast<float>(dwWidth) / windowWidth,
         static_cast<float>(dwHeight) / windowHeight
     };
-    const bool viewports = (io.ConfigFlags & ImGuiConfigFlags_ViewportsEnable) != 0;
-    io.DisplaySize = viewports
-        ? ImVec2{ static_cast<float>(windowWidth), static_cast<float>(windowHeight) }
-        : ImVec2{ static_cast<float>(dwWidth), static_cast<float>(dwHeight) };
-    io.DisplayFramebufferScale = viewports ? pixelScale : ImVec2{ 1.0f, 1.0f };
-    m_imgui_input_scale = viewports ? ImVec2{ 1.0f, 1.0f } : pixelScale;
+    // Keep ImGui in logical window points and supply the Retina/HiDPI pixel ratio via DisplayFramebufferScale
+    // so both ImGui tools and the Console scale properly and rasterize sharply on macOS Retina displays.
+    io.DisplaySize = ImVec2{ static_cast<float>(windowWidth), static_cast<float>(windowHeight) };
+    io.DisplayFramebufferScale = pixelScale;
+    m_imgui_input_scale = ImVec2{ 1.0f, 1.0f };
 }
 
 SDL_Window* CRenderDevice::GetApplicationWindow()

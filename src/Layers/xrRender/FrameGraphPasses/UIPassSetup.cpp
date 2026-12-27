@@ -3,6 +3,7 @@
 #include "UIPassSetup.h"
 
 #include "ShaderConstants.h"
+#include "Layers/xrRender/FrameGraph/BindingSetBuilder.h"
 #include "Layers/xrRender/FrameGraph/FrameGraph.h"
 #include "Layers/xrRender/FrameGraph/PassResourceCache.h"
 #include "Layers/xrRender/FrameGraph/RenderPassBuilder.h"
@@ -70,6 +71,8 @@ static void CommitUIStaticGlobals(
     render::MaterialCache* uiMatCache,
     nvrhi::IFramebuffer* framebuffer,
     fg::RenderContext* ctx,
+    u32 width,
+    u32 height,
     const StaticGlobals* customGlobals = nullptr)
 {
     StaticGlobals staticGlobalsCB = {};
@@ -77,6 +80,10 @@ static void CommitUIStaticGlobals(
         staticGlobalsCB = *customGlobals;
     else
         FillGlobalConstants(staticGlobalsCB);
+
+    const float w = float(std::max(width, 1u));
+    const float h = float(std::max(height, 1u));
+    staticGlobalsCB.screen_res.set(w, h, 1.0f / w, 1.0f / h);
 
     xr_vector<MaterialPSO*> psos;
     for (const auto& batch : uiRender->GetBatches()) {
@@ -111,26 +118,19 @@ static void FlushUILayer(
     u32 width,
     u32 height)
 {
-    if (!uiRender->GetBatches().empty()) {
-        CommitUIStaticGlobals(uiRender, uiMatCache, framebuffer, ctx);
-        uiRender->Draw(cmdList, framebuffer, width, height);
-        uiRender->Clear();
+    if (!GEnv.isDedicatedServer && GEnv.UI && GEnv.UI->m_pFontManager) {
+        for (auto fontPtrPtr : GEnv.UI->m_pFontManager->m_all_fonts) {
+            CGameFont* font = *fontPtrPtr;
+            if (!font || !font->pFontRender || font->strings.empty())
+                continue;
+            font->OnRender();
+        }
     }
 
-    if (GEnv.isDedicatedServer || !GEnv.UI)
-        return;
-    CFontManager* fontMgr = GEnv.UI->m_pFontManager;
-    if (!fontMgr)
-        return;
-
-    for (auto fontPtrPtr : fontMgr->m_all_fonts) {
-        CGameFont* font = *fontPtrPtr;
-        if (!font || !font->pFontRender || font->strings.empty())
-            continue;
-        auto* fr = static_cast<FGFontRender*>(font->pFontRender);
-        fr->OnRender(*font);
-        if (fr->HasWork())
-            fr->Draw(cmdList, framebuffer);
+    if (!uiRender->GetBatches().empty()) {
+        CommitUIStaticGlobals(uiRender, uiMatCache, framebuffer, ctx, width, height);
+        uiRender->Draw(cmdList, framebuffer, width, height);
+        uiRender->Clear();
     }
 }
 
@@ -183,7 +183,7 @@ framegraph::VirtualResourceHandle setupWorldUIPass(
             uiRender->Clear();
             g_pGamePersistent->OnRenderWorld();
             if (!uiRender->GetBatches().empty()) {
-                CommitUIStaticGlobals(uiRender, uiMatCache, framebuffer, ctx);
+                CommitUIStaticGlobals(uiRender, uiMatCache, framebuffer, ctx, data.width, data.height);
                 uiRender->Draw(cmdList, framebuffer, data.width, data.height);
             }
             uiRender->Clear();
@@ -195,7 +195,7 @@ framegraph::VirtualResourceHandle setupWorldUIPass(
                     StaticGlobals hudGlobals = {};
                     FillGlobalConstants(hudGlobals);
                     hudGlobals.m_VP.mul(hudGlobals.m_VP, hudGlobals.m_HudWarp);
-                    CommitUIStaticGlobals(uiRender, uiMatCache, framebuffer, ctx, &hudGlobals);
+                    CommitUIStaticGlobals(uiRender, uiMatCache, framebuffer, ctx, data.width, data.height, &hudGlobals);
                     uiRender->Draw(cmdList, framebuffer, data.width, data.height);
                 }
                 uiRender->Clear();
@@ -275,6 +275,175 @@ framegraph::VirtualResourceHandle setupUIPass(
     );
 
     return passData.target;
+}
+
+framegraph::VirtualResourceHandle setupPPUIPass(
+    framegraph::FrameGraph& fg,
+    framegraph::VirtualResourceHandle interfaceLayer,
+    u32 width,
+    u32 height)
+{
+    using namespace framegraph;
+
+    ResourceDesc distortDesc;
+    distortDesc.type = ResourceDesc::Type::Texture2D;
+    distortDesc.width = width;
+    distortDesc.height = height;
+    distortDesc.format = nvrhi::Format::RGBA8_UNORM;
+    distortDesc.isRenderTarget = true;
+    distortDesc.isTransient = true;
+    distortDesc.debugName = "rt_InterfaceDistort";
+    const VirtualResourceHandle distortRT = fg.CreateTexture("rt_InterfaceDistort", distortDesc);
+
+    ResourceDesc outDesc = distortDesc;
+    outDesc.debugName = "rt_InterfaceWarped";
+    const VirtualResourceHandle warpedRT = fg.CreateTexture("rt_InterfaceWarped", outDesc);
+
+    struct PPUIDistortData {
+        VirtualResourceHandle distort;
+        u32 width = 0;
+        u32 height = 0;
+    };
+
+    auto& distortPass = fg.addCallbackPass<PPUIDistortData>(
+        "PPUI_Distort",
+        [distortRT, width, height](FrameGraph& builder, PassHandle passHandle, PPUIDistortData& data) {
+            RenderPassBuilder passBuilder(builder, passHandle);
+            data.width = width;
+            data.height = height;
+            data.distort = passBuilder.write(distortRT, ResourceState::RenderTarget);
+        },
+        [](const PPUIDistortData& data, const FrameGraph& fg, fg::RenderContext* ctx) {
+            if (!ctx)
+                return;
+            nvrhi::ICommandList* cmdList = ctx->GetCommandList();
+            auto* distortTex = fg.GetPhysicalTexture(data.distort);
+            if (!cmdList || !distortTex)
+                return;
+
+            nvrhi::IDevice* device = cmdList->getDevice();
+            auto& cache = GetPassResourceCache();
+            cmdList->clearTextureFloat(distortTex, nvrhi::AllSubresources, nvrhi::Color(127.0f / 255.0f, 127.0f / 255.0f, 0.0f, 0.0f));
+
+            if (!g_pGamePersistent)
+                return;
+
+            auto* fgRenderer = static_cast<FrameGraphRenderer*>(GEnv.Render);
+            auto* uiRender = fgRenderer ? fgRenderer->GetUIRender() : nullptr;
+            auto* uiMatCache = fgRenderer ? fgRenderer->GetUIMaterialCache() : nullptr;
+            if (uiRender && uiMatCache) {
+                nvrhi::FramebufferDesc distFbDesc;
+                distFbDesc.addColorAttachment(distortTex);
+                auto distFb = cache.GetOrCreateFramebuffer(distFbDesc, device);
+                uiRender->Clear();
+                g_pGamePersistent->OnRenderPPUI_PP();
+                FlushUILayer(uiRender, uiMatCache, cmdList, distFb, ctx, data.width, data.height);
+            }
+        }
+    );
+
+    struct PPUIApplyData {
+        VirtualResourceHandle source;
+        VirtualResourceHandle distort;
+        VirtualResourceHandle output;
+        u32 width = 0;
+        u32 height = 0;
+    };
+
+    auto& applyData = fg.addCallbackPass<PPUIApplyData>(
+        "PPUI_Magnifier",
+        [interfaceLayer, distortPass, warpedRT, width, height](FrameGraph& builder, PassHandle passHandle, PPUIApplyData& data) {
+            RenderPassBuilder passBuilder(builder, passHandle);
+            data.width = width;
+            data.height = height;
+            data.source = passBuilder.read(interfaceLayer, ResourceState::ShaderResource);
+            data.distort = passBuilder.read(distortPass.distort, ResourceState::ShaderResource);
+            data.output = passBuilder.write(warpedRT, ResourceState::RenderTarget);
+        },
+        [](const PPUIApplyData& data, const FrameGraph& fg, fg::RenderContext* ctx) {
+            if (!ctx)
+                return;
+            nvrhi::ICommandList* cmdList = ctx->GetCommandList();
+            auto* sourceTex = fg.GetPhysicalTexture(data.source);
+            auto* distortTex = fg.GetPhysicalTexture(data.distort);
+            auto* outputTex = fg.GetPhysicalTexture(data.output);
+            if (!cmdList || !sourceTex || !distortTex || !outputTex)
+                return;
+
+            nvrhi::IDevice* device = cmdList->getDevice();
+            auto& cache = GetPassResourceCache();
+
+            struct PPUIShaderCache {
+                nvrhi::IDevice* device = nullptr;
+                nvrhi::ShaderHandle vs;
+                nvrhi::ShaderHandle ps;
+                nvrhi::BindingLayoutHandle layout;
+            };
+            static PPUIShaderCache s_ppui;
+
+            auto* loader = GEnv.Render ? GEnv.Render->GetShaderLoader() : nullptr;
+            auto* vsRefl = loader ? loader->GetCachedReflection("fullscreen", ".vs") : nullptr;
+            auto* psRefl = loader ? loader->GetCachedReflection("ui_magnifier", ".ps") : nullptr;
+
+            if (loader && (s_ppui.device != device || !s_ppui.vs || !s_ppui.ps || !s_ppui.layout || !vsRefl || !psRefl)) {
+                auto vsRes = loader->LoadVertexShader("fullscreen");
+                auto psRes = loader->LoadPixelShader("ui_magnifier");
+                if (vsRes.handle && psRes.handle && vsRes.reflection && psRes.reflection) {
+                    s_ppui = {
+                        device,
+                        vsRes.handle,
+                        psRes.handle,
+                        cache.GetOrCreateBindingLayoutFromReflection(*vsRes.reflection, *psRes.reflection, device)
+                    };
+                    vsRefl = loader->GetCachedReflection("fullscreen", ".vs");
+                    psRefl = loader->GetCachedReflection("ui_magnifier", ".ps");
+                }
+            }
+
+            if (!s_ppui.vs || !s_ppui.ps || !s_ppui.layout || !vsRefl || !psRefl)
+            {
+                cmdList->copyTexture(outputTex, nvrhi::TextureSlice(), sourceTex, nvrhi::TextureSlice());
+                return;
+            }
+
+            BindingSetBuilder bsb(*vsRefl, *psRefl, device, "PPUI_Magnifier");
+            bsb.Texture("t_Interface", sourceTex)
+               .Texture("t_Distort", distortTex);
+            auto bindingSet = cache.GetOrCreateBindingSet(bsb.Build(), s_ppui.layout, device);
+
+            nvrhi::GraphicsPipelineDesc pipeDesc;
+            pipeDesc.setVertexShader(s_ppui.vs);
+            pipeDesc.setPixelShader(s_ppui.ps);
+            pipeDesc.addBindingLayout(s_ppui.layout);
+            pipeDesc.setPrimType(nvrhi::PrimitiveType::TriangleList);
+            pipeDesc.renderState.blendState.targets[0].setBlendEnable(false);
+            pipeDesc.renderState.depthStencilState.setDepthTestEnable(false);
+            pipeDesc.renderState.depthStencilState.setDepthWriteEnable(false);
+            pipeDesc.renderState.rasterState.setCullMode(nvrhi::RasterCullMode::None);
+
+            nvrhi::FramebufferDesc outFbDesc;
+            outFbDesc.addColorAttachment(outputTex);
+            auto outFb = cache.GetOrCreateFramebuffer(outFbDesc, device);
+            nvrhi::FramebufferInfoEx outFbInfo;
+            outFbInfo.addColorFormat(outputTex->getDesc().format);
+            auto pipeline = cache.GetOrCreatePipeline("PPUI_Magnifier", pipeDesc, outFbInfo, device);
+            if (!pipeline || !bindingSet)
+            {
+                cmdList->copyTexture(outputTex, nvrhi::TextureSlice(), sourceTex, nvrhi::TextureSlice());
+                return;
+            }
+
+            nvrhi::GraphicsState state;
+            state.pipeline = pipeline;
+            state.framebuffer = outFb;
+            state.viewport.addViewportAndScissorRect(nvrhi::Viewport(float(data.width), float(data.height)));
+            state.addBindingSet(bindingSet);
+            cmdList->setGraphicsState(state);
+            cmdList->draw(nvrhi::DrawArguments().setVertexCount(3));
+        }
+    );
+
+    return applyData.output;
 }
 
 framegraph::VirtualResourceHandle setupCursorPass(

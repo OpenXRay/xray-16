@@ -28,6 +28,7 @@
 #include "UIInventoryUtilities.h"
 #include "UIHelper.h"
 #include "UIMotionIcon.h"
+#include "xrEngine/xr_level_controller.h"
 #include "UIXmlInit.h"
 #include "UIPdaMsgListItem.h"
 #include "UIPdaWnd.h"
@@ -872,10 +873,19 @@ void CUIMainIngameWnd::UpdateQuickSlots(const CActor* actor)
     {
         xr_sprintf(tmp, "quick_use_str_%d", i);
         pcstr str = StringTable().translate(tmp).c_str();
+        if (str[0] == GAME_ACTION_MARK && str[1] != '\0')
+            str = GetActionBinding(static_cast<EGameActions>(static_cast<u8>(str[1])));
         strncpy_s(tmp, sizeof(tmp), str, 3);
-        if (tmp[2] == ',')
-            tmp[2] = '\0';
-        slot->SetTextST(tmp);
+        tmp[3] = '\0';
+        for (int k = 0; tmp[k]; ++k)
+        {
+            if (tmp[k] == ',')
+            {
+                tmp[k] = '\0';
+                break;
+            }
+        }
+        slot->SetText(tmp);
         ++i;
     }
 

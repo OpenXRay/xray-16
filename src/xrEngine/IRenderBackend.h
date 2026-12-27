@@ -97,6 +97,7 @@ public:
     virtual u32 GetCurrentBackBufferIndex() const { return 0; }
     virtual u32 GetBackBufferCount() const { return 1; }
     virtual void Present(bool vsync) = 0;
+    virtual void SetPresentFollowup(nvrhi::ITexture*) {}
     virtual std::pair<u32, u32> GetBackBufferSize() const = 0;
     virtual void ResizeSwapChain(u32 width, u32 height) {}
 

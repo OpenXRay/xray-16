@@ -79,7 +79,7 @@ find "${BIN_DIR}" -maxdepth 1 -type f -name '*.dylib' -exec cp {} "${LIBS_DIR}/"
 
 # Bundle only open-source engine resources from this repository.
 cp "${ROOT_DIR}/res/fsgame.ltx" "${OXR_RES_DIR}/fsgame.ltx"
-git -C "${ROOT_DIR}/res" ls-files -z gamedata | rsync -a --from0 --files-from=- "${ROOT_DIR}/res/" "${OXR_RES_DIR}/"
+git -C "${ROOT_DIR}/res" ls-files -z --cached --others --exclude-standard gamedata | rsync -a --from0 --files-from=- "${ROOT_DIR}/res/" "${OXR_RES_DIR}/"
 
 # Bundle non-system dynamic libraries (Homebrew deps etc.).
 dylibbundler \

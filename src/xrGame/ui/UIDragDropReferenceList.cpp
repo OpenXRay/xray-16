@@ -9,6 +9,7 @@
 #include "actor_defs.h"
 #include "UIInventoryUtilities.h"
 #include "xrEngine/xr_input.h"
+#include "xrEngine/xr_level_controller.h"
 #include "xrUICore/Cursor/UICursor.h"
 #include "UICellItemFactory.h"
 #include "UIHelper.h"
@@ -174,10 +175,19 @@ void CUIDragDropReferenceList::UpdateLabels()
         string32 tmp;
         xr_sprintf(tmp, m_translation_id, i + 1);
         pcstr str = StringTable().translate(tmp).c_str();
+        if (str[0] == GAME_ACTION_MARK && str[1] != '\0')
+            str = GetActionBinding(static_cast<EGameActions>(static_cast<u8>(str[1])));
         strncpy_s(tmp, sizeof(tmp), str, 3);
-        if (tmp[2] == ',')
-            tmp[2] = '\0';
-        m_labels[i]->SetTextST(tmp);
+        tmp[3] = '\0';
+        for (int k = 0; tmp[k]; ++k)
+        {
+            if (tmp[k] == ',')
+            {
+                tmp[k] = '\0';
+                break;
+            }
+        }
+        m_labels[i]->SetText(tmp);
     }
 }
 

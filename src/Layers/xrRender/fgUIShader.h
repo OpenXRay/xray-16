@@ -23,6 +23,20 @@ enum class UIBlendMode : u8
     Multiply2X,
 };
 
+enum UIVertexFlags : u32
+{
+    UI_TEX_INDEX_MASK    = 0x0000FFFFu,
+    UI_TEX_INDEX_NONE    = 0x0000FFFFu,
+    UI_FLAG_MUL_2X       = 1u << 16,
+    UI_FLAG_MUL_4X       = 1u << 17,
+    UI_FLAG_OPAQUE_ALPHA = 1u << 18,
+    UI_FLAG_WORLD_LINEAR = 1u << 19,
+    UI_FLAG_NO_VTX_COLOR = 1u << 20,
+    UI_FLAG_FONT_R       = 1u << 21,
+    UI_FLAG_FONT_A       = 1u << 22,
+    UI_FLAG_FONT_INV_A   = 1u << 23,
+};
+
 class fgUIShader final : public IUIShader
 {
     friend class FrameGraphRenderer;
@@ -57,13 +71,17 @@ public:
     {
         return m_vsHandle.Get() == other.m_vsHandle.Get()
             && m_psHandle.Get() == other.m_psHandle.Get()
-            && m_blendMode == other.m_blendMode;
+            && m_blendMode == other.m_blendMode
+            && m_clamp == other.m_clamp;
     }
 
     bool operator==(const IUIShader& other) const override
     {
         const auto& rhs = static_cast<const fgUIShader&>(other);
-        return SamePipelineAs(rhs) && m_defaultAlphaRef == rhs.m_defaultAlphaRef && m_baseTexture == rhs.m_baseTexture;
+        return SamePipelineAs(rhs)
+            && m_defaultAlphaRef == rhs.m_defaultAlphaRef
+            && m_extraFlags == rhs.m_extraFlags
+            && m_baseTexture == rhs.m_baseTexture;
     }
 
     nvrhi::ShaderHandle m_vsHandle;
@@ -73,6 +91,8 @@ public:
     ref_texture m_baseTexture;
     UIBlendMode m_blendMode = UIBlendMode::AlphaBlend;
     u8 m_defaultAlphaRef = 0;
+    bool m_clamp = true;
+    u32 m_extraFlags = 0;
 
 private:
     nvrhi::ITexture* LoadBaseTexture();

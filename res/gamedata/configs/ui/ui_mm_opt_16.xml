@@ -466,6 +466,40 @@
             <options_item entry="r2_volumetric_lights" group="mm_opt_video_adv" depend="vid"/>
         </check_volumetric_light>
 
+        <cap_hdr_output x="16" y="3" width="108" height="24">
+            <text r="170" g="170" b="170" font="letterica16" align="r" vert_align="c">ui_mm_hdr_output</text>
+        </cap_hdr_output>
+        <check_hdr_output x="133" y="0" width="35" stretch="1" height="29">
+	        <texture>ui_inGame2_checkbox</texture>
+            <options_item entry="r_hdr_output" group="mm_opt_video_adv" depend="runtime"/>
+        </check_hdr_output>
+
+        <cap_hdr_paper_white x="16" y="3" width="108" height="24">
+            <text r="170" g="170" b="170" font="letterica16" align="r" vert_align="c">ui_mm_hdr_paper_white</text>
+        </cap_hdr_paper_white>
+        <track_hdr_paper_white x="144" y="6" width="188" height="16">
+            <options_item entry="r_hdr_paper_white" group="mm_opt_video_adv" depend="runtime"/>
+        </track_hdr_paper_white>
+
+        <cap_hdr_peak x="16" y="3" width="108" height="24">
+            <text r="170" g="170" b="170" font="letterica16" align="r" vert_align="c">ui_mm_hdr_peak</text>
+        </cap_hdr_peak>
+        <track_hdr_peak x="144" y="6" width="188" height="16">
+            <options_item entry="r_hdr_peak" group="mm_opt_video_adv" depend="runtime"/>
+        </track_hdr_peak>
+
+        <cap_tonemap x="16" y="3" width="108" height="24">
+            <text r="170" g="170" b="170" font="letterica16" align="r" vert_align="c">ui_mm_tonemap</text>
+        </cap_tonemap>
+        <combo_tonemap x="144" y="0" width="188" height="20" always_show_scroll="1">
+            <options_item entry="r_tonemap" group="mm_opt_video_adv" depend="runtime"/>
+            <list_font r="170" g="170" b="170" font="letterica16"/>
+		    <text_color>
+	            <e r="170" g="170" b="170"/>
+	            <d r="70" g="70" b="70"/>
+		    </text_color>
+        </combo_tonemap>
+
         <cap_r3_msaa_alphatest x="16" y="3" width="108" height="24">
             <text r="170" g="170" b="170" font="letterica16" align="r" vert_align="c">ui_mm_msaa_alphatest</text>
         </cap_r3_msaa_alphatest>

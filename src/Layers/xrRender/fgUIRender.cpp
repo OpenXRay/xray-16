@@ -81,19 +81,25 @@ void FGUIRender::FlushPrimitive()
 
     u32 texIdx = UINT32_MAX;
     u32 alphaRef = 0;
+    u32 uiFlags = 0;
+    const bool isWorldSpace = (m_pointType == pttLIT);
     if (auto* dxShader = static_cast<fgUIShader*>(m_currentUIShader))
     {
         texIdx = dxShader->GetBindlessIndex();
-        alphaRef = m_currentAlphaRef > 0
+        alphaRef = m_currentAlphaRef >= 0
             ? static_cast<u32>(std::clamp(m_currentAlphaRef, 0, 255))
             : static_cast<u32>(dxShader->m_defaultAlphaRef);
+        uiFlags = dxShader->m_extraFlags;
+        if (!isWorldSpace && dxShader->m_blendMode == UIBlendMode::Opaque)
+            uiFlags |= UI_FLAG_OPAQUE_ALPHA;
     }
-    else if (m_currentAlphaRef > 0)
+    else if (m_currentAlphaRef >= 0)
     {
         alphaRef = static_cast<u32>(std::clamp(m_currentAlphaRef, 0, 255));
     }
-    const bool isWorldSpace = (m_pointType == pttLIT);
-    const u32 packedTexIdx = ((alphaRef & 0xFFu) << 24) | (texIdx == UINT32_MAX ? 0x00FFFFFFu : (texIdx & 0x00FFFFFFu));
+    if (isWorldSpace)
+        uiFlags |= UI_FLAG_WORLD_LINEAR;
+    const u32 packedTexIdx = ((alphaRef & 0xFFu) << 24) | uiFlags | (texIdx == UINT32_MAX ? UI_TEX_INDEX_NONE : (texIdx & UI_TEX_INDEX_MASK));
     for (auto& v : m_currentVertices)
     {
         v.texIndex = packedTexIdx;
@@ -154,7 +160,7 @@ void FGUIRender::Clear()
     m_currentVertices.clear();
     m_primitiveType = ptNone;
     m_pointType = pttNone;
-    m_currentAlphaRef = 0;
+    m_currentAlphaRef = -1;
     m_hasScissor = false;
     m_cullMode = 0;
     m_xformWorld.identity();
@@ -324,11 +330,15 @@ void FGUIRender::RenderBatchWithShader(nvrhi::ICommandList* cmdList, const UIGeo
 
     if (batch.hasScissor)
     {
+        const int maxW = static_cast<int>(screenWidth);
+        const int maxH = static_cast<int>(screenHeight);
         nvrhi::Rect scissor;
-        scissor.minX = batch.scissorRect.x1;
-        scissor.minY = batch.scissorRect.y1;
-        scissor.maxX = batch.scissorRect.x2;
-        scissor.maxY = batch.scissorRect.y2;
+        scissor.minX = std::clamp(batch.scissorRect.x1, 0, maxW);
+        scissor.minY = std::clamp(batch.scissorRect.y1, 0, maxH);
+        scissor.maxX = std::clamp(batch.scissorRect.x2, 0, maxW);
+        scissor.maxY = std::clamp(batch.scissorRect.y2, 0, maxH);
+        if (scissor.minX >= scissor.maxX || scissor.minY >= scissor.maxY)
+            return;
         state.viewport =
             nvrhi::ViewportState().addViewport(nvrhi::Viewport(static_cast<float>(screenWidth), static_cast<float>(screenHeight))).addScissorRect(scissor);
     }

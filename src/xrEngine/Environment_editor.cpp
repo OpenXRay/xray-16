@@ -20,15 +20,15 @@ ENGINE_API float ps_r3_grass_interaction_max_angle = 1.45f;
 ENGINE_API int ps_r3_grass_interaction_debug = 0;
 ENGINE_API u32 ps_r3_grass_wind_octaves = 5;
 
-ENGINE_API Fvector3 ps_r3_grass_color_tip = {0.35f, 0.45f, 0.18f};
-ENGINE_API Fvector3 ps_r3_grass_color_base = {0.28f, 0.38f, 0.15f};
+ENGINE_API Fvector3 ps_r3_grass_color_tip = {0.42f, 0.40f, 0.24f};
+ENGINE_API Fvector3 ps_r3_grass_color_base = {0.26f, 0.27f, 0.16f};
 ENGINE_API float ps_r3_grass_color_variation = 0.15f;
-ENGINE_API Fvector3 ps_r_foliage_sss_tint = {0.7f, 1.0f, 0.6f};
+ENGINE_API Fvector3 ps_r_foliage_sss_tint = {0.88f, 0.90f, 0.58f};
 ENGINE_API float ps_r_foliage_sss_sigma = 3.0f;
 ENGINE_API float ps_r_foliage_sss_blade = 0.35f;
-ENGINE_API float ps_r_foliage_sss_tuft = 1.0f;
-ENGINE_API float ps_r_foliage_sss_tree = 1.0f;
-ENGINE_API float ps_r_foliage_sss_ambient = 1.0f;
+ENGINE_API float ps_r_foliage_sss_tuft = 0.65f;
+ENGINE_API float ps_r_foliage_sss_tree = 0.65f;
+ENGINE_API float ps_r_foliage_sss_ambient = 0.35f;
 ENGINE_API float ps_r_foliage_sss_forward = 0.5f;
 
 ENGINE_API Fvector3 ps_r3_grass_object_tints[64] = {

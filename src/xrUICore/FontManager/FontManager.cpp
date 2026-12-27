@@ -86,6 +86,16 @@ void CFontManager::InitializeFont(CGameFont*& F, LPCSTR section, u32 flags)
         else
             F->SetHeight(sz);
     }
+    else if (!(flags & CGameFont::fsDeviceIndependent) && F->fHeight > 0.0f)
+    {
+        float refHeight = 768.0f;
+        if (strstr(font_tex_name, "_1600"))
+            refHeight = 1200.0f;
+        else if (strstr(font_tex_name, "_800"))
+            refHeight = 600.0f;
+        if (float(Device.dwHeight) > refHeight)
+            F->fCurrentHeight = F->fHeight * (float(Device.dwHeight) / refHeight);
+    }
     if (pSettings->line_exist(section, "interval"))
         F->SetInterval(pSettings->r_fvector2(section, "interval"));
 }

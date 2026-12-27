@@ -123,4 +123,28 @@
 	<string id="ukr">
 		<text>Ukrainian</text>
 	</string>
+	<string id="ui_mm_hdr_output">
+		<text>HDR output</text>
+	</string>
+	<string id="ui_mm_hdr_paper_white">
+		<text>HDR SDR brightness</text>
+	</string>
+	<string id="ui_mm_hdr_peak">
+		<text>HDR peak (0=auto)</text>
+	</string>
+	<string id="ui_mm_tonemap">
+		<text>Tonemap</text>
+	</string>
+	<string id="none">
+		<text>None</text>
+	</string>
+	<string id="neutral">
+		<text>Neutral</text>
+	</string>
+	<string id="agx">
+		<text>AgX</text>
+	</string>
+	<string id="aces">
+		<text>ACES</text>
+	</string>
 </string_table>

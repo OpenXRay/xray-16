@@ -1,14 +1,61 @@
 #include "common.h"
 #include "bindless_common.h"
+#include "shared/color_space.h"
+
+static const uint UI_TEX_INDEX_MASK    = 0x0000FFFFu;
+static const uint UI_TEX_INDEX_NONE    = 0x0000FFFFu;
+static const uint UI_FLAG_MUL_2X       = 1u << 16;
+static const uint UI_FLAG_MUL_4X       = 1u << 17;
+static const uint UI_FLAG_OPAQUE_ALPHA = 1u << 18;
+static const uint UI_FLAG_WORLD_LINEAR = 1u << 19;
+static const uint UI_FLAG_NO_VTX_COLOR = 1u << 20;
+static const uint UI_FLAG_FONT_R       = 1u << 21;
+static const uint UI_FLAG_FONT_A       = 1u << 22;
+static const uint UI_FLAG_FONT_INV_A   = 1u << 23;
 
 float4 main ( p_TL I ) : SV_Target
 {
-	uint texIdx = I.TexIdx & 0x00FFFFFFu;
+	uint texIdx = I.TexIdx & UI_TEX_INDEX_MASK;
 	float alphaRef = float(I.TexIdx >> 24) / 255.0;
-	float4 result = (texIdx == 0x00FFFFFFu)
-		? I.Color
-		: GetBindlessTexture(texIdx).Sample( smp_base, I.Tex0 ) * I.Color;
+	float4 vtxColor = I.Color;
+	if ((I.TexIdx & UI_FLAG_MUL_2X) != 0u)
+		vtxColor = float4(vtxColor.rgb * 2.0, 1.0);
+	else if ((I.TexIdx & UI_FLAG_MUL_4X) != 0u)
+		vtxColor = float4(vtxColor.rgb * 4.0, 1.0);
+
+	float4 result;
+	if (texIdx == UI_TEX_INDEX_NONE)
+	{
+		result = vtxColor;
+	}
+	else
+	{
+		float4 tex = GetBindlessTexture(texIdx).Sample( smp_base, I.Tex0 );
+		if ((I.TexIdx & UI_FLAG_FONT_R) != 0u)
+		{
+			float a = ((I.TexIdx & UI_FLAG_FONT_INV_A) != 0u) ? (1.0 - tex.r) : tex.r;
+			result = float4(vtxColor.rgb, a * vtxColor.a);
+		}
+		else if ((I.TexIdx & UI_FLAG_FONT_A) != 0u)
+		{
+			float a = ((I.TexIdx & UI_FLAG_FONT_INV_A) != 0u) ? (1.0 - tex.a) : tex.a;
+			result = float4(vtxColor.rgb, a * vtxColor.a);
+		}
+		else if ((I.TexIdx & UI_FLAG_NO_VTX_COLOR) != 0u)
+		{
+			result = tex;
+		}
+		else
+		{
+			result = tex * vtxColor;
+		}
+	}
+
 	if (alphaRef > 0.0)
 		clip(result.a - alphaRef);
+	if ((I.TexIdx & UI_FLAG_OPAQUE_ALPHA) != 0u)
+		result.a = 1.0;
+	if ((I.TexIdx & UI_FLAG_WORLD_LINEAR) != 0u)
+		result.rgb = SrgbToLinear(max(result.rgb, 0.0));
 	return result;
 }

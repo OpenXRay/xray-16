@@ -46,6 +46,7 @@ extern ENGINE_API int ps_r_rt_gi_restir;
 extern ENGINE_API float ps_r_rt_gi_intensity;
 extern ENGINE_API int ps_r_rt_gi_bounces;
 extern ENGINE_API int ps_r_rt_gi_samples;
+extern ENGINE_API int ps_r_rt_gi_scale;
 extern ENGINE_API float ps_r_rt_gi_ray_distance;
 extern ENGINE_API float ps_r_rt_scene_radius;
 extern ENGINE_API float ps_r_rt_grass_radius;

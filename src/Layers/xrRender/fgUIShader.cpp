@@ -49,13 +49,27 @@ UIBlendMode ScreenSetTokenToUIBlend(u32 tokenID)
     }
 }
 
-void ResolveUIShaderState(LPCSTR sh, UIBlendMode& outBlend, u8& outAlphaRef)
+void ResolveUIShaderState(LPCSTR sh, UIBlendMode& outBlend, u8& outAlphaRef, bool& outClamp, u32& outFlags)
 {
     outBlend = UIBlendMode::AlphaBlend;
     outAlphaRef = 0;
+    outClamp = true;
+    outFlags = 0;
 
     if (!sh || !sh[0])
         return;
+
+    xr_string lower(sh);
+    for (char& c : lower)
+    {
+        if (c == '\\')
+            c = '/';
+        else
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+
+    if (lower == "hud/p3d")
+        outFlags |= UI_FLAG_NO_VTX_COLOR;
 
     if (RImplementation.Resources)
     {
@@ -67,6 +81,11 @@ void ResolveUIShaderState(LPCSTR sh, UIBlendMode& outBlend, u8& outAlphaRef)
                 auto* b = static_cast<CBlender_Screen_SET*>(B);
                 outBlend = ScreenSetTokenToUIBlend(b->oBlend.IDselected);
                 outAlphaRef = static_cast<u8>(std::clamp<int>(b->oAREF.value, 0, 255));
+                outClamp = (b->oClamp.value != 0);
+                if (b->oBlend.IDselected == 7 || b->oBlend.IDselected == 8)
+                    outFlags |= UI_FLAG_MUL_2X;
+                else if (b->oBlend.IDselected == 9)
+                    outFlags |= UI_FLAG_MUL_4X;
                 return;
             }
             if (cls == B_PARTICLE)
@@ -74,6 +93,11 @@ void ResolveUIShaderState(LPCSTR sh, UIBlendMode& outBlend, u8& outAlphaRef)
                 auto* b = static_cast<CBlender_Particle*>(B);
                 outBlend = ScreenSetTokenToUIBlend(b->oBlend.IDselected);
                 outAlphaRef = static_cast<u8>(std::clamp<int>(b->oAREF.value, 0, 255));
+                outClamp = (b->oClamp.value != 0);
+                if (b->oBlend.IDselected == 7 || b->oBlend.IDselected == 8)
+                    outFlags |= UI_FLAG_MUL_2X;
+                else if (b->oBlend.IDselected == 9)
+                    outFlags |= UI_FLAG_MUL_4X;
                 return;
             }
 
@@ -105,26 +129,25 @@ void ResolveUIShaderState(LPCSTR sh, UIBlendMode& outBlend, u8& outAlphaRef)
         }
     }
 
-    xr_string lower(sh);
-    for (char& c : lower)
-    {
-        if (c == '\\')
-            c = '/';
-        else
-            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    }
+    if (lower.find("fog_of_war") != xr_string::npos || lower.find("screen_noise") != xr_string::npos)
+        outClamp = false;
 
     if (lower == "set" || (lower.size() > 4 && lower.compare(lower.size() - 4, 4, "/set") == 0))
     {
         outBlend = UIBlendMode::Opaque;
     }
+    else if (lower == "seta" || (lower.size() > 5 && lower.compare(lower.size() - 5, 5, "/seta") == 0))
+    {
+        outBlend = UIBlendMode::Opaque;
+        outFlags |= UI_FLAG_MUL_2X;
+    }
+    else if (lower.find("add-alpha") != xr_string::npos || lower.find("reddotsight") != xr_string::npos || lower.find("bullet_tracer") != xr_string::npos)
+    {
+        outBlend = UIBlendMode::AlphaAdd;
+    }
     else if (lower == "add" || (lower.size() > 4 && lower.compare(lower.size() - 4, 4, "/add") == 0))
     {
         outBlend = UIBlendMode::Additive;
-    }
-    else if (lower.find("reddotsight") != xr_string::npos || lower.find("bullet_tracer") != xr_string::npos)
-    {
-        outBlend = UIBlendMode::AlphaAdd;
     }
     else if (lower.find("mul_2x") != xr_string::npos)
     {
@@ -157,6 +180,8 @@ void fgUIShader::Copy(IUIShader& _in)
     m_baseTexture = source.m_baseTexture;
     m_blendMode = source.m_blendMode;
     m_defaultAlphaRef = source.m_defaultAlphaRef;
+    m_clamp = source.m_clamp;
+    m_extraFlags = source.m_extraFlags;
 }
 
 void fgUIShader::create(LPCSTR sh, LPCSTR tex)
@@ -180,7 +205,9 @@ void fgUIShader::create(LPCSTR sh, LPCSTR tex)
 
     UIBlendMode blendMode = UIBlendMode::AlphaBlend;
     u8 defaultAlphaRef = 0;
-    ResolveUIShaderState(sh, blendMode, defaultAlphaRef);
+    bool clamp = true;
+    u32 extraFlags = 0;
+    ResolveUIShaderState(sh, blendMode, defaultAlphaRef, clamp, extraFlags);
 
     auto vsResult = shaderLoader->LoadVertexShader(sh, "main");
     auto psResult = shaderLoader->LoadPixelShader(sh, "main");
@@ -195,6 +222,8 @@ void fgUIShader::create(LPCSTR sh, LPCSTR tex)
     m_baseTexture = texture;
     m_blendMode = blendMode;
     m_defaultAlphaRef = defaultAlphaRef;
+    m_clamp = clamp;
+    m_extraFlags = extraFlags;
 
     if (vsResult.handle && psResult.handle)
     {
@@ -260,6 +289,8 @@ void fgUIShader::destroy()
     m_baseTexture.destroy();
     m_blendMode = UIBlendMode::AlphaBlend;
     m_defaultAlphaRef = 0;
+    m_clamp = true;
+    m_extraFlags = 0;
 }
 
 CTexture* fgUIShader::GetBaseTexture() const

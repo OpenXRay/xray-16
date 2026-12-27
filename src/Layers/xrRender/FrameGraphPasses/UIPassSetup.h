@@ -46,6 +46,13 @@ framegraph::VirtualResourceHandle setupUIPass(
     u32 height
 );
 
+framegraph::VirtualResourceHandle setupPPUIPass(
+    framegraph::FrameGraph& fg,
+    framegraph::VirtualResourceHandle interfaceLayer,
+    u32 width,
+    u32 height
+);
+
 framegraph::VirtualResourceHandle setupCursorPass(
     framegraph::FrameGraph& fg,
     framegraph::VirtualResourceHandle uiTarget,
