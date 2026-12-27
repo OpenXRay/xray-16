@@ -27,6 +27,7 @@ public:
         u8 priority = 1;
         bool foliage = false;
         bool water = false;
+        bool softWater = false;
 
         float metallic = 0.0f;
         float roughness = 0.5f;

@@ -1,0 +1,23 @@
+{
+    "transparent": true,
+    "castsShadow": false,
+    "fog": true,
+    "distort": true,
+    "sorting": {
+        "priority": 2,
+        "backToFront": false
+    },
+    "colorMode": "lit",
+    "blend": {
+        "src": "one",
+        "dst": "zero"
+    },
+    "depth": {
+        "test": true,
+        "write": true
+    },
+    "textures": {
+        "s_distort": "water\\water_dudv",
+        "s_nmap": "water\\water_normal"
+    }
+}

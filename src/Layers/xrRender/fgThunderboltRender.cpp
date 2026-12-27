@@ -244,7 +244,7 @@ void FGThunderboltRender::Render(CEffect_Thunderbolt& owner)
     {
         auto* flare = static_cast<FGFlareRender*>(&*owner.current->m_GradientCenter->m_pFlare);
         nvrhi::ITexture* tex = ResolveTexture(flare ? flare->m_textureName : shared_str{});
-        const u32 c_val = iFloor(owner.current->m_GradientTop->fOpacity * owner.lightning_phase * 255.f);
+        const u32 c_val = iFloor(owner.current->m_GradientCenter->fOpacity * owner.lightning_phase * 255.f);
         const u32 c = color_rgba(c_val, c_val, c_val, c_val);
         pushQuad(owner.lightning_center, owner.current->m_GradientCenter->fRadius, owner.lightning_size, c, tex);
     }

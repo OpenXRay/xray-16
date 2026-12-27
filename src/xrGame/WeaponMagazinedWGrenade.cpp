@@ -942,9 +942,6 @@ bool CWeaponMagazinedWGrenade::GetBriefInfo(II_BriefInfo& info)
             info.fire_mode._set(int_str);
         }
     }
-    if (m_pInventory->ModifyFrame() <= m_BriefInfo_CalcFrame)
-        return false;
-
     const size_t at_size = m_bGrenadeMode ? m_ammoTypes2.size() : m_ammoTypes.size();
     if (unlimited_ammo() || at_size == 0)
     {

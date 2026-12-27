@@ -41,6 +41,8 @@ public:
 
 private:
     void InitSkyResources();
+    void InitCloudsResources(CEnvironment& environment);
+    void DrawClouds(nvrhi::ICommandList* cmdList, nvrhi::IFramebuffer* framebuffer, CEnvironment* environment, u32 width, u32 height);
     void InitSunResources();
 
     nvrhi::IDevice* m_device = nullptr;
@@ -55,6 +57,18 @@ private:
     nvrhi::BindingLayoutHandle m_skyBindingLayout;
     nvrhi::GraphicsPipelineHandle m_skyPipeline;
     bool m_skyInitialized = false;
+
+    nvrhi::BufferHandle m_cloudsVertexBuffer;
+    nvrhi::BufferHandle m_cloudsIndexBuffer;
+    nvrhi::TextureHandle m_cloudsPlaceholderTex;
+    nvrhi::ShaderHandle m_cloudsVS;
+    nvrhi::ShaderHandle m_cloudsPS;
+    nvrhi::InputLayoutHandle m_cloudsInputLayout;
+    nvrhi::BindingLayoutHandle m_cloudsBindingLayout;
+    nvrhi::GraphicsPipelineHandle m_cloudsPipeline;
+    u32 m_cloudsIndexCount = 0;
+    bool m_cloudsInitialized = false;
+    bool m_cloudsFailed = false;
 
     nvrhi::BufferHandle m_sunVertexBuffer;
     nvrhi::BufferHandle m_sunIndexBuffer;

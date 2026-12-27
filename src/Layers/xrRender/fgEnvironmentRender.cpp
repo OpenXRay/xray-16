@@ -116,6 +116,18 @@ void FGEnvironmentRender::OnDeviceDestroy()
     m_skyPipeline = nullptr;
     m_skyInitialized = false;
 
+    m_cloudsVertexBuffer = nullptr;
+    m_cloudsIndexBuffer = nullptr;
+    m_cloudsPlaceholderTex = nullptr;
+    m_cloudsVS = nullptr;
+    m_cloudsPS = nullptr;
+    m_cloudsInputLayout = nullptr;
+    m_cloudsBindingLayout = nullptr;
+    m_cloudsPipeline = nullptr;
+    m_cloudsIndexCount = 0;
+    m_cloudsInitialized = false;
+    m_cloudsFailed = false;
+
     m_sunVertexBuffer = nullptr;
     m_sunIndexBuffer = nullptr;
     m_sunPlaceholderTex = nullptr;
@@ -263,11 +275,11 @@ void FGEnvironmentRender::DrawSky(nvrhi::ICommandList* cmdList, nvrhi::IFramebuf
     mSky.rotateY(env.sky_rotation);
     mSky.translate_over(Device.vCameraPosition);
 
-    u32 skyColor = color_rgba(
-        iFloor(env.sky_color.x * 255.f),
-        iFloor(env.sky_color.y * 255.f),
-        iFloor(env.sky_color.z * 255.f),
-        iFloor(environment->CurrentEnv.weight * 255.f));
+    u32 skyColor = color_rgba_f(
+        clampr(env.sky_color.x, 0.f, 1.f),
+        clampr(env.sky_color.y, 0.f, 1.f),
+        clampr(env.sky_color.z, 0.f, 1.f),
+        clampr(environment->CurrentEnv.weight, 0.f, 1.f));
 
     passes::SkyVertex vertices[12];
     for (u32 v = 0; v < 12; ++v)
@@ -326,6 +338,221 @@ void FGEnvironmentRender::DrawSky(nvrhi::ICommandList* cmdList, nvrhi::IFramebuf
 
     cmdList->setGraphicsState(state);
     cmdList->drawIndexed(nvrhi::DrawArguments{60, 1, 0, 0, 0});
+
+    DrawClouds(cmdList, framebuffer, environment, width, height);
+}
+
+void FGEnvironmentRender::InitCloudsResources(CEnvironment& environment)
+{
+    if (m_cloudsInitialized || m_cloudsFailed)
+        return;
+
+    if (environment.CloudsVerts.empty() || environment.CloudsIndices.empty())
+        return;
+
+    auto* fgRenderer = static_cast<FrameGraphRenderer*>(GEnv.Render);
+    auto* renderDevice = fgRenderer ? fgRenderer->GetRenderDevice() : nullptr;
+    m_device = renderDevice ? renderDevice->GetNVRHIDevice() : nullptr;
+    auto* shaderLoader = RImplementation.GetShaderLoader();
+    if (!m_device || !shaderLoader)
+        return;
+
+    auto vsResult = shaderLoader->LoadVertexShader("clouds_forward");
+    auto psResult = shaderLoader->LoadPixelShader("clouds_forward");
+    if (!vsResult.handle || !psResult.handle || !vsResult.reflection || !psResult.reflection)
+    {
+        Msg("! [FGEnv] Failed to load clouds_forward shaders");
+        m_cloudsFailed = true;
+        return;
+    }
+
+    auto& cache = framegraph::GetPassResourceCache();
+    m_cloudsVS = vsResult.handle;
+    m_cloudsPS = psResult.handle;
+    m_cloudsBindingLayout = cache.GetOrCreateBindingLayoutFromReflection(*vsResult.reflection, *psResult.reflection, m_device);
+    if (!m_cloudsBindingLayout)
+    {
+        m_cloudsFailed = true;
+        return;
+    }
+
+    nvrhi::VertexAttributeDesc attribs[] = {
+        nvrhi::VertexAttributeDesc()
+            .setName("POSITION")
+            .setFormat(nvrhi::Format::RGB32_FLOAT)
+            .setOffset(0)
+            .setElementStride(sizeof(Fvector)),
+    };
+    m_cloudsInputLayout = cache.GetOrCreateInputLayout(attribs, 1, m_cloudsVS, m_device);
+    if (!m_cloudsInputLayout)
+    {
+        m_cloudsFailed = true;
+        return;
+    }
+
+    nvrhi::BufferDesc vbDesc;
+    vbDesc.byteSize = u64(environment.CloudsVerts.size()) * sizeof(Fvector);
+    vbDesc.debugName = "FGEnv_CloudsVB";
+    vbDesc.isVertexBuffer = true;
+    vbDesc.initialState = nvrhi::ResourceStates::VertexBuffer;
+    vbDesc.keepInitialState = true;
+    m_cloudsVertexBuffer = m_device->createBuffer(vbDesc);
+
+    nvrhi::BufferDesc ibDesc;
+    ibDesc.byteSize = u64(environment.CloudsIndices.size()) * sizeof(u16);
+    ibDesc.debugName = "FGEnv_CloudsIB";
+    ibDesc.isIndexBuffer = true;
+    ibDesc.initialState = nvrhi::ResourceStates::IndexBuffer;
+    ibDesc.keepInitialState = true;
+    m_cloudsIndexBuffer = m_device->createBuffer(ibDesc);
+
+    nvrhi::TextureDesc texDesc;
+    texDesc.width = 1;
+    texDesc.height = 1;
+    texDesc.format = nvrhi::Format::RGBA8_UNORM;
+    texDesc.debugName = "FGEnv_CloudsPlaceholder";
+    texDesc.initialState = nvrhi::ResourceStates::ShaderResource;
+    texDesc.keepInitialState = true;
+    m_cloudsPlaceholderTex = m_device->createTexture(texDesc);
+
+    if (!m_cloudsVertexBuffer || !m_cloudsIndexBuffer || !m_cloudsPlaceholderTex)
+    {
+        m_cloudsFailed = true;
+        return;
+    }
+
+    {
+        nvrhi::CommandListHandle uploadCmd = m_device->createCommandList();
+        uploadCmd->open();
+        uploadCmd->writeBuffer(m_cloudsVertexBuffer, environment.CloudsVerts.data(),
+            environment.CloudsVerts.size() * sizeof(Fvector));
+        uploadCmd->writeBuffer(m_cloudsIndexBuffer, environment.CloudsIndices.data(),
+            environment.CloudsIndices.size() * sizeof(u16));
+        u32 clearPx = 0x00000000u;
+        uploadCmd->writeTexture(m_cloudsPlaceholderTex, 0, 0, &clearPx, sizeof(clearPx));
+        uploadCmd->close();
+        GEnv.Backend->ExecuteCommandList(uploadCmd);
+    }
+
+    nvrhi::RenderState renderState;
+    renderState.blendState.targets[0]
+        .setBlendEnable(true)
+        .setSrcBlend(nvrhi::BlendFactor::SrcAlpha)
+        .setDestBlend(nvrhi::BlendFactor::InvSrcAlpha)
+        .setBlendOp(nvrhi::BlendOp::Add)
+        .setSrcBlendAlpha(nvrhi::BlendFactor::Zero)
+        .setDestBlendAlpha(nvrhi::BlendFactor::One)
+        .setBlendOpAlpha(nvrhi::BlendOp::Add);
+    renderState.depthStencilState.setDepthTestEnable(false);
+    renderState.depthStencilState.setDepthWriteEnable(false);
+    renderState.rasterState.setCullMode(nvrhi::RasterCullMode::None);
+
+    nvrhi::GraphicsPipelineDesc pipelineDesc;
+    pipelineDesc.setVertexShader(m_cloudsVS);
+    pipelineDesc.setPixelShader(m_cloudsPS);
+    pipelineDesc.addBindingLayout(m_cloudsBindingLayout);
+    pipelineDesc.setInputLayout(m_cloudsInputLayout);
+    pipelineDesc.setRenderState(renderState);
+    pipelineDesc.setPrimType(nvrhi::PrimitiveType::TriangleList);
+
+    nvrhi::FramebufferInfoEx fbInfo;
+    fbInfo.colorFormats.push_back(nvrhi::Format::RGBA16_FLOAT);
+
+    m_cloudsPipeline = cache.GetOrCreatePipeline("FGEnv_Clouds", pipelineDesc, fbInfo, m_device);
+    if (!m_cloudsPipeline)
+    {
+        m_cloudsFailed = true;
+        return;
+    }
+
+    m_cloudsIndexCount = u32(environment.CloudsIndices.size());
+    m_cloudsInitialized = true;
+}
+
+void FGEnvironmentRender::DrawClouds(nvrhi::ICommandList* cmdList, nvrhi::IFramebuffer* framebuffer, CEnvironment* environment, u32 width, u32 height)
+{
+    if (!environment || !cmdList || !framebuffer || !environment->Current[0] || !environment->Current[1])
+        return;
+
+    const CEnvDescriptorMixer& env = environment->CurrentEnv;
+    if (env.clouds_color.w <= 0.001f)
+        return;
+
+    InitCloudsResources(*environment);
+    if (!m_cloudsInitialized || m_cloudsIndexCount == 0)
+        return;
+
+    nvrhi::ITexture* clouds0 = AcquireTexture(environment->Current[0]->clouds_texture_name);
+    nvrhi::ITexture* clouds1 = AcquireTexture(environment->Current[1]->clouds_texture_name);
+    if (!clouds0 && !clouds1)
+        return;
+    if (!clouds0) clouds0 = m_cloudsPlaceholderTex.Get();
+    if (!clouds1) clouds1 = m_cloudsPlaceholderTex.Get();
+
+    auto* vsRefl = RImplementation.GetShaderLoader()->GetCachedReflection("clouds_forward", ".vs");
+    auto* psRefl = RImplementation.GetShaderLoader()->GetCachedReflection("clouds_forward", ".ps");
+    if (!vsRefl || !psRefl)
+        return;
+
+    Fmatrix mScale, mWorld, mWV, mWVP;
+    mScale.scale(10.0f, 0.4f, 10.0f);
+    mWorld.rotateY(env.clouds_rotation);
+    mWorld.mulB_43(mScale);
+    mWorld.translate_over(Device.vCameraPosition);
+    mWV.mul_43(Device.mView, mWorld);
+    mWVP.mul(Device.mProject, mWV);
+
+    struct alignas(16) CloudsParams {
+        Fmatrix wvp;
+        Fvector4 cloudColor;
+        Fvector4 cloudScroll;
+    };
+    static_assert(sizeof(CloudsParams) == 96);
+
+    const Fvector cloudLin = SrgbToLinear(Fvector().set(
+        clampr(env.clouds_color.x, 0.0f, 2.0f),
+        clampr(env.clouds_color.y, 0.0f, 2.0f),
+        clampr(env.clouds_color.z, 0.0f, 2.0f)));
+    CloudsParams cb = {};
+    cb.wvp = mWVP;
+    cb.cloudColor.set(cloudLin.x, cloudLin.y, cloudLin.z, clampr(env.clouds_color.w, 0.0f, 1.0f));
+    // Original CoP timers.z = time * 0.1 -> CLOUD_SPEED0 = 0.1, CLOUD_SPEED1 = 0.05
+    cb.cloudScroll.set(
+        Device.fTimeGlobal * 0.01f,
+        Device.fTimeGlobal * 0.005f,
+        clampr(env.weight, 0.0f, 1.0f),
+        0.0f);
+
+    auto& cache = framegraph::GetPassResourceCache();
+    auto* fgRenderer = static_cast<FrameGraphRenderer*>(GEnv.Render);
+    auto* renderDevice = fgRenderer->GetRenderDevice();
+    auto cloudsCB = cache.GetOrCreateVolatileCB("FGEnv_Clouds", "CloudsParams", sizeof(CloudsParams), renderDevice);
+    cmdList->writeBuffer(cloudsCB, &cb, sizeof(cb));
+
+    framegraph::BindingSetBuilder bsb(*vsRefl, *psRefl, m_device, "FGEnv_Clouds");
+    bsb.ConstantBuffer("CloudsParams", cloudsCB);
+    bsb.Texture("s_clouds0", clouds0);
+    bsb.Texture("s_clouds1", clouds1);
+    auto bindingSet = cache.GetOrCreateBindingSet(bsb.Build(), m_cloudsBindingLayout, m_device);
+    if (!bindingSet)
+        return;
+
+    nvrhi::Viewport viewport;
+    viewport.minX = 0; viewport.minY = 0;
+    viewport.maxX = static_cast<float>(width);
+    viewport.maxY = static_cast<float>(height);
+    viewport.minZ = 0.0f; viewport.maxZ = 1.0f;
+
+    nvrhi::GraphicsState state;
+    state.pipeline = m_cloudsPipeline;
+    state.framebuffer = framebuffer;
+    state.viewport.addViewportAndScissorRect(viewport);
+    state.addBindingSet(bindingSet);
+    state.vertexBuffers = {{m_cloudsVertexBuffer, 0, 0}};
+    state.indexBuffer = {m_cloudsIndexBuffer, nvrhi::Format::R16_UINT, 0};
+
+    cmdList->setGraphicsState(state);
+    cmdList->drawIndexed(nvrhi::DrawArguments{m_cloudsIndexCount, 1, 0, 0, 0});
 }
 
 void FGEnvironmentRender::InitSunResources()
@@ -555,6 +782,14 @@ void FGEnvironmentRender::InvalidateShadersAndPipelines()
     m_skyBindingLayout = nullptr;
     m_skyPipeline = nullptr;
     m_skyInitialized = false;
+
+    m_cloudsVS = nullptr;
+    m_cloudsPS = nullptr;
+    m_cloudsInputLayout = nullptr;
+    m_cloudsBindingLayout = nullptr;
+    m_cloudsPipeline = nullptr;
+    m_cloudsInitialized = false;
+    m_cloudsFailed = false;
 
     m_sunVS = nullptr;
     m_sunPS = nullptr;

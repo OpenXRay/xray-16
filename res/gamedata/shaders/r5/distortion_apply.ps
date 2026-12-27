@@ -13,39 +13,54 @@ struct PS_INPUT
 
 float4 main(PS_INPUT input) : SV_Target0
 {
-    float4 distortSample = g_Distortion.Sample(smp_linear, input.texcoord);
+    float2 halfTexel = 0.5 * screen_res.zw;
+    float2 safeUV = clamp(input.texcoord, halfTexel, 1.0 - halfTexel);
+
+    float4 distortSample = g_Distortion.SampleLevel(smp_rtlinear, safeUV, 0);
     float2 offset = distortSample.xy;
     float totalWeight = distortSample.w;
 
     if (totalWeight < 0.0001)
-        return g_Snapshot.Sample(smp_linear, input.texcoord);
+        return g_Snapshot.SampleLevel(smp_rtlinear, safeUV, 0);
+
+    // Smoothly attenuate distortion near all 4 screen borders so refractions/reflections never stretch or wrap at screen edges
+    float2 edgeDist = min(input.texcoord, 1.0 - input.texcoord);
+    float borderFade = smoothstep(0.0, 0.045, min(edgeDist.x, edgeDist.y));
+    offset *= borderFade;
+    if (dot(offset, offset) < 1e-10)
+        return g_Snapshot.SampleLevel(smp_rtlinear, safeUV, 0);
 
     float sourceViewZ = distortSample.z / totalWeight;
 
-    int2 pixelCoord = (int2)input.position.xy;
+    int2 maxPx = int2(screen_res.xy) - 1;
+    int2 pixelCoord = clamp(int2(input.position.xy), int2(0, 0), maxPx);
     float currentDepth = g_Depth.Load(int3(pixelCoord, 0));
     float3 viewDir = camera_direction.xyz;
     float currentViewZ = 0.0;
-    if (currentDepth > 0.0) {
+    if (currentDepth > 0.0)
+    {
         float3 currentWP = reconstruct_world_pos(input.position.xy, currentDepth);
         currentViewZ = dot(currentWP - eye_position, viewDir);
 
         if (currentViewZ < sourceViewZ * 0.9)
-            return g_Snapshot.Sample(smp_linear, input.texcoord);
+            return g_Snapshot.SampleLevel(smp_rtlinear, safeUV, 0);
     }
 
-    float2 displaced = saturate(input.texcoord + offset);
+    float2 displaced = clamp(input.texcoord + offset, halfTexel, 1.0 - halfTexel);
 
-    if (currentDepth > 0.0) {
+    if (currentDepth > 0.0)
+    {
         float2 displacedPx = displaced * screen_res.xy;
-        float displacedDepth = g_Depth.Load(int3((int2)displacedPx, 0));
-        if (displacedDepth > 0.0) {
-            float3 displacedWP = reconstruct_world_pos(displacedPx, displacedDepth);
+        int2 displacedCoord = clamp(int2(displacedPx), int2(0, 0), maxPx);
+        float displacedDepth = g_Depth.Load(int3(displacedCoord, 0));
+        if (displacedDepth > 0.0)
+        {
+            float3 displacedWP = reconstruct_world_pos(float2(displacedCoord) + 0.5, displacedDepth);
             float displacedViewZ = dot(displacedWP - eye_position, viewDir);
-            if (displacedViewZ < currentViewZ * 0.85)
-                displaced = input.texcoord;
+            float depthFade = smoothstep(currentViewZ * 0.80, currentViewZ * 0.94, displacedViewZ);
+            displaced = lerp(safeUV, displaced, depthFade);
         }
     }
 
-    return g_Snapshot.Sample(smp_linear, displaced);
+    return g_Snapshot.SampleLevel(smp_rtlinear, displaced, 0);
 }

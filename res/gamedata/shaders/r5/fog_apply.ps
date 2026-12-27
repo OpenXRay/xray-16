@@ -1,0 +1,55 @@
+#define SM_6_0
+#include "common.h"
+#include "shared/shading_class.h"
+
+Texture2D<float4> g_Scene : register(t0);
+Texture2D<float> g_Depth : register(t1);
+Texture2D<float4> g_Material : register(t2);
+
+struct PS_INPUT
+{
+    float4 position : SV_POSITION;
+    float2 texcoord : TEXCOORD0;
+};
+
+float3 RayDirFromUV(float2 uv)
+{
+    float2 ndc = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    float4 world = mul(m_InvVP, float4(ndc, 0.5, 1.0));
+    return normalize(world.xyz / max(world.w, 1e-6) - eye_position);
+}
+
+float3 ApplyDistanceFog(float3 color, float dist, float amountScale)
+{
+    if (fog_params.w < 0.5)
+        return color;
+    float range = max(fog_params.y - fog_params.x, 1e-3);
+    float fog = saturate((dist - fog_params.x) / range) * max(fog_params.z, 0.0) * amountScale;
+    return lerp(color, fog_color.rgb, saturate(fog));
+}
+
+float4 main(PS_INPUT input) : SV_Target0
+{
+    int3 pixel = int3(int2(input.position.xy), 0);
+    float4 scene = g_Scene.Load(pixel);
+    if (fog_params.w < 0.5)
+        return scene;
+
+    float depth = g_Depth.Load(pixel);
+    float4 material = g_Material.Load(pixel);
+    if (depth > 0.0 && GBufferIsHud(material))
+        return scene;
+
+    if (depth > 0.0)
+    {
+        float dist = length(reconstruct_world_pos(input.position.xy, depth) - eye_position);
+        scene.rgb = ApplyDistanceFog(scene.rgb, dist, 1.0);
+        return scene;
+    }
+
+    // Per-pixel sky horizon fog (matches original X-Ray skyblend near horizon)
+    float3 rayDir = RayDirFromUV(input.texcoord);
+    float horizon = pow(1.0 - saturate(max(rayDir.y, 0.0)), 4.0);
+    scene.rgb = ApplyDistanceFog(scene.rgb, max(fog_params.y, 1.0), 0.55 * horizon);
+    return scene;
+}

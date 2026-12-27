@@ -65,9 +65,9 @@ float3 LoadDir(uint idx)
 
 float2 ApplyUVTransform(float u, float v)
 {
-    float xP = g_FlipX ? (1.0 - u) : u;
-    float yP = g_FlipY ? (1.0 - v) : v;
-    return g_Rotate90 ? float2(yP, xP) : float2(xP, yP);
+    float xP = (g_FlipX != 0u) ? (1.0 - u) : u;
+    float yP = (g_FlipY != 0u) ? (1.0 - v) : v;
+    return (g_Rotate90 != 0u) ? float2(yP, xP) : float2(xP, yP);
 }
 
 VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
@@ -76,7 +76,7 @@ VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 
     uint controlPointCount = g_ControlPointCount;
     float totalDist = g_TotalDist;
-    if (g_UseGPUState)
+    if (g_UseGPUState != 0u)
     {
         controlPointCount = g_TrailState.Load(8);
         totalDist = asfloat(g_TrailState.Load(12));
@@ -111,7 +111,7 @@ VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
     float smoothAge = cp.ageNorm;
 
     float tailFade = 1.0;
-    if (g_EnableTailFade)
+    if (g_EnableTailFade != 0u)
     {
         float globalT = float(cpIdx) / float(max(controlPointCount - 1, 1u));
         tailFade = 1.0 - globalT * globalT;

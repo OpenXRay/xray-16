@@ -2,6 +2,7 @@
 #include "TextureManager.h"
 #include "DDSLoader.h"
 #include "../RenderContext/RenderDevice.h"
+#include "../FrameGraph/PassResourceCache.h"
 #include "FGResourceManager.h"
 #include "xrEngine/xrTheora_Surface.h"
 
@@ -184,6 +185,7 @@ void TextureManager::FreeHandle(TextureHandle handle) {
             m_pathToHandle.erase(mapped);
     }
 
+    framegraph::GetPassResourceCache().InvalidateTexture(meta.nvrhiTexture.Get());
     meta.nvrhiTexture = nullptr;
     meta.videoTextureData.reset();
     meta.sequenceTextureData.reset();

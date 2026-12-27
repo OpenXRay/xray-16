@@ -234,8 +234,8 @@ bool CTorch::net_Spawn(CSE_Abstract* DC)
 
     if (b_r2)
     {
-        bool useVolumetric = pUserData->read_if_exists<bool>(TORCH_DEFINITION, "volumetric_enabled", false);
-        light_render->set_volumetric(useVolumetric);
+        light_render->set_volumetric(true);
+        bool useVolumetric = true;
         if (useVolumetric)
         {
             float volQuality = pUserData->read_if_exists<float>(TORCH_DEFINITION, "volumetric_quality", 1.f);

@@ -67,10 +67,13 @@ struct TransparentPassData {
     framegraph::VirtualResourceHandle clusterLightIndexList;
     framegraph::VirtualResourceHandle skyIrradiance;
     framegraph::VirtualResourceHandle skySpecular;
+    framegraph::VirtualResourceHandle skyCube;
     framegraph::VirtualResourceHandle skyDFG;
     framegraph::VirtualResourceHandle skyProbes;
     LocalShadowOutput localShadow;
     framegraph::VirtualResourceHandle depth;
+    framegraph::VirtualResourceHandle sceneDepth;
+    framegraph::VirtualResourceHandle sceneColor;
     framegraph::VirtualResourceHandle color;
     framegraph::VirtualResourceHandle normal;
     framegraph::VirtualResourceHandle baseColor;

@@ -126,9 +126,9 @@ float3 CircumcircleSmooth(float3 P0, float3 P1, float3 P2, float3 P3, float t)
 
 float2 ApplyUVTransform(float u, float v)
 {
-    float xP = g_FlipX ? (1.0 - u) : u;
-    float yP = g_FlipY ? (1.0 - v) : v;
-    return g_Rotate90 ? float2(yP, xP) : float2(xP, yP);
+    float xP = (g_FlipX != 0u) ? (1.0 - u) : u;
+    float yP = (g_FlipY != 0u) ? (1.0 - v) : v;
+    return (g_Rotate90 != 0u) ? float2(yP, xP) : float2(xP, yP);
 }
 
 float3 EvalSmoothPos(uint smoothIdx, uint segments)
@@ -204,7 +204,7 @@ VS_OUTPUT main(uint vertexID : SV_VertexID)
     float smoothAge = lerp(age1, age2, localT);
 
     float tailFade = 1.0;
-    if (g_EnableTailFade)
+    if (g_EnableTailFade != 0u)
     {
         float globalT = float(smoothIdx) / float(max(smoothCount - 1, 1u));
         tailFade = 1.0 - globalT * globalT;
@@ -214,7 +214,7 @@ VS_OUTPUT main(uint vertexID : SV_VertexID)
 
     float3 widthDir;
 
-    if (g_UseScreenSpaceWidth)
+    if (g_UseScreenSpaceWidth != 0u)
     {
         float3 prevPos = (smoothIdx > 0) ? EvalSmoothPos(smoothIdx - 1, segments) : smoothPos;
         float3 nextPos = (smoothIdx + 1 < smoothCount) ? EvalSmoothPos(smoothIdx + 1, segments) : smoothPos;

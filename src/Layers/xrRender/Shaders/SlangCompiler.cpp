@@ -242,7 +242,7 @@ SlangCompiler::CompileResult SlangCompiler::CompileFromSource(
         sessionDesc.preprocessorMacroCount = slangDefines.size();
     }
 
-    slang::CompilerOptionEntry sessionOptions[8];
+    slang::CompilerOptionEntry sessionOptions[10];
     u32 sessionOptionCount = 0;
 
     sessionOptions[sessionOptionCount].name = slang::CompilerOptionName::NoMangle;

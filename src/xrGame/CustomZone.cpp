@@ -376,12 +376,7 @@ bool CCustomZone::net_Spawn(CSE_Abstract* DC)
     {
         m_pIdleLight = GEnv.Render->light_create();
         m_pIdleLight->set_shadow(m_zone_flags.test(eIdleLightShadow));
-
-        if (m_zone_flags.test(eIdleLightVolumetric))
-        {
-            // m_pIdleLight->set_type				(IRender_Light::SPOT);
-            m_pIdleLight->set_volumetric(true);
-        }
+        m_pIdleLight->set_volumetric(true);
     }
     else
         m_pIdleLight = NULL;
@@ -390,6 +385,7 @@ bool CCustomZone::net_Spawn(CSE_Abstract* DC)
     {
         m_pLight = GEnv.Render->light_create();
         m_pLight->set_shadow(true);
+        m_pLight->set_volumetric(true);
     }
     else
         m_pLight = NULL;
