@@ -29,7 +29,7 @@ cbuffer MaterialResolveParams
     uint g_SkinnedEntryBase;
     uint g_MotionValid;
     uint g_EntryLimit;
-    uint g_ResolvePad;
+    float g_UvGradScale;
 };
 
 float4 ProjectEntry(float3 worldPos, bool hud)
@@ -172,9 +172,10 @@ void main(uint3 dtid : SV_DispatchThreadID)
     float2 pixelNdc = float2(uvPix.x * 2.0 - 1.0, 1.0 - uvPix.y * 2.0);
     BarycentricDeriv bd = CalcFullBary(c0, c1, c2, pixelNdc, screen_res.xy);
 
+    float gradScale = g_UvGradScale > 0.01 ? g_UvGradScale : 1.0;
     float2 uv = InterpolateBary2(bd, v0.uv, v1.uv, v2.uv);
-    float2 uvDdx = InterpolateBaryDdx2(bd, v0.uv, v1.uv, v2.uv);
-    float2 uvDdy = InterpolateBaryDdy2(bd, v0.uv, v1.uv, v2.uv);
+    float2 uvDdx = InterpolateBaryDdx2(bd, v0.uv, v1.uv, v2.uv) * gradScale;
+    float2 uvDdy = InterpolateBaryDdy2(bd, v0.uv, v1.uv, v2.uv) * gradScale;
 
     float3 n0w = mul(normalMat, v0.normal);
     float3 n1w = mul(normalMat, v1.normal);

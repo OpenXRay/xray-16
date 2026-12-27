@@ -39,6 +39,13 @@ public:
     nvrhi::ICommandList* GetCommandList() const override { return m_currentGraphics; }
     nvrhi::ICommandList* CreateCommandList() override;
 
+    VkInstance GetVkInstance() const { return m_instance; }
+    VkPhysicalDevice GetVkPhysicalDevice() const { return m_physicalDevice; }
+    VkDevice GetVkDevice() const { return m_device; }
+    VkQueue GetGraphicsQueue() const { return m_graphicsQueue; }
+    u32 GetGraphicsQueueFamily() const { return m_graphicsQueueFamily; }
+    bool IsOpacityMicromapEnabled() const { return m_opacityMicromapEnabled; }
+
     bool HasAsyncCompute() const override { return m_asyncComputeEnabled; }
     nvrhi::ICommandList* AcquireComputeCommandList() override;
     u32 SubmitCompute(nvrhi::ICommandList* commandList, const u32* waitTokens, u32 numWaitTokens) override;
@@ -65,6 +72,7 @@ public:
     u32 GetBackBufferCount() const override { return static_cast<u32>(m_backBuffers.size()); }
     std::pair<u32, u32> GetBackBufferSize() const override { return {m_backBufferWidth, m_backBufferHeight}; }
     void Present(bool vsync) override;
+    void SetPresentFollowup(nvrhi::ITexture* texture) override;
     void ResizeSwapChain(u32 width, u32 height) override;
     bool SetHDROutput(bool enabled) override;
     DisplayOutput GetDisplayOutput() const override;
@@ -116,12 +124,19 @@ private:
     VkQueue m_computeQueue = VK_NULL_HANDLE;
     u32 m_computeQueueFamily = UINT32_MAX;
     VkDebugUtilsMessengerEXT m_debugMessenger = VK_NULL_HANDLE;
+    xr_vector<const char*> m_instanceExtensions;
     xr_vector<const char*> m_deviceExtensions;
     bool m_bufferDeviceAddressEnabled = false;
+    bool m_opacityMicromapEnabled = false;
 
     VkSemaphore m_imageAvailable[BACK_BUFFER_COUNT] = {};
+    VkSemaphore m_followupImageAvailable[2] = {};
+    u64 m_followupSubmissionIDs[2] = {};
+    u32 m_followupSlot = 0;
     xr_vector<VkSemaphore> m_renderFinished;
     u64 m_frameSubmissionIDs[BACK_BUFFER_COUNT] = {};
+    nvrhi::TextureHandle m_presentFollowup;
+    nvrhi::CommandListHandle m_followupCommandList;
 
     nvrhi::DeviceHandle m_nvrhiDevice;
     nvrhi::DeviceHandle m_nvrhiVulkanDevice;
@@ -179,6 +194,7 @@ private:
         u32 frameIndex = 0;
         u32 imageIndex = 0;
         u32 slot = 0;
+        nvrhi::TextureHandle followupTexture;
         std::chrono::steady_clock::time_point enqueueTime;
     };
 
@@ -211,7 +227,25 @@ private:
 
     nvrhi::ICommandList* AcquireFromPool(CommandListPool& pool, nvrhi::CommandQueue queue);
     u64 SubmitLocked(const SubmitJob& job);
+    void PresentFollowupLocked(nvrhi::ITexture* texture);
+    void ScheduleFollowupPresent(nvrhi::TextureHandle texture);
+    void DrainFollowupPacer(bool presentNow);
+    void FollowupPacerMain();
     void EnqueueJob(SubmitJob&& job);
     void SubmitThreadMain();
+
+    std::thread m_followupThread;
+    std::mutex m_followupMutex;
+    std::condition_variable m_followupCv;
+    std::condition_variable m_followupDoneCv;
+    bool m_followupRun = false;
+    bool m_followupBusy = false;
+    bool m_followupFlushNow = false;
+    bool m_followupDiscard = false;
+    nvrhi::TextureHandle m_followupQueued;
+    std::chrono::steady_clock::time_point m_followupTargetTime{};
+    std::chrono::steady_clock::time_point m_lastPresentTime{};
+    bool m_hasLastPresentTime = false;
+    double m_smoothedFrameMs = 16.0;
     void FlushSubmits();
 };
