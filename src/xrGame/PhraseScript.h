@@ -38,9 +38,6 @@ public:
     pcstr GetScriptText(const CGameObject* pSpeakerGO1, const CGameObject* pSpeakerGO2,
         cpcstr dialog_id, cpcstr phrase_id) const;
 
-    // Legacy XML <script_text> contract.
-    // Vanilla/Update: (speaker, dialog_id, phrase_id).
-    // Monolith: (speaker1, speaker2, dialog_id, phrase_id, "") + parameters_table.
     pcstr GetLegacyScriptText(cpcstr func, const CGameObject* pSpeakerGO1, const CGameObject* pSpeakerGO2,
         cpcstr dialog_id, cpcstr phrase_id) const;
 

@@ -11,22 +11,17 @@
 #include "xrUICore/XML/xrUIXmlParser.h"
 #include "Actor.h"
 
-#define XR_DIALOG_VANILLA  0
-#define XR_DIALOG_MONOLITH 1 // парсер из monolith, не совместим с ванилой сделан чтобы не ломать #1373
-#define XR_DIALOG_UPDATE   2 // OGSR-like lua runtime, совместим с ванилой
-
-#ifndef XR_DIALOG_MODE
-#define XR_DIALOG_MODE XR_DIALOG_UPDATE
-#endif
-
 template <typename TResult>
 TResult EmptyResult()
 {
     if constexpr (std::is_void_v<TResult>)
         return;
+    else if constexpr (std::is_same_v<TResult, bool>)
+        return true;
     else
         return TResult{};
 }
+
 
 template <typename TResult, typename... TArgs>
 TResult InvokeFunctor(const luabind::functor<TResult>& lua_function, TArgs&&... args)
@@ -57,44 +52,69 @@ static cpcstr StripPolarityPrefix(cpcstr expression, bool& is_positive)
     return expression;
 }
 
+static bool TryParseMonolithCall(cpcstr script_expression, xr_string& out_func_name, luabind::object& out_table)
+{
+    cpcstr open_bracket = strchr(script_expression, '(');
+    cpcstr close_bracket = strrchr(script_expression, ')');
+    if (!open_bracket || !close_bracket || open_bracket >= close_bracket)
+        return false;
+
+    xr_vector<xr_string> args;
+    xr_string arg;
+
+    for (const char* p = open_bracket + 1; p < close_bracket; ++p)
+    {
+        if (*p == '"' || *p == '\'' || *p == ',')
+            return false;
+
+        if (*p == ':')
+        {
+            args.push_back(std::move(arg));
+            arg.clear();
+            continue;
+        }
+
+        arg += *p;
+    }
+
+    if (args.empty())
+        return false;
+
+    args.push_back(std::move(arg));
+
+    out_func_name.assign(script_expression, open_bracket - script_expression);
+    out_table = luabind::newtable(GEnv.ScriptEngine->lua());
+    for (size_t i = 0; i < args.size(); ++i)
+        out_table[i + 1] = args[i].c_str();
+
+    return true;
+}
+
 template <typename TResult, typename... TArgs>
 TResult InvokeDialogScript(cpcstr script_expression, TArgs&&... args)
 {
     luabind::functor<TResult> lua_function;
 
-#if XR_DIALOG_MODE == XR_DIALOG_MONOLITH
-    string256 buffer = { 0 };
-    xr_sprintf(buffer, sizeof(buffer), "%s", script_expression);
-    auto parameters_table = luabind::newtable(GEnv.ScriptEngine->lua());
+    if (GEnv.ScriptEngine->functor(script_expression, lua_function))
+        return InvokeFunctor(lua_function, std::forward<TArgs>(args)...);
 
-    cpcstr open_bracket = strchr(buffer, '(');
-    cpcstr close_bracket = strchr(buffer, ')');
-    if (open_bracket && close_bracket && open_bracket < close_bracket)
-    {
-        buffer[open_bracket - buffer] = '\0';
-        buffer[close_bracket - buffer] = '\0';
-
-        cpcstr parameters_str = open_bracket + 1;
-        const int parameters_num = _GetItemCount(parameters_str, ':');
-        for (int i = 0; i < parameters_num; ++i)
-        {
-            string64 parameter;
-            _GetItem(parameters_str, i, parameter, sizeof(parameter), ':');
-            parameters_table[i + 1] = parameter;
-        }
-    }
-
-    if (!GEnv.ScriptEngine->functor(buffer, lua_function))
+    if (!strchr(script_expression, '('))
     {
         Msg("! Cannot find dialog script function [%s]", script_expression);
-        return EmptyResult<TResult>();
+        return EmptyResult<TResult>();// Plain vanilla function name not found above; skip inline expression evaluation.
     }
-    return InvokeFunctor(lua_function, std::forward<TArgs>(args)..., parameters_table);
 
-#elif XR_DIALOG_MODE == XR_DIALOG_UPDATE
-    xr_string expression(script_expression);
-    if (GEnv.ScriptEngine->functor(expression.c_str(), lua_function))
-        return InvokeFunctor(lua_function, std::forward<TArgs>(args)...);
+    xr_string func_name;
+    luabind::object parameters_table;
+    if (TryParseMonolithCall(script_expression, func_name, parameters_table))
+    {
+        if (!GEnv.ScriptEngine->functor(func_name.c_str(), lua_function))
+        {
+            Msg("! Cannot find dialog script function [%s]", script_expression);
+            return EmptyResult<TResult>();
+        }
+        return InvokeFunctor(lua_function, std::forward<TArgs>(args)..., parameters_table);
+    }
 
     luabind::functor<luabind::object> loadstring_functor;
     if (!GEnv.ScriptEngine->functor("loadstring", loadstring_functor))
@@ -103,26 +123,28 @@ TResult InvokeDialogScript(cpcstr script_expression, TArgs&&... args)
         return EmptyResult<TResult>();
     }
 
-    expression = "return " + expression;
-    const luabind::object compiled_object = loadstring_functor(expression.c_str());
+    xr_string expression;
+    if constexpr (!std::is_void_v<TResult>)
+        expression = "return ";
+    expression += script_expression;
 
-    auto compiled_function = luabind::object_cast<luabind::functor<TResult>>(compiled_object);
-    if (!compiled_function)
+    const luabind::object compiled_object = loadstring_functor(expression.c_str());
+    if (!compiled_object.is_valid() || luabind::type(compiled_object) != LUA_TFUNCTION)
     {
         Msg("! Cannot compile dialog script expression [%s]", script_expression);
         return EmptyResult<TResult>();
     }
-    return InvokeFunctor(compiled_function, std::forward<TArgs>(args)...);
 
-#else
-    if (!GEnv.ScriptEngine->functor(script_expression, lua_function))
+    auto compiled_function = luabind::object_cast<luabind::functor<TResult>>(compiled_object);
+    if (!compiled_function)
     {
-        Msg("! Cannot find dialog script function [%s]", script_expression);
+        Msg("! Cannot cast dialog script expression [%s]", script_expression);
         return EmptyResult<TResult>();
     }
-    return InvokeFunctor(lua_function, std::forward<TArgs>(args)...);
-#endif
+
+    return InvokeFunctor(compiled_function, std::forward<TArgs>(args)...);
 }
+
 
 template <class T>
 void LoadSequence(CUIXml* uiXml, XML_NODE phrase_node, cpcstr tag, T& str_vector)
@@ -209,15 +231,9 @@ pcstr CDialogScriptHelper::GetLegacyScriptText(cpcstr func, const CGameObject* p
     if (!func || !*func)
         return "";
 
-#if XR_DIALOG_MODE == XR_DIALOG_MONOLITH
-    CScriptGameObject* pScriptSpeaker1 = pSpeakerGO1 ? pSpeakerGO1->lua_game_object() : nullptr;
-    CScriptGameObject* pScriptSpeaker2 = pSpeakerGO2 ? pSpeakerGO2->lua_game_object() : nullptr;
-    pcstr result = InvokeDialogScript<pcstr>(func, pScriptSpeaker1, pScriptSpeaker2, dialog_id, phrase_id, "");
-#else
     const CGameObject* pSpeakerGO = smart_cast<const CActor*>(pSpeakerGO1) ? pSpeakerGO2 : pSpeakerGO1;
     CScriptGameObject* pScriptSpeaker = pSpeakerGO ? pSpeakerGO->lua_game_object() : nullptr;
     pcstr result = InvokeDialogScript<pcstr>(func, pScriptSpeaker, dialog_id, phrase_id);
-#endif
 
     return result ? result : "";
 }
